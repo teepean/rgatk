@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use noodles::sam::alignment::io::Write as _;
 use noodles::{bam, sam};
 use rgatk_markdup::args::{FlowArgs, FlowDupStrategy};
+use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::dupsets::generate_duplicate_indexes;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::pass1::{build_read_ends, Pass1};
@@ -28,7 +29,7 @@ fn wgse() -> FlowArgs {
 }
 
 fn run(input: &Path, flow: &FlowArgs) -> Result<Pass1, MarkDupError> {
-    build_read_ends(input, flow, 1000, &[])
+    build_read_ends(input, flow, 1000, &[], &CancelFlag::new())
 }
 
 /// Writes SAM text as a BAM in `dir`.
@@ -363,7 +364,7 @@ fn our_duplicates(
     flow: &FlowArgs,
     max_in_ram: usize,
 ) -> Result<BTreeSet<i64>, MarkDupError> {
-    let p1 = build_read_ends(input, flow, max_in_ram, &[])?;
+    let p1 = build_read_ends(input, flow, max_in_ram, &[], &CancelFlag::new())?;
     let mut out: ExternalSorter<i64> = ExternalSorter::new(max_in_ram, &[], i64::cmp);
     let n = generate_duplicate_indexes(p1.fragments, flow, &mut out)?;
     let v: Vec<i64> = out.finish()?.collect::<Result<_, _>>()?;

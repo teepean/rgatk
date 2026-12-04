@@ -1,12 +1,16 @@
 //! External merge sorter: bounded memory, spills sorted runs to TMP_DIR.
 //!
-//! Stands in for htsjdk's SortingCollection. The read-end comparator is total,
-//! so any correct sort yields Picard's order; this is a generic sorter.
+//! Stands in for htsjdk's SortingCollection. The read-end comparator is total, so any correct
+//! sort yields the order Picard has while its SortingCollection stays in memory. (Once htsjdk
+//! spills, ReadEndsForMarkDuplicatesCodec drops `read2Coordinate` for fragments and Picard's
+//! order and duplicate sets change; rgatk keeps the in-memory behaviour, see
+//! docs/superpowers/results/2026-12-phase1-markdup.md.) Spilling here encodes every field.
 use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 
+use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::read_ends::ReadEnds;
 
@@ -110,6 +114,10 @@ type FnCmp<T> = fn(&T, &T) -> Ordering;
 /// The comparator must be a total order on distinct items (no two different items compare
 /// equal): runs are sorted with an unstable sort, so ties would come out in arbitrary order.
 /// `compare_md` ends on `read1IndexInFile`, unique per record, and `i64::cmp` is total.
+///
+/// With [`ExternalSorter::with_cancel`], adding, spilling and the sorted iteration poll the flag
+/// every `cancel::CHECK_INTERVAL` items and fail with `Interrupted`; dropping the sorter or the
+/// iterator then removes the spill directory.
 pub struct ExternalSorter<T: SpillCodec, C: Fn(&T, &T) -> Ordering = FnCmp<T>> {
     max_in_ram: usize,
     tmp_dirs: Vec<PathBuf>,
@@ -118,6 +126,8 @@ pub struct ExternalSorter<T: SpillCodec, C: Fn(&T, &T) -> Ordering = FnCmp<T>> {
     /// Created lazily on first spill; removed when dropped.
     dir: Option<tempfile::TempDir>,
     runs: Vec<PathBuf>,
+    cancel: CancelFlag,
+    added: u64,
 }
 
 impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
@@ -130,10 +140,20 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
             buf: Vec::with_capacity(max_in_ram.min(1 << 16)),
             dir: None,
             runs: Vec::new(),
+            cancel: CancelFlag::default(),
+            added: 0,
         }
     }
 
+    /// Polls `cancel` while adding, spilling and iterating.
+    pub fn with_cancel(mut self, cancel: CancelFlag) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
     pub fn add(&mut self, item: T) -> Result<(), MarkDupError> {
+        self.cancel.check_every(self.added)?;
+        self.added += 1;
         self.buf.push(item);
         if self.buf.len() >= self.max_in_ram {
             self.spill()?;
@@ -175,7 +195,8 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
         self.buf.sort_unstable_by(|a, b| cmp(a, b));
         let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
         // Register before writing so a failed write is still cleaned by the dir drop.
-        for item in &self.buf {
+        for (i, item) in self.buf.iter().enumerate() {
+            self.cancel.check_every(i as u64)?;
             item.encode(&mut w)?;
         }
         w.flush()?;
@@ -193,6 +214,8 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
                 cmp: self.cmp,
                 source: Source::Memory(items),
                 _dir: None,
+                cancel: self.cancel,
+                returned: 0,
             });
         }
         self.spill()?;
@@ -208,6 +231,8 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
                 heap: Vec::new(),
             },
             _dir: self.dir.take(),
+            cancel: self.cancel,
+            returned: 0,
         };
         for i in 0..it.reader_count() {
             if let Some(item) = it.read_run(i)? {
@@ -233,6 +258,9 @@ pub struct SortedIter<T: SpillCodec, C: Fn(&T, &T) -> Ordering = FnCmp<T>> {
     cmp: C,
     source: Source<T>,
     _dir: Option<tempfile::TempDir>,
+    cancel: CancelFlag,
+    /// Items returned so far (for polling `cancel`).
+    returned: u64,
 }
 
 impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> SortedIter<T, C> {
@@ -311,16 +339,22 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> Iterator for SortedIter<T, C> {
     type Item = Result<T, MarkDupError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Source::Memory(it) = &mut self.source {
-            return it.next().map(Ok);
-        }
-        match self.next_merged() {
+        let next = match self.cancel.check_every(self.returned) {
+            Err(e) => Err(e),
+            Ok(()) => match &mut self.source {
+                Source::Memory(it) => Ok(it.next()),
+                Source::Merge { .. } => self.next_merged(),
+            },
+        };
+        self.returned += 1;
+        match next {
             Ok(Some(t)) => Some(Ok(t)),
             Ok(None) => None,
             Err(e) => {
                 // Stop after an error: drop remaining state.
-                if let Source::Merge { heap, .. } = &mut self.source {
-                    heap.clear();
+                match &mut self.source {
+                    Source::Merge { heap, .. } => heap.clear(),
+                    Source::Memory(it) => *it = Vec::new().into_iter(),
                 }
                 Some(Err(e))
             }
@@ -479,6 +513,56 @@ mod tests {
         assert!(failed);
         drop(s);
         assert_eq!(dir_entries(tmp.path()), 0);
+    }
+
+    #[test]
+    fn cancel_stops_adding_and_merging_and_removes_spill_files() {
+        use crate::cancel::{CancelFlag, CHECK_INTERVAL};
+        let tmp = tempfile::tempdir().unwrap();
+        let limit = CHECK_INTERVAL as i64 + 1;
+
+        // While adding (and spilling).
+        let cancel = CancelFlag::new();
+        let mut s =
+            ExternalSorter::new(10, &[tmp.path().to_path_buf()], |a: &i64, b: &i64| a.cmp(b))
+                .with_cancel(cancel.clone());
+        for v in 0..100i64 {
+            s.add(v).unwrap();
+        }
+        assert_eq!(dir_entries(tmp.path()), 1);
+        cancel.cancel();
+        let r = (0..limit).try_for_each(|v| s.add(v));
+        assert!(matches!(r, Err(MarkDupError::Interrupted)), "{r:?}");
+        drop(s);
+        assert_eq!(dir_entries(tmp.path()), 0);
+
+        // While merging spilled runs, and while iterating an in-memory sort.
+        for max_in_ram in [10, 1_000_000] {
+            let cancel = CancelFlag::new();
+            let mut s = ExternalSorter::new(
+                max_in_ram,
+                &[tmp.path().to_path_buf()],
+                |a: &i64, b: &i64| a.cmp(b),
+            )
+            .with_cancel(cancel.clone());
+            for v in 0..3 * limit {
+                s.add(v).unwrap();
+            }
+            let mut it = s.finish().unwrap();
+            assert_eq!(it.next().unwrap().unwrap(), 0);
+            cancel.cancel();
+            let mut interrupted = false;
+            for item in it.by_ref().take(limit as usize) {
+                if matches!(item, Err(MarkDupError::Interrupted)) {
+                    interrupted = true;
+                    break;
+                }
+            }
+            assert!(interrupted, "max_in_ram {max_in_ram}");
+            assert!(it.next().is_none(), "iteration ends after the error");
+            drop(it);
+            assert_eq!(dir_entries(tmp.path()), 0);
+        }
     }
 
     #[test]

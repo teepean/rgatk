@@ -12,6 +12,7 @@ use noodles::sam::header::record::value::map::program::tag as pg_key;
 use noodles::sam::header::record::value::map::Program;
 use noodles::sam::header::record::value::Map;
 
+use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::library::LibraryIdGenerator;
 use crate::pg::chain_pg_ids;
@@ -33,6 +34,16 @@ pub struct ProgramInfo<'a> {
     pub version: &'a str,
     /// `CL`.
     pub command_line: &'a str,
+}
+
+/// What pass 2 changes in the output header.
+#[derive(Debug, Clone)]
+pub struct HeaderChanges<'a> {
+    /// `@RG DT` values as htsjdk writes them back.
+    pub run_dates: &'a ReadGroupRunDates,
+    /// `PG` values seen in pass 1 (one new `@PG` each).
+    pub pg_ids_seen: &'a [Option<String>],
+    pub program: &'a ProgramInfo<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -122,8 +133,8 @@ fn add_chained_program_records(
 /// (no barcodes, `TAGGING_POLICY=DontTag`, `CLEAR_DT=true`, `REMOVE_*=false`,
 /// `TAG_DUPLICATE_SET_MEMBERS=false`, `ADD_PG_TAG_TO_READS=true`).
 ///
-/// Reads `input` again and writes it to `output` (a BAM): the header with `run_dates` applied
-/// and the chained `@PG` records added, and every record with:
+/// Reads `input` again and writes it to `output` (a BAM): the header with `header.run_dates`
+/// applied and the chained `@PG` records added, and every record with:
 /// - metrics: `add_read` for its library, `add_duplicate` when flagged;
 /// - 0x400 set for record indexes in `duplicate_indexes` (ascending) and cleared otherwise;
 /// - `DT` removed;
@@ -139,10 +150,9 @@ pub fn write_marked<I>(
     input: &Path,
     output: &Path,
     duplicate_indexes: I,
-    pg_ids_seen: &[Option<String>],
     libraries: &mut LibraryIdGenerator,
-    program: &ProgramInfo,
-    run_dates: &ReadGroupRunDates,
+    header_changes: &HeaderChanges,
+    cancel: &CancelFlag,
 ) -> Result<Pass2Summary, MarkDupError>
 where
     I: IntoIterator<Item = Result<i64, MarkDupError>>,
@@ -162,8 +172,12 @@ where
         .collect();
 
     let mut out_header = header.clone();
-    run_dates.apply(&mut out_header);
-    let chained = add_chained_program_records(&mut out_header, pg_ids_seen, program)?;
+    header_changes.run_dates.apply(&mut out_header);
+    let chained = add_chained_program_records(
+        &mut out_header,
+        header_changes.pg_ids_seen,
+        header_changes.program,
+    )?;
 
     let out_file = File::create(output).map_err(|source| MarkDupError::PathIo {
         action: "cannot create output",
@@ -190,6 +204,7 @@ where
     let mut next_duplicate_index = next_index()?;
 
     while read_block(reader.get_mut(), &mut block)? {
+        cancel.check_every(record_in_file_index as u64)?;
         let data_start = data_offset(&block).ok_or_else(|| {
             MarkDupError::Bam(format!("malformed BAM record #{record_in_file_index}"))
         })?;

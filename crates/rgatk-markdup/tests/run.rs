@@ -7,6 +7,7 @@ use noodles::sam::alignment::record_buf::{Cigar, QualityScores, Sequence};
 use noodles::sam::alignment::RecordBuf;
 use noodles::{bam, sam};
 use rgatk_markdup::args::FlowArgs;
+use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
 
@@ -36,6 +37,7 @@ fn args(dir: &Path, input: &Path, max_in_ram: usize) -> MarkDupArgs {
         flow: wgse(),
         max_read_ends_in_ram: max_in_ram,
         command_line: "rgatk MarkDuplicates test".to_string(),
+        cancel: CancelFlag::new(),
     }
 }
 
@@ -439,5 +441,18 @@ fn unsupported_run_date_fails_before_pass1() {
         matches!(err, MarkDupError::UnsupportedRunDate { .. }),
         "{err}"
     );
+    assert!(entries(&work).is_empty(), "{:?}", entries(&work));
+}
+
+/// A cancelled run stops with `Interrupted` and removes its spill and temporary files.
+#[test]
+fn cancelled_run_is_interrupted_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let a = args(&work, &golden("mixed.sorted.bam"), 2);
+    a.cancel.cancel();
+    let err = run(&a).expect_err("must fail");
+    assert!(matches!(err, MarkDupError::Interrupted), "{err}");
     assert!(entries(&work).is_empty(), "{:?}", entries(&work));
 }

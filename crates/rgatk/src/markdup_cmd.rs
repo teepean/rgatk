@@ -4,7 +4,34 @@ use std::process::ExitCode;
 
 use clap::ArgAction;
 use rgatk_markdup::args::{FlowArgs, FlowDupStrategy};
+use rgatk_markdup::cancel::CancelFlag;
+use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
+
+/// Exit status after an interrupted run: 128 + SIGINT, the shell convention for Ctrl-C. The
+/// handler cannot tell which signal arrived, so SIGTERM and SIGHUP exit 130 too.
+const EXIT_INTERRUPTED: u8 = 130;
+
+/// Sets `cancel` on SIGINT, SIGTERM or SIGHUP (Windows: Ctrl-C, Ctrl-Break, console close) so
+/// the run stops at its next check and removes its temporary files. A second signal exits at
+/// once, leaving temporary files behind. SIGKILL cannot be handled: after `kill -9` the spill
+/// directory (`rgatk-sort-*` in TMP_DIR) and the hidden `.<output>.XXXXXX.tmp` files remain.
+fn install_cancel_handler(cancel: &CancelFlag) {
+    let flag = cancel.clone();
+    let installed = ctrlc::set_handler(move || {
+        if flag.is_cancelled() {
+            eprintln!("rgatk MarkDuplicates: interrupted again, exiting without cleanup");
+            std::process::exit(i32::from(EXIT_INTERRUPTED));
+        }
+        eprintln!("rgatk MarkDuplicates: interrupted, removing temporary files");
+        flag.cancel();
+    });
+    if let Err(e) = installed {
+        eprintln!(
+            "rgatk MarkDuplicates: warning: cannot install a signal handler ({e}); an interrupted run may leave temporary files"
+        );
+    }
+}
 
 /// Picard's `ReadNameParser.DEFAULT_READ_NAME_REGEX`.
 const DEFAULT_READ_NAME_REGEX: &str =
@@ -199,7 +226,7 @@ impl MarkDuplicatesArgs {
     }
 }
 
-/// Runs the subcommand: usage problems exit 2, runtime errors exit 1.
+/// Runs the subcommand: usage problems exit 2, runtime errors exit 1, an interrupted run 130.
 pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
     if let Err(msg) = args.validate() {
         eprintln!("rgatk MarkDuplicates: error: {msg}");
@@ -218,7 +245,9 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         flow,
         max_read_ends_in_ram: args.rgatk_read_ends_in_ram,
         command_line,
+        cancel: CancelFlag::new(),
     };
+    install_cancel_handler(&run_args.cancel);
     match run(&run_args) {
         Ok(s) => {
             eprintln!(
@@ -226,6 +255,10 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
                 s.records_written, s.duplicates
             );
             ExitCode::SUCCESS
+        }
+        Err(MarkDupError::Interrupted) => {
+            eprintln!("rgatk MarkDuplicates: interrupted; temporary files removed");
+            ExitCode::from(EXIT_INTERRUPTED)
         }
         Err(e) => {
             eprintln!("rgatk MarkDuplicates: error: {e}");

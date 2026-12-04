@@ -427,3 +427,102 @@ fn rejects_sam_input_clearly() {
     );
     assert_no_outputs(&p);
 }
+
+/// Writes a coordinate-sorted, single-end BAM of `n` mapped 100 bp reads (BGZF level 1, so the
+/// test writes it quickly).
+#[cfg(unix)]
+fn write_large_bam(path: &Path, n: u32) {
+    use noodles::bgzf;
+    use std::io::Write as _;
+    let header: sam::Header = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000000\n"
+        .parse()
+        .unwrap();
+    let inner = bgzf::io::writer::Builder::default()
+        .set_compression_level(bgzf::io::writer::CompressionLevel::FAST)
+        .build_from_writer(std::fs::File::create(path).unwrap());
+    let mut w = bam::io::Writer::from(inner);
+    w.write_header(&header).unwrap();
+    const LEN: u32 = 100;
+    let seq: Vec<u8> = (0..LEN / 2)
+        .map(|i| [0x12, 0x48, 0x84, 0x21][i as usize % 4])
+        .collect();
+    let mut b = Vec::new();
+    for i in 0..n {
+        let name = format!("r{i}");
+        let flag: u16 = if i % 2 == 0 { 0 } else { 16 };
+        b.clear();
+        b.extend_from_slice(&0i32.to_le_bytes()); // ref id
+        b.extend_from_slice(&(100 + (i / 4) as i32).to_le_bytes()); // pos
+        b.push(name.len() as u8 + 1);
+        b.push(60); // mapq
+        b.extend_from_slice(&4680u16.to_le_bytes()); // bin
+        b.extend_from_slice(&1u16.to_le_bytes()); // n_cigar_op
+        b.extend_from_slice(&flag.to_le_bytes());
+        b.extend_from_slice(&LEN.to_le_bytes()); // l_seq
+        b.extend_from_slice(&(-1i32).to_le_bytes());
+        b.extend_from_slice(&(-1i32).to_le_bytes());
+        b.extend_from_slice(&0i32.to_le_bytes());
+        b.extend_from_slice(name.as_bytes());
+        b.push(0);
+        b.extend_from_slice(&(LEN << 4).to_le_bytes()); // 100M
+        b.extend_from_slice(&seq);
+        b.extend(std::iter::repeat_n(30u8, LEN as usize));
+        let inner = w.get_mut();
+        inner.write_all(&(b.len() as u32).to_le_bytes()).unwrap();
+        inner.write_all(&b).unwrap();
+    }
+    w.into_inner().finish().unwrap();
+}
+
+/// SIGTERM during a spilling run: rgatk stops, removes its spill directory and the hidden
+/// temporary output/metrics files, writes no output, and exits 130.
+#[cfg(unix)]
+#[test]
+fn sigterm_removes_spill_and_temporary_files() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut p = paths();
+    let input = p.root.join("large.bam");
+    write_large_bam(&input, 300_000);
+    p.keep.push("large.bam".to_string());
+
+    let args = wgsextract_args(s(&input), &p, &["--RGATK_READ_ENDS_IN_RAM", "1000"]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rgatk"))
+        .args(&args)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Wait until pass 1 has spilled, so the run is mid-way with files to clean up.
+    let spill_entries = |p: &Paths| -> Vec<String> {
+        std::fs::read_dir(&p.tmp)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("rgatk-sort-"))
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while spill_entries(&p).is_empty() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "rgatk finished before it spilled"
+        );
+        assert!(Instant::now() < deadline, "no spill directory appeared");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let o = child.wait_with_output().unwrap();
+
+    assert_eq!(o.status.code(), Some(130), "stderr: {}", stderr(&o));
+    assert!(stderr(&o).contains("interrupted"), "{}", stderr(&o));
+    let left: Vec<_> = std::fs::read_dir(&p.tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "TMP_DIR not empty: {left:?}");
+    assert_no_outputs(&p);
+}

@@ -1,6 +1,7 @@
 //! rgatk-markdup: Picard 3.4.0 MarkDuplicates, flow mode, coordinate-sorted BAM input.
 pub mod args;
 pub mod bam_io;
+pub mod cancel;
 pub mod dupsets;
 pub mod error;
 pub mod flow;
@@ -26,9 +27,10 @@ use noodles::{bam, bgzf, sam};
 use tempfile::NamedTempFile;
 
 use crate::args::FlowArgs;
+use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::pass1::{build_read_ends, Pass1};
-use crate::pass2::ProgramInfo;
+use crate::pass2::{HeaderChanges, ProgramInfo};
 use crate::run_date::ReadGroupRunDates;
 use crate::sorting::ExternalSorter;
 
@@ -46,6 +48,9 @@ pub struct MarkDupArgs {
     pub max_read_ends_in_ram: usize,
     /// Written as the metrics file's first header and the new `@PG` records' `CL`.
     pub command_line: String,
+    /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
+    /// temporary files.
+    pub cancel: CancelFlag,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,7 +182,8 @@ fn started_on() -> String {
 /// The BAM and the metrics are written to uniquely named temporary files beside their targets
 /// and renamed into place only after everything succeeded (output first, then metrics; if the
 /// metrics rename fails the output is removed again). On error the temporary files are removed
-/// and neither final file is left.
+/// and neither final file is left. Cancelling `args.cancel` stops the run the same way, with
+/// `Interrupted`.
 pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     args.flow.validate()?;
     // Like GATK, header problems (an unsupported @RG DT) fail the run before any record is read.
@@ -200,13 +206,15 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         &args.flow,
         args.max_read_ends_in_ram,
         &args.tmp_dirs,
+        &args.cancel,
     )?;
 
     let mut duplicate_indexes: ExternalSorter<i64> = ExternalSorter::new(
         args.max_read_ends_in_ram,
         &args.tmp_dirs,
         i64::cmp as fn(&i64, &i64) -> Ordering,
-    );
+    )
+    .with_cancel(args.cancel.clone());
     dupsets::generate_duplicate_indexes(fragments, &args.flow, &mut duplicate_indexes)?;
     let duplicate_indexes = duplicate_indexes.finish()?;
 
@@ -215,13 +223,16 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         &args.input,
         output_tmp.path(),
         duplicate_indexes,
-        &pg_ids_seen,
         &mut libraries,
-        &ProgramInfo {
-            version: &version,
-            command_line: &args.command_line,
+        &HeaderChanges {
+            run_dates: &run_dates,
+            pg_ids_seen: &pg_ids_seen,
+            program: &ProgramInfo {
+                version: &version,
+                command_line: &args.command_line,
+            },
         },
-        &run_dates,
+        &args.cancel,
     )?;
 
     // AbstractMarkDuplicatesCommandLineProgram.finalizeAndWriteMetrics (line 170).
