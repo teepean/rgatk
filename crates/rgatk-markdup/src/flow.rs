@@ -76,7 +76,11 @@ fn flow_sum_of_base_qualities(r: &FlowRead, threshold: i32) -> Result<i32, MarkD
     let mut score: i32 = 0;
     let bases = r.bases;
     let n = bases.len() as i64;
-    let (start, end, incr): (i64, i64, i64) = if !r.reverse { (0, n, 1) } else { (n - 1, -1, -1) };
+    let (start, end, incr): (i64, i64, i64) = if !r.reverse {
+        (0, n, 1)
+    } else {
+        (n - 1, -1, -1)
+    };
     let mut last_base: u8 = 0;
     let mut effective_qual: i32 = 0;
     let mut i = start;
@@ -84,7 +88,11 @@ fn flow_sum_of_base_qualities(r: &FlowRead, threshold: i32) -> Result<i32, MarkD
         let base = bases[i as usize];
         if base != last_base {
             // Java bytes are signed.
-            effective_qual = *r.quals.get(i as usize).ok_or_else(|| MarkDupError::MissingQualities { read: r.name_str() })? as i8 as i32;
+            effective_qual = *r
+                .quals
+                .get(i as usize)
+                .ok_or_else(|| MarkDupError::MissingQualities { read: r.name_str() })?
+                as i8 as i32;
         }
         if effective_qual >= threshold {
             score = score.wrapping_add(effective_qual);
@@ -102,7 +110,12 @@ fn flow_sum_of_base_qualities_near_ends(r: &FlowRead, mut dist: i32) -> Result<i
     let mut score: i32 = 100;
     let bases = r.bases;
     let len = bases.len() as i64;
-    let oob = || MarkDupError::Bam(format!("flow end-quality scan past end of read {}", r.name_str()));
+    let oob = || {
+        MarkDupError::Bam(format!(
+            "flow end-quality scan past end of read {}",
+            r.name_str()
+        ))
+    };
     let q = |i: i64| -> Result<i32, MarkDupError> {
         if i < 0 {
             return Err(oob());
@@ -157,7 +170,9 @@ pub fn flow_duplicate_score(r: &FlowRead, end: i32, a: &FlowArgs) -> Result<i16,
     let mut score: i16 = 0;
     let cap = (i16::MAX / 2) as i32;
     let sum = match a.dup_strategy {
-        FlowDupStrategy::FlowQualitySum => flow_sum_of_base_qualities(r, a.effective_quality_threshold)?,
+        FlowDupStrategy::FlowQualitySum => {
+            flow_sum_of_base_qualities(r, a.effective_quality_threshold)?
+        }
         FlowDupStrategy::FlowEndQuality => flow_sum_of_base_qualities_near_ends(r, DIST_FROM_END)?,
     };
     // `score += (short) min(...)`: compound assignment narrows back to short.
@@ -170,9 +185,22 @@ pub fn flow_duplicate_score(r: &FlowRead, end: i32, a: &FlowArgs) -> Result<i16,
 // Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicatesForFlowHelper.java:371
 // Divergence: the skip-flows loops spin forever in Java if a base is absent from the flow
 // order; we return FlowOrderLoop.
-pub fn read_end_coordinate(r: &FlowRead, start_end: bool, certain: bool, a: &FlowArgs) -> Result<i32, MarkDupError> {
-    let unclipped_coor = if start_end { r.unclipped_start } else { r.unclipped_end };
-    let alignment_coor = if start_end { r.alignment_start } else { r.alignment_end };
+pub fn read_end_coordinate(
+    r: &FlowRead,
+    start_end: bool,
+    certain: bool,
+    a: &FlowArgs,
+) -> Result<i32, MarkDupError> {
+    let unclipped_coor = if start_end {
+        r.unclipped_start
+    } else {
+        r.unclipped_end
+    };
+    let alignment_coor = if start_end {
+        r.alignment_start
+    } else {
+        r.alignment_end
+    };
 
     if let Some(fo) = r.flow_order {
         if a.use_unpaired_clipped_end {
@@ -183,33 +211,43 @@ pub fn read_end_coordinate(r: &FlowRead, start_end: bool, certain: bool, a: &Flo
             let bases = r.bases;
             let n = bases.len();
             if n == 0 {
-                return Err(MarkDupError::Bam(format!("read {} has no bases for flow skipping", r.name_str())));
+                return Err(MarkDupError::Bam(format!(
+                    "read {} has no bases for flow skipping",
+                    r.name_str()
+                )));
             }
             let looped = || MarkDupError::FlowOrderLoop { read: r.name_str() };
             if fo.is_empty() {
                 return Err(looped());
             }
-            let at = |k: usize| if start_end { bases[k] } else { bases[n - 1 - k] };
+            let at = |k: usize| {
+                if start_end {
+                    bases[k]
+                } else {
+                    bases[n - 1 - k]
+                }
+            };
             let mut fidx: usize = 0;
             let mut hmer_base = at(0);
             let mut hmers_left: i32 = a.skip_first_n_flows;
 
             // advance flow order to `hmer_base`, counting down hmers_left
-            let advance_to = |fidx: &mut usize, hmers_left: &mut i32, base: u8| -> Result<(), MarkDupError> {
-                let mut steps = 0usize;
-                while fo[*fidx] != base {
-                    *fidx += 1;
-                    if *fidx >= fo.len() {
-                        *fidx = 0;
+            let advance_to =
+                |fidx: &mut usize, hmers_left: &mut i32, base: u8| -> Result<(), MarkDupError> {
+                    let mut steps = 0usize;
+                    while fo[*fidx] != base {
+                        *fidx += 1;
+                        if *fidx >= fo.len() {
+                            *fidx = 0;
+                        }
+                        *hmers_left = hmers_left.wrapping_sub(1);
+                        steps += 1;
+                        if steps > fo.len() {
+                            return Err(looped());
+                        }
                     }
-                    *hmers_left = hmers_left.wrapping_sub(1);
-                    steps += 1;
-                    if steps > fo.len() {
-                        return Err(looped());
-                    }
-                }
-                Ok(())
-            };
+                    Ok(())
+                };
             advance_to(&mut fidx, &mut hmers_left, hmer_base)?;
 
             let mut hmer_size: usize = 1;
@@ -236,13 +274,21 @@ pub fn read_end_coordinate(r: &FlowRead, start_end: bool, certain: bool, a: &Flo
             let coor = unclipped_coor.wrapping_add(if start_end { hs } else { hs.wrapping_neg() });
             // Dead code in Java (use_unpaired_clipped_end already returned above); kept faithful.
             return Ok(if a.use_unpaired_clipped_end {
-                if start_end { coor.max(alignment_coor) } else { coor.min(alignment_coor) }
+                if start_end {
+                    coor.max(alignment_coor)
+                } else {
+                    coor.min(alignment_coor)
+                }
             } else {
                 coor
             });
         }
 
-        let known_end = if a.q_is_known_end { is_adapter_clipped(r.tm) } else { is_adapter_clipped_with_q(r.tm) };
+        let known_end = if a.q_is_known_end {
+            is_adapter_clipped(r.tm)
+        } else {
+            is_adapter_clipped_with_q(r.tm)
+        };
         if known_end {
             return Ok(unclipped_coor);
         }
@@ -277,7 +323,11 @@ mod tests {
     }
 
     fn wgse() -> FlowArgs {
-        FlowArgs { use_end_in_unpaired_reads: true, use_unpaired_clipped_end: true, ..Default::default() }
+        FlowArgs {
+            use_end_in_unpaired_reads: true,
+            use_unpaired_clipped_end: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -320,40 +370,61 @@ mod tests {
         let a = FlowArgs::default();
         let mut r = read(b"ACGT", b"IIII");
         r.tm = Some(b"Z");
-        assert_eq!(read_end_coordinate(&r, false, false, &a).unwrap(), END_INSIGNIFICANT_VALUE);
+        assert_eq!(
+            read_end_coordinate(&r, false, false, &a).unwrap(),
+            END_INSIGNIFICANT_VALUE
+        );
         // certain: falls through to unclipped
         assert_eq!(read_end_coordinate(&r, false, true, &a).unwrap(), 154);
     }
 
     #[test]
     fn q_is_known_end_switches_to_a_only() {
-        let a = FlowArgs { q_is_known_end: true, ..Default::default() };
+        let a = FlowArgs {
+            q_is_known_end: true,
+            ..Default::default()
+        };
         let mut r = read(b"ACGT", b"IIII");
         r.tm = Some(b"Q");
         // Q alone is not a known end now; Q counts as quality clipped.
-        assert_eq!(read_end_coordinate(&r, false, false, &a).unwrap(), END_INSIGNIFICANT_VALUE);
+        assert_eq!(
+            read_end_coordinate(&r, false, false, &a).unwrap(),
+            END_INSIGNIFICANT_VALUE
+        );
         r.tm = Some(b"A");
         assert_eq!(read_end_coordinate(&r, false, false, &a).unwrap(), 154);
     }
 
     #[test]
     fn skip_first_two_flows() {
-        let a = FlowArgs { skip_first_n_flows: 2, ..Default::default() };
+        let a = FlowArgs {
+            skip_first_n_flows: 2,
+            ..Default::default()
+        };
         let r = read(b"TTGCCA", b"IIIIII");
         assert_eq!(read_end_coordinate(&r, true, true, &a).unwrap(), 95 + 3);
     }
 
     #[test]
     fn skip_flows_base_not_in_flow_order_errors() {
-        let a = FlowArgs { skip_first_n_flows: 2, ..Default::default() };
+        let a = FlowArgs {
+            skip_first_n_flows: 2,
+            ..Default::default()
+        };
         let r = read(b"NNGC", b"IIII");
-        assert!(matches!(read_end_coordinate(&r, true, true, &a), Err(MarkDupError::FlowOrderLoop { .. })));
+        assert!(matches!(
+            read_end_coordinate(&r, true, true, &a),
+            Err(MarkDupError::FlowOrderLoop { .. })
+        ));
     }
 
     #[test]
     fn quality_sum_uses_homopolymer_start_quality() {
         let r = read(b"AAAC", &[30, 10, 10, 20]);
-        assert_eq!(flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(), 110);
+        assert_eq!(
+            flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(),
+            110
+        );
     }
 
     #[test]
@@ -361,22 +432,34 @@ mod tests {
         let mut r = read(b"AAAC", &[30, 10, 10, 20]);
         r.reverse = true;
         // C(20), then A hmer starts at index 2 (qual 10) -> 10,10,10; only >= 15 counts
-        assert_eq!(flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(), 20);
+        assert_eq!(
+            flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(),
+            20
+        );
     }
 
     #[test]
     fn threshold_boundary() {
         let r = read(b"A", &[14]);
-        assert_eq!(flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(), 0);
+        assert_eq!(
+            flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(),
+            0
+        );
         let r = read(b"A", &[15]);
-        assert_eq!(flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(), 15);
+        assert_eq!(
+            flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(),
+            15
+        );
     }
 
     #[test]
     fn qc_fail_adds_min_short_half() {
         let mut r = read(b"AAAAAAAAAA", &[10; 10]);
         r.qc_fail = true;
-        let a = FlowArgs { effective_quality_threshold: 0, ..Default::default() };
+        let a = FlowArgs {
+            effective_quality_threshold: 0,
+            ..Default::default()
+        };
         // 10 bases * 10 = 100
         assert_eq!(flow_duplicate_score(&r, 5, &a).unwrap(), 100 - 16384);
     }
@@ -384,29 +467,49 @@ mod tests {
     #[test]
     fn insignificant_end_scores_minus_one() {
         let r = read(b"A", &[30]);
-        assert_eq!(flow_duplicate_score(&r, END_INSIGNIFICANT_VALUE, &FlowArgs::default()).unwrap(), -1);
+        assert_eq!(
+            flow_duplicate_score(&r, END_INSIGNIFICANT_VALUE, &FlowArgs::default()).unwrap(),
+            -1
+        );
     }
 
     #[test]
     fn score_capped_at_short_max_half() {
         // 2000 alternating bases of quality 20 -> 40,000
-        let b: Vec<u8> = (0..2000).map(|i| if i % 2 == 0 { b'A' } else { b'C' }).collect();
+        let b: Vec<u8> = (0..2000)
+            .map(|i| if i % 2 == 0 { b'A' } else { b'C' })
+            .collect();
         let q = vec![20u8; 2000];
         let r = read(&b, &q);
-        assert_eq!(flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(), 16383);
+        assert_eq!(
+            flow_duplicate_score(&r, 5, &FlowArgs::default()).unwrap(),
+            16383
+        );
     }
 
     #[test]
     fn missing_qualities_is_error() {
         let r = read(b"ACGT", b"");
-        assert!(matches!(flow_duplicate_score(&r, 5, &FlowArgs::default()), Err(MarkDupError::MissingQualities { .. })));
-        let a = FlowArgs { dup_strategy: FlowDupStrategy::FlowEndQuality, ..Default::default() };
-        assert!(matches!(flow_duplicate_score(&r, 5, &a), Err(MarkDupError::MissingQualities { .. })));
+        assert!(matches!(
+            flow_duplicate_score(&r, 5, &FlowArgs::default()),
+            Err(MarkDupError::MissingQualities { .. })
+        ));
+        let a = FlowArgs {
+            dup_strategy: FlowDupStrategy::FlowEndQuality,
+            ..Default::default()
+        };
+        assert!(matches!(
+            flow_duplicate_score(&r, 5, &a),
+            Err(MarkDupError::MissingQualities { .. })
+        ));
     }
 
     #[test]
     fn end_quality_strategy_min_near_ends() {
-        let a = FlowArgs { dup_strategy: FlowDupStrategy::FlowEndQuality, ..Default::default() };
+        let a = FlowArgs {
+            dup_strategy: FlowDupStrategy::FlowEndQuality,
+            ..Default::default()
+        };
         // 4 bases, dist clamped to 4; min qual 7
         let r = read(b"ACGT", &[30, 7, 20, 40]);
         assert_eq!(flow_duplicate_score(&r, 5, &a).unwrap(), 7);
@@ -414,7 +517,10 @@ mod tests {
 
     #[test]
     fn end_quality_hpol_runs_past_end_errors() {
-        let a = FlowArgs { dup_strategy: FlowDupStrategy::FlowEndQuality, ..Default::default() };
+        let a = FlowArgs {
+            dup_strategy: FlowDupStrategy::FlowEndQuality,
+            ..Default::default()
+        };
         // all-same bases: first loop stops at i == len-1 (insideHpol false) so fine
         let r = read(b"AAAA", &[30, 30, 30, 30]);
         assert_eq!(flow_duplicate_score(&r, 5, &a).unwrap(), 30);
@@ -443,9 +549,19 @@ mod tests {
 
     #[test]
     fn end_uncertainty_without_use_end_is_rejected() {
-        let a = FlowArgs { unpaired_end_uncertainty: 1, ..Default::default() };
-        assert!(matches!(a.validate(), Err(MarkDupError::InvalidFlowArgs(_))));
-        let ok = FlowArgs { unpaired_end_uncertainty: 1, use_end_in_unpaired_reads: true, ..Default::default() };
+        let a = FlowArgs {
+            unpaired_end_uncertainty: 1,
+            ..Default::default()
+        };
+        assert!(matches!(
+            a.validate(),
+            Err(MarkDupError::InvalidFlowArgs(_))
+        ));
+        let ok = FlowArgs {
+            unpaired_end_uncertainty: 1,
+            use_end_in_unpaired_reads: true,
+            ..Default::default()
+        };
         assert!(ok.validate().is_ok());
     }
 }

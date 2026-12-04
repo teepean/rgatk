@@ -16,7 +16,12 @@ pub struct ReadNameParser {
 
 impl ReadNameParser {
     pub fn new() -> Self {
-        ReadNameParser { read_name_stored: None, tile_stored: -1, x_stored: -1, y_stored: -1 }
+        ReadNameParser {
+            read_name_stored: None,
+            tile_stored: -1,
+            x_stored: -1,
+            y_stored: -1,
+        }
     }
 
     /// Port of picard/src/main/java/picard/sam/util/ReadNameParser.java:83,135 (readLocationInformation,
@@ -47,7 +52,10 @@ impl ReadNameParser {
     }
 
     /// Port of picard/src/main/java/picard/sam/util/ReadNameParser.java:160 (getLastThreeFields), delim ':'.
-    pub fn get_last_three_fields(name: &[u8], tokens: &mut [i32; 3]) -> Result<i32, NumberFormatError> {
+    pub fn get_last_three_fields(
+        name: &[u8],
+        tokens: &mut [i32; 3],
+    ) -> Result<i32, NumberFormatError> {
         let delim = b':';
         let mut tokens_idx: i32 = 2;
         let mut num_fields: i32 = 0;

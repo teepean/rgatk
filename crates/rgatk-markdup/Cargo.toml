@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 noodles.workspace = true
 thiserror.workspace = true
+tempfile.workspace = true

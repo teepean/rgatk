@@ -101,7 +101,8 @@ mod tests {
     }
 
     #[test]
-    fn comparator_orders_by_library_then_ref_then_coord_then_orientation_then_read2_then_tile_xy_then_index() {
+    fn comparator_orders_by_library_then_ref_then_coord_then_orientation_then_read2_then_tile_xy_then_index(
+    ) {
         let base = ReadEnds::default();
         let mods: [fn(&mut ReadEnds); 11] = [
             |e| e.library_id = 1,
