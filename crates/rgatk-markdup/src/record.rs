@@ -228,8 +228,6 @@ pub fn alignment_start(rec: &impl BamRecord) -> Result<i32, MarkDupError> {
     }
 }
 
-/// A `Z` tag read as Java does with getStringAttribute / `(String) getAttribute`:
-/// `Ok(None)` if absent, an error if present with another type.
 /// The value htsjdk sees for `tag`: its attribute list keeps the LAST of repeated tags
 /// (htsjdk/src/main/java/htsjdk/samtools/BinaryTagCodec.java:269 `readTags` via
 /// SAMBinaryTagAndValue.insert). Every field is decoded, as htsjdk does.
@@ -245,6 +243,8 @@ fn last_value(rec: &impl BamRecord, tag: Tag) -> Option<io::Result<Value<'_>>> {
     found
 }
 
+/// A `Z` tag read as Java does with getStringAttribute / `(String) getAttribute`:
+/// `Ok(None)` if absent, an error if present with another type.
 fn string_tag(rec: &impl BamRecord, tag: Tag) -> Result<Option<&[u8]>, MarkDupError> {
     match last_value(rec, tag) {
         None => Ok(None),

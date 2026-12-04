@@ -152,6 +152,11 @@ where
     let mut reader = bam::io::Reader::new(file);
     let header = reader.read_header()?;
     let info = HeaderInfo::new(&header);
+    let reference_lengths: Vec<usize> = header
+        .reference_sequences()
+        .values()
+        .map(|r| r.length().get())
+        .collect();
 
     let mut out_header = header.clone();
     let chained = add_chained_program_records(&mut out_header, pg_ids_seen, program)?;
@@ -261,6 +266,9 @@ where
         out_block.clear();
         out_block.extend_from_slice(&block[..data_start]);
         out_block[FLAG_OFFSET..FLAG_OFFSET + 2].copy_from_slice(&new_flags.bits().to_le_bytes());
+        normalize_sequence_and_qualities(&mut out_block);
+        let bin = indexing_bin(&out_block, &reference_lengths).map_err(tag_error)?;
+        out_block[BIN_OFFSET..BIN_OFFSET + 2].copy_from_slice(&bin.to_le_bytes());
         attrs.write(&mut out_block);
 
         let block_size = u32::try_from(out_block.len())
@@ -278,6 +286,105 @@ where
 
 /// Offset of FLAG in a BAM record block (after `block_size`).
 const FLAG_OFFSET: usize = 14;
+/// Offset of `bin` in a BAM record block.
+const BIN_OFFSET: usize = 10;
+
+/// Rewrites SEQ and QUAL of a record block (fixed part, name and CIGAR before them) as htsjdk
+/// re-encodes them: the unused low nibble after an odd-length sequence is 0
+/// (htsjdk/src/main/java/htsjdk/samtools/SAMUtils.java:128 `bytesToCompressedBases`), and
+/// qualities starting with 0xFF are missing and written as all 0xFF
+/// (htsjdk/src/main/java/htsjdk/samtools/BAMRecord.java:421 `decodeBaseQualities`,
+/// BAMRecordCodec.encode). Valid input is unchanged.
+fn normalize_sequence_and_qualities(block: &mut [u8]) {
+    let l_seq = u32::from_le_bytes(block[16..20].try_into().unwrap()) as usize;
+    let n_cigar_op = usize::from(u16::from_le_bytes([block[12], block[13]]));
+    let seq_at = 32 + usize::from(block[8]) + 4 * n_cigar_op;
+    let qual_at = seq_at + l_seq.div_ceil(2);
+    if l_seq % 2 == 1 {
+        block[qual_at - 1] &= 0xf0;
+    }
+    let quals = &mut block[qual_at..qual_at + l_seq];
+    if quals.first() == Some(&0xff) {
+        quals.fill(0xff);
+    }
+}
+
+/// Port of htsjdk/src/main/java/htsjdk/samtools/GenomicIndexUtil.java:37 (`BIN_GENOMIC_SPAN`).
+const BIN_GENOMIC_SPAN: i32 = 512 * 1024 * 1024;
+
+/// Port of htsjdk/src/main/java/htsjdk/samtools/GenomicIndexUtil.java:110 (`regionToBin`), Java
+/// `int` arithmetic.
+#[allow(clippy::eq_op)] // ((1 << 3) - 1) / 7 is kept as written in Java
+fn region_to_bin(beg: i32, end: i32) -> i32 {
+    let end = end.wrapping_sub(1);
+    if beg >> 14 == end >> 14 {
+        return ((1 << 15) - 1) / 7 + (beg >> 14);
+    }
+    if beg >> 17 == end >> 17 {
+        return ((1 << 12) - 1) / 7 + (beg >> 17);
+    }
+    if beg >> 20 == end >> 20 {
+        return ((1 << 9) - 1) / 7 + (beg >> 20);
+    }
+    if beg >> 23 == end >> 23 {
+        return ((1 << 6) - 1) / 7 + (beg >> 23);
+    }
+    if beg >> 26 == end >> 26 {
+        return ((1 << 3) - 1) / 7 + (beg >> 26);
+    }
+    0
+}
+
+/// The `bin` htsjdk writes for the (already rewritten) record `block`: port of
+/// htsjdk/src/main/java/htsjdk/samtools/BAMRecordCodec.java:143 (`encode`: 0 without an alignment
+/// start or on a reference longer than `BIN_GENOMIC_SPAN`, `warnIfReferenceIsTooLargeForBinField`
+/// :239) and htsjdk/src/main/java/htsjdk/samtools/SAMRecord.java:1695 (`computeIndexingBin`, with
+/// `getAlignmentEnd` :610). Err where Java throws.
+fn indexing_bin(block: &[u8], reference_lengths: &[usize]) -> Result<u16, String> {
+    let i32_at = |p: usize| i32::from_le_bytes(block[p..p + 4].try_into().unwrap());
+    let reference = i32_at(0);
+    // getAlignmentStart(): stored 0-based pos + 1; NO_ALIGNMENT_START is 0.
+    let alignment_start = i32_at(4).wrapping_add(1);
+    if alignment_start == 0 {
+        return Ok(0);
+    }
+    let too_large = usize::try_from(reference)
+        .ok()
+        .and_then(|r| reference_lengths.get(r))
+        .is_some_and(|&len| len > BIN_GENOMIC_SPAN as usize);
+    if too_large {
+        return Ok(0);
+    }
+    let flags = u16::from_le_bytes([block[FLAG_OFFSET], block[FLAG_OFFSET + 1]]);
+    let start0 = alignment_start - 1;
+    let mut alignment_end = if flags & 0x4 != 0 {
+        0 // getAlignmentEnd() is NO_ALIGNMENT_START for unmapped reads
+    } else {
+        let at = 32 + usize::from(block[8]);
+        let n_cigar_op = usize::from(u16::from_le_bytes([block[12], block[13]]));
+        let mut reference_length: i32 = 0;
+        for i in 0..n_cigar_op {
+            let v = u32::from_le_bytes(block[at + 4 * i..at + 4 * i + 4].try_into().unwrap());
+            match v & 0xf {
+                0 | 2 | 3 | 7 | 8 => {
+                    reference_length = reference_length.wrapping_add((v >> 4) as i32)
+                }
+                1 | 4 | 5 | 6 => {}
+                o => return Err(format!("invalid CIGAR operator {o}")),
+            }
+        }
+        alignment_start
+            .wrapping_add(reference_length)
+            .wrapping_sub(1)
+    };
+    if alignment_end <= 0 {
+        alignment_end = start0 + 1;
+    }
+    if start0 > BIN_GENOMIC_SPAN || alignment_end > BIN_GENOMIC_SPAN {
+        return Err("Read position too high for BAI bin indexing.".to_string());
+    }
+    Ok((region_to_bin(start0, alignment_end) & 0xffff) as u16)
+}
 
 /// Largest record block accepted (256 MiB): bounds the allocation for a corrupt `block_size`.
 const MAX_BLOCK_SIZE: usize = 256 << 20;
@@ -370,6 +477,9 @@ impl CoordinateOrder {
     }
 }
 
+/// The CG operations of a long CIGAR: (count, little-endian bytes).
+type LongCigar<'a> = (u32, Cow<'a, [u8]>);
+
 /// Port of htsjdk/src/main/java/htsjdk/samtools/BAMRecord.java:270 (`getCigar`), :295
 /// (`isSentinelCigar`) and :309 (`extractCigarFromCGAttribute`): when the stored CIGAR is the
 /// long-CIGAR sentinel `<l_seq>S<m>N` (or any `S` length when l_seq is 0) and a `CG` tag exists,
@@ -377,9 +487,6 @@ impl CoordinateOrder {
 /// BAMRecordCodec.encode to put back, since such a CIGAR always has more than 65535 operations.
 /// The CIGAR bytes in the block stay the sentinel, which is what htsjdk's `makeSentinelCigar`
 /// writes again. Err where Java throws.
-/// The CG operations of a long CIGAR: (count, little-endian bytes).
-type LongCigar<'a> = (u32, Cow<'a, [u8]>);
-
 fn take_long_cigar<'a>(
     block: &[u8],
     attrs: &mut Attributes<'a>,
@@ -446,6 +553,86 @@ const MAX_CIGAR_OPERATORS: u32 = 0xffff;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A record block with reference 0, 0-based `pos`, `flag` and CIGAR `ops`.
+    fn placed_block(pos: i32, flag: u16, ops: &[(u32, u32)]) -> Vec<u8> {
+        let mut b = block(ops, 0);
+        b[4..8].copy_from_slice(&pos.to_le_bytes());
+        b[FLAG_OFFSET..FLAG_OFFSET + 2].copy_from_slice(&flag.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn sequence_padding_and_missing_qualities_as_htsjdk_writes_them() {
+        // l_seq 3: seq bytes [0x12, 0x4f] (padding nibble f), quals [0xff, 0x05, 0x06].
+        let mut b = block(&[(0, 3)], 3);
+        b.extend_from_slice(&[0x12, 0x4f, 0xff, 0x05, 0x06]);
+        normalize_sequence_and_qualities(&mut b);
+        assert_eq!(&b[b.len() - 5..], &[0x12, 0x40, 0xff, 0xff, 0xff]);
+        // Valid record: unchanged.
+        let mut b = block(&[(0, 4)], 4);
+        b.extend_from_slice(&[0x12, 0x48, 30, 30, 0xff, 30]);
+        let before = b.clone();
+        normalize_sequence_and_qualities(&mut b);
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn region_to_bin_matches_sam_spec_reg2bin() {
+        assert_eq!(region_to_bin(0, 1), 4681);
+        assert_eq!(region_to_bin(999, 1039), 4681);
+        assert_eq!(region_to_bin(16383, 16385), 585);
+        assert_eq!(region_to_bin(0, 1 << 29), 0);
+        assert_eq!(region_to_bin(-1, 0), 4680); // pos -1, as samtools computes for unplaced reads
+        assert_eq!(region_to_bin(5, 5), 4681); // empty span: end - 1 < beg
+    }
+
+    #[test]
+    fn indexing_bin_as_htsjdk_writes_it() {
+        let lens = [100_000usize, 1 << 30];
+        // Unplaced (pos -1): 0, not the 4680 samtools writes.
+        assert_eq!(indexing_bin(&placed_block(-1, 4, &[]), &lens), Ok(0));
+        // Mapped 40M at 1000 (1-based): [999, 1039).
+        assert_eq!(
+            indexing_bin(&placed_block(999, 0, &[(0, 40)]), &lens),
+            Ok(4681)
+        );
+        // Mapped across a 16 kb boundary.
+        assert_eq!(
+            indexing_bin(
+                &placed_block(16380, 0, &[(4, 3), (0, 10), (1, 2), (2, 5)]),
+                &lens
+            ),
+            Ok(585)
+        );
+        // Placed unmapped: one-base span at its position.
+        assert_eq!(
+            indexing_bin(&placed_block(20000, 4, &[(0, 40)]), &lens),
+            Ok(4682)
+        );
+        // Mapped without reference bases: end = start - 1, so regionToBin(16384, 16384) looks at
+        // 16383 and lands in the 128 kb bin (htsjdk's result, not the 16 kb one).
+        assert_eq!(
+            indexing_bin(&placed_block(16384, 0, &[(4, 4)]), &lens),
+            Ok(585)
+        );
+        assert_eq!(
+            indexing_bin(&placed_block(100, 0, &[(4, 4)]), &lens),
+            Ok(4681)
+        );
+        // Mapped at position 1 with no reference bases: end 0 -> one-base span.
+        assert_eq!(
+            indexing_bin(&placed_block(0, 0, &[(4, 4)]), &lens),
+            Ok(4681)
+        );
+        // Reference longer than 2^29: 0.
+        let mut b = placed_block(999, 0, &[(0, 40)]);
+        b[0..4].copy_from_slice(&1i32.to_le_bytes());
+        assert_eq!(indexing_bin(&b, &lens), Ok(0));
+        // Beyond BIN_GENOMIC_SPAN on a short reference: Java throws.
+        assert!(indexing_bin(&placed_block(1 << 29, 0, &[(0, 40)]), &lens).is_err());
+        assert!(indexing_bin(&placed_block(999, 0, &[(9, 40)]), &lens).is_err());
+    }
 
     #[test]
     fn oversized_block_is_rejected_before_allocating() {
