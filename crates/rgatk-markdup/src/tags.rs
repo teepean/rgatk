@@ -4,7 +4,7 @@
 //! `(tag[1] << 8) | tag[0]` (`SAMTag.makeBinaryTag`); a repeated tag replaces the earlier one
 //! (last value wins). On write every value is re-encoded by `BinaryTagCodec`: integers use the
 //! narrowest type that holds them, `H` strings become signed byte arrays (`B:c`), arrays keep their
-//! element width and signedness.
+//! element width and signedness (an unsigned float array is an error).
 use std::borrow::Cow;
 
 /// A decoded tag value.
@@ -70,7 +70,8 @@ impl<'a> Attributes<'a> {
     }
 
     /// Port of htsjdk/src/main/java/htsjdk/samtools/BinaryTagCodec.java:269 (`readTags`) with
-    /// `readSingleValue` (:314) and `readArray` (:363). Err is a description of the problem
+    /// `readSingleValue` (:314), `readArray` (:363) and the unsigned-array check of
+    /// SAMBinaryTagAndUnsignedArrayValue.java:35. Err is a description of the problem
     /// (Java throws).
     pub fn parse(src: &'a [u8]) -> Result<Self, String> {
         let mut attrs = Attributes::default();
@@ -115,7 +116,9 @@ impl<'a> Attributes<'a> {
                         b'c' => (1u8, false),
                         b's' => (2, false),
                         b'i' => (4, false),
-                        b'f' => (4, true),
+                        // SAMBinaryTagAndUnsignedArrayValue rejects float[] (an uppercase F).
+                        b'f' if !unsigned => (4, true),
+                        b'f' => return Err("a float array cannot be unsigned (B:F)".to_string()),
                         _ => return Err(format!("unrecognized tag array type {:?}", sub as char)),
                     };
                     let count = u32::from_le_bytes(take4(take(&mut p, 4)?));
@@ -322,9 +325,11 @@ mod tests {
         );
         assert_eq!(round_trip(b"XBBc\x01\0\0\0\xff"), b"XBBc\x01\0\0\0\xff");
         assert_eq!(
-            round_trip(b"XBBF\x01\0\0\0\0\0\x80\x3f"),
+            round_trip(b"XBBf\x01\0\0\0\0\0\x80\x3f"),
             b"XBBf\x01\0\0\0\0\0\x80\x3f"
         );
+        // htsjdk/src/main/java/htsjdk/samtools/SAMBinaryTagAndUnsignedArrayValue.java:35 throws.
+        assert!(Attributes::parse(b"XBBF\x01\0\0\0\0\0\x80\x3f").is_err());
         assert_eq!(round_trip(b"XFf\0\0\xc0\x3f"), b"XFf\0\0\xc0\x3f");
         assert_eq!(round_trip(b"XAA\xe9"), b"XAA\xe9");
         // H is written as a signed byte array.
