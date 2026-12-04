@@ -56,7 +56,7 @@ def parse(p):
     return real, user + sys_, rss
 def fmt(v, d=1):
     return f"{statistics.median(v):.{d}f} ({min(v):.{d}f}–{max(v):.{d}f})"
-print("| Input | Reads | Config | Wall s, median (min–max) | User+sys CPU s, median (min–max) | Peak RSS MB, median (min–max) | Output MB |")
+print("| Input | Reads | Config | Wall s, median (min–max) | User+sys CPU s, median (min–max) | Peak RSS MiB, median (min–max) | Output MB |")
 print("|---|---:|---|---:|---:|---:|---:|")
 for i in inputs:
     name = os.path.basename(i)[:-4]
