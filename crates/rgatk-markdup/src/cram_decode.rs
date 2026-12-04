@@ -3,9 +3,7 @@
 //! Implements the "rgatk action" column of the decoding table in
 //! docs/superpowers/results/2026-12-markdup-cram.md ("CRAM decode/encode facts"); rows whose
 //! action is "None" (read names, attached mates' TLEN, missing SEQ, MD/NM, multi-ref slices,
-//! CRAM 3.1) need no code here. `CCR` below is
-//! htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java and `CRR`
-//! htsjdk/src/main/java/htsjdk/samtools/cram/encoding/reader/CramRecordReader.java.
+//! CRAM 3.1) need no code here.
 use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram, sam};
@@ -24,9 +22,11 @@ const UNMAPPED: u16 = 0x4;
 const MATE_UNMAPPED: u16 = 0x8;
 const MATE_REVERSE: u16 = 0x20;
 
-/// Port of CCR:58 (`MISSING_QUALITY_SCORE`, -1 as a byte).
+/// Port of htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:58
+/// (`MISSING_QUALITY_SCORE`, -1 as a byte).
 const MISSING_QUALITY_SCORE: u8 = 0xff;
-/// Port of CCR:59 (`DEFAULT_QUALITY_SCORE = '?' - '!'`).
+/// Port of htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:59
+/// (`DEFAULT_QUALITY_SCORE = '?' - '!'`).
 const DEFAULT_QUALITY_SCORE: u8 = b'?' - b'!';
 
 /// BAM-encodes `record` into `dst` (one record block without `block_size`), as htsjdk's
@@ -76,9 +76,11 @@ fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
     let i32_at = |b: &[u8], p: usize| i32::from_le_bytes(b[p..p + 4].try_into().unwrap());
     let mut flags = u16::from_le_bytes([block[FLAG_OFFSET], block[FLAG_OFFSET + 1]]);
 
-    // Port of CCR:303-306 (no reference: no alignment start, MAPQ 0 = NO_MAPPING_QUALITY) and
-    // CRR:225 (CRAM stores no MAPQ for an unmapped read; `mappingQuality` stays 0). noodles has
-    // no MAPQ (255) there.
+    // Port of htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:303-306
+    // (no reference: no alignment start, MAPQ 0 = NO_MAPPING_QUALITY) and
+    // htsjdk/src/main/java/htsjdk/samtools/cram/encoding/reader/CramRecordReader.java:225
+    // (CRAM stores no MAPQ for an unmapped read; `mappingQuality` stays 0). noodles has no MAPQ
+    // (255) there.
     let unplaced = i32_at(block, 0) == -1;
     if unplaced {
         block[POSITION_OFFSET..POSITION_OFFSET + 4].copy_from_slice(&(-1i32).to_le_bytes());
@@ -87,10 +89,12 @@ fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
         block[MAPQ_OFFSET] = 0;
     }
 
-    // Port of CCR:319-331: a read that is not paired gets no mate reference and position (TLEN
-    // is set from the stored value either way); the mate flags 0x8 and 0x20 are set only in the
-    // paired branch (`copyFlags`, CCR:799-810, copies neither), so they are cleared. noodles
-    // keeps the stored mate fields and ORs 0x8/0x20 in from the CRAM mate flags.
+    // Port of htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:319-331:
+    // a read that is not paired gets no mate reference and position (TLEN is set from the stored
+    // value either way); the mate flags 0x8 and 0x20 are set only in the paired branch, and
+    // `copyFlags` (htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:799-810)
+    // copies neither, so they are cleared. noodles keeps the stored mate fields and ORs 0x8/0x20
+    // in from the CRAM mate flags.
     if flags & PAIRED == 0 {
         block[MATE_REFERENCE_OFFSET..MATE_REFERENCE_OFFSET + 4]
             .copy_from_slice(&(-1i32).to_le_bytes());
@@ -100,8 +104,9 @@ fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
         block[FLAG_OFFSET..FLAG_OFFSET + 2].copy_from_slice(&flags.to_le_bytes());
     }
 
-    // Port of CCR:418-430 (`resolveQualityScores`, scores stored as an array): missing (0xFF)
-    // entries become 30; all missing is SAMRecord.NULL_QUALS, which BAM writes as all 0xFF.
+    // Port of htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:418-430
+    // (`resolveQualityScores`, scores stored as an array): missing (0xFF) entries become 30; all
+    // missing is SAMRecord.NULL_QUALS, which BAM writes as all 0xFF.
     // noodles keeps the 0xFF entries (and gives no QUAL, i.e. all 0xFF, when all are 0xFF).
     let l_seq = u32::from_le_bytes(block[16..20].try_into().unwrap()) as usize;
     let quals = &mut block[data_start - l_seq..data_start];
@@ -111,13 +116,17 @@ fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
         }
     }
 
-    // Tags. Port of CCR:335-344: the stored tags are set with `setAttribute` (keeping htsjdk's
-    // tag-code order, SAMBinaryTagAndValue.java:206-230), then `RG` from the read-group id
-    // replaces a stored `RG`; noodles yields the stored tags and then the read-group `RG`, so
-    // the last value wins (`Attributes::parse`). A stored array arrives as a Java array without
-    // its unsigned flag (htsjdk/src/main/java/htsjdk/samtools/cram/structure/ReadTag.java:404-449,
-    // `readArray`), so GATK writes it signed (BinaryTagCodec.java:186-261); `H` is a `byte[]`
-    // (`B:c`) and integers take the narrowest type, as `Attributes` does for BAM input.
+    // Tags. Port of
+    // htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:335-344:
+    // the stored tags are set with `setAttribute`, keeping htsjdk's tag-code order
+    // (htsjdk/src/main/java/htsjdk/samtools/SAMBinaryTagAndValue.java:206-230), then `RG` from
+    // the read-group id replaces a stored `RG`; noodles yields the stored tags and then the
+    // read-group `RG`, so the last value wins (`Attributes::parse`). A stored array arrives as a
+    // Java array without its unsigned flag
+    // (htsjdk/src/main/java/htsjdk/samtools/cram/structure/ReadTag.java:404-449, `readArray`), so
+    // GATK writes it signed (htsjdk/src/main/java/htsjdk/samtools/BinaryTagCodec.java:186-261);
+    // `H` is a `byte[]` (`B:c`) and integers take the narrowest type, as `Attributes` does for
+    // BAM input.
     let tags = block.split_off(data_start);
     let mut attrs = Attributes::parse(&tags)
         .map_err(|e| MarkDupError::Cram(format!("record {}: {e}", read_name(block))))?;

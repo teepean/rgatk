@@ -5,8 +5,10 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use noodles::sam;
 use rgatk_markdup::args::FlowArgs;
 use rgatk_markdup::error::MarkDupError;
+use rgatk_markdup::input::{open_input, InputFormat};
 use rgatk_markdup::{run, MarkDupArgs};
 
 fn root() -> PathBuf {
@@ -312,5 +314,55 @@ fn unplaced_tail_and_mates_match_golden() {
         run(&a).unwrap();
         assert_matches_golden("mixed.cram_in", &a.output, &a.metrics);
         assert!(entries(&w.join("tmp")).is_empty());
+    }
+}
+
+/// `REFERENCE_SEQUENCE` must have one of htsjdk's FASTA extensions, for CRAM input too.
+#[test]
+fn reference_needs_a_fasta_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("ref.fasta2");
+    std::fs::copy(test_reference(), &reference).unwrap();
+    let err = expect_failure(dir.path(), Some(&reference));
+    assert!(
+        matches!(&err, MarkDupError::UnsupportedReference { .. }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("ref.fasta2"), "{err}");
+}
+
+/// An `@SQ` without `M5` whose contig is in the FASTA must have its length (a shorter contig
+/// would make noodles panic); one missing from the FASTA is allowed.
+#[test]
+fn sq_length_checked_without_m5() {
+    let header = |sq: &str| {
+        let text = format!("@HD\tVN:1.6\tSO:coordinate\n{sq}");
+        sam::io::Reader::new(text.as_bytes()).read_header().unwrap()
+    };
+    let reference = rgatk_markdup::reference::open(&test_reference()).unwrap();
+    let ok = header("@SQ\tSN:chr2\tLN:100000\n@SQ\tSN:not_in_fasta\tLN:5\n");
+    reference.verify_header_md5s(&ok).unwrap();
+    let short = header("@SQ\tSN:ctg01\tLN:2000\n@SQ\tSN:chr2\tLN:100001\n");
+    let err = reference.verify_header_md5s(&short).unwrap_err();
+    assert!(
+        matches!(&err, MarkDupError::ReferenceMismatch { contig, .. } if contig == "chr2"),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("LN 100001"), "{err}");
+}
+
+/// The CRAM source keeps returning false after its last record, like the BAM source.
+#[test]
+fn cram_blocks_are_fused() {
+    let reference = rgatk_markdup::reference::open(&test_reference()).unwrap();
+    let mut input = open_input(&cram_input("mixed"), InputFormat::Cram, Some(&reference)).unwrap();
+    let mut buf = Vec::new();
+    let mut n = 0;
+    while input.blocks.next_block(&mut buf).unwrap() {
+        n += 1;
+    }
+    assert_eq!(n, 19);
+    for _ in 0..3 {
+        assert!(!input.blocks.next_block(&mut buf).unwrap());
     }
 }

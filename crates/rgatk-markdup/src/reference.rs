@@ -1,5 +1,6 @@
-//! The `REFERENCE_SEQUENCE` FASTA: the sequence repository CRAM decoding reads from, and the
-//! check of the header's `@SQ M5` checksums against it.
+//! The `REFERENCE_SEQUENCE` FASTA: the check GATK applies to it whatever the input format, the
+//! sequence repository CRAM decoding reads from, and the check of the header's `@SQ` lines
+//! (`LN`, `M5`) against it.
 use std::collections::HashMap;
 use std::io::{self, BufRead, Seek};
 use std::path::{Path, PathBuf};
@@ -19,16 +20,57 @@ pub struct Reference {
     repository: fasta::Repository,
 }
 
-/// Opens `path` with its `.fai` index; without one (GATK needs none for MarkDuplicates) the FASTA
-/// is indexed in memory and a note says so on stderr.
+/// Port of htsjdk/src/main/java/htsjdk/samtools/util/FileExtensions.java:38-48 (`FASTA`).
+const FASTA_EXTENSIONS: [&str; 10] = [
+    ".fasta",
+    ".fasta.gz",
+    ".fas",
+    ".fas.gz",
+    ".fa",
+    ".fa.gz",
+    ".fna",
+    ".fna.gz",
+    ".txt",
+    ".txt.gz",
+];
+
+/// What GATK checks of `REFERENCE_SEQUENCE` for every input format, BAM included: MarkDuplicates
+/// passes it to `SamReaderFactory.referenceSequence`
+/// (picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:246),
+/// which builds a `ReferenceSource` (htsjdk/src/main/java/htsjdk/samtools/SamReaderFactory.java:261-263)
+/// that opens the FASTA at once (htsjdk/src/main/java/htsjdk/samtools/cram/ref/ReferenceSource.java:73-79).
+/// Port of htsjdk/src/main/java/htsjdk/samtools/reference/ReferenceSequenceFileFactory.java:133-146
+/// and :250-254 (`getFastaExtension`): the file name must end in one of htsjdk's FASTA extensions
+/// (case-sensitive), then the file must open (htsjdk/src/main/java/htsjdk/samtools/reference/FastaSequenceFile.java:64,
+/// or the indexed reader when a `.fai` exists). GATK fails with exit 3 (checked with the oracle);
+/// rgatk with `UnsupportedReference` / `PathIo`.
+pub fn check_path(path: &Path) -> Result<(), MarkDupError> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !FASTA_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) {
+        return Err(MarkDupError::UnsupportedReference {
+            path: path.to_path_buf(),
+        });
+    }
+    std::fs::File::open(path).map_err(|source| MarkDupError::PathIo {
+        action: "cannot read reference",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(())
+}
+
+/// Opens `path` (after `check_path`) with its `.fai` index; without one (GATK needs none for
+/// MarkDuplicates) the FASTA is indexed in memory and a note says so on stderr.
 pub fn open(path: &Path) -> Result<Reference, MarkDupError> {
     let read_error = |source| MarkDupError::PathIo {
         action: "cannot read reference",
         path: path.to_path_buf(),
         source,
     };
-    // A clear error for a missing FASTA, whether or not a .fai exists.
-    std::fs::File::open(path).map_err(read_error)?;
+    check_path(path)?;
     let index = match fasta::fs::read_associated_index(path) {
         Ok(index) => index,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -65,11 +107,18 @@ impl Reference {
         self.repository.clone()
     }
 
-    /// Checks every `@SQ` that has an `M5` against the FASTA, in header order: the contig must be
-    /// in the FASTA, with the `@SQ`'s `LN` and with that MD5 (hex, any case) of its sequence
-    /// with the bytes outside `!`..`~` removed and letters uppercased (SAM spec 1.3, `M5`).
-    /// Stops at the first mismatch (`ReferenceMismatch` naming the contig). Contigs only in the
-    /// FASTA are allowed. Reads one contig into memory at a time.
+    /// Checks the header's `@SQ` lines against the FASTA, in header order, and stops at the first
+    /// mismatch (`ReferenceMismatch` naming the contig):
+    /// - an `@SQ` with `M5`: the contig must be in the FASTA, with the `@SQ`'s `LN` and with that
+    ///   MD5 (hex, any case) of its sequence with the bytes outside `!`..`~` removed and letters
+    ///   uppercased (SAM spec 1.3, `M5`);
+    /// - an `@SQ` without `M5` whose contig is in the FASTA: same length as `LN` (a shorter
+    ///   contig would make noodles panic slicing it for a CRAM slice,
+    ///   noodles-cram io/reader/container/slice.rs:517-520). htsjdk does not compare lengths;
+    ///   such a FASTA would decode wrong bases.
+    ///
+    /// Contigs only in the FASTA, and `@SQ`s without `M5` missing from it, are allowed (decoding a
+    /// read on such a contig fails, `UppercaseContigs`). Reads one contig into memory at a time.
     pub fn verify_header_md5s(&self, header: &sam::Header) -> Result<(), MarkDupError> {
         let by_name: HashMap<&[u8], &fai::Record> = self
             .index
@@ -79,19 +128,21 @@ impl Reference {
             .collect();
         let mut reader = None;
         for (name, sq) in header.reference_sequences() {
-            let Some(m5) = sq.other_fields().get(&sq_key::MD5_CHECKSUM) else {
-                continue;
-            };
+            let m5 = sq.other_fields().get(&sq_key::MD5_CHECKSUM);
             let name: &[u8] = name.as_ref();
             let mismatch = |detail: String| MarkDupError::ReferenceMismatch {
                 contig: String::from_utf8_lossy(name).into_owned(),
                 detail,
             };
-            let Some(record) = by_name.get(name) else {
-                return Err(mismatch(format!(
-                    "the contig is not in {}",
-                    self.path.display()
-                )));
+            let record = match (by_name.get(name), m5) {
+                (Some(record), _) => record,
+                (None, None) => continue,
+                (None, Some(_)) => {
+                    return Err(mismatch(format!(
+                        "the contig is not in {}",
+                        self.path.display()
+                    )))
+                }
             };
             let header_length = sq.length().get() as u64;
             if record.length() != header_length {
@@ -101,6 +152,9 @@ impl Reference {
                     self.path.display()
                 )));
             }
+            let Some(m5) = m5 else {
+                continue;
+            };
             let reader = match &mut reader {
                 Some(r) => r,
                 None => reader.insert(

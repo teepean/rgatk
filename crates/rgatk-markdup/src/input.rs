@@ -109,7 +109,8 @@ pub fn detect_input_format(path: &Path) -> Result<InputFormat, MarkDupError> {
 
 /// A source of BAM record blocks (one record each, without `block_size`), in file order.
 pub trait RecordBlocks: Send {
-    /// Replaces `buf` with the next record; false at the end of the input.
+    /// Replaces `buf` with the next record; false at the end of the input, and on every call
+    /// after that.
     fn next_block(&mut self, buf: &mut Vec<u8>) -> Result<bool, MarkDupError>;
 }
 
@@ -152,6 +153,7 @@ pub fn open_input(
                     cached_reference: None,
                     records: VecDeque::new(),
                     spare: Vec::new(),
+                    done: false,
                 }),
             })
         }
@@ -194,6 +196,8 @@ struct CramBlocks {
     records: VecDeque<Vec<u8>>,
     /// Buffers handed back by `next_block`, reused for the next container.
     spare: Vec<Vec<u8>>,
+    /// The end of the file was reached: `next_block` keeps returning false.
+    done: bool,
 }
 
 impl CramBlocks {
@@ -251,7 +255,11 @@ impl RecordBlocks for CramBlocks {
                 self.spare.push(used);
                 return Ok(true);
             }
+            if self.done {
+                return Ok(false);
+            }
             if !self.decode_container()? {
+                self.done = true;
                 return Ok(false);
             }
         }

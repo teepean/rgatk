@@ -133,8 +133,9 @@ pub struct MarkDuplicatesArgs {
     /// Input BAM or CRAM 3.x (by content, not extension), coordinate sorted (exactly one).
     #[arg(short = 'I', long = "INPUT", required = true, action = ArgAction::Append)]
     input: Vec<PathBuf>,
-    /// Reference FASTA (a .fai beside it is used if present). Required for CRAM input, whose
-    /// @SQ M5 checksums must match it; not read for BAM input.
+    /// Reference FASTA (.fasta, .fa, .fas, .fna or .txt, optionally .gz; a .fai beside it is used
+    /// if present). Required for CRAM input, whose @SQ lines (LN, M5) must match it; with BAM
+    /// input it must still exist, as in GATK.
     #[arg(short = 'R', long = "REFERENCE_SEQUENCE")]
     reference_sequence: Option<PathBuf>,
     /// Output BAM (must end in .bam).
