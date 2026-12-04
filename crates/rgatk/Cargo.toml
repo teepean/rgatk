@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 clap.workspace = true
+ctrlc.workspace = true
 rgatk-markdup = { path = "../rgatk-markdup" }
 
 [dev-dependencies]

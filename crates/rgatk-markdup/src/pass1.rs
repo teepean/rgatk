@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use noodles::bam;
 
 use crate::args::FlowArgs;
+use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::flow::{flow_duplicate_score, read_end_coordinate};
 use crate::library::LibraryIdGenerator;
@@ -33,11 +34,13 @@ pub struct Pass1 {
 ///
 /// After the first unplaced unmapped record the rest of the file is scanned without building
 /// ends or touching PG / library state; a mapped or placed record there is `NotCoordinateSorted`.
+/// `cancel` is polled every `cancel::CHECK_INTERVAL` records (`Interrupted`).
 pub fn build_read_ends(
     input: &Path,
     flow: &FlowArgs,
     max_in_ram: usize,
     tmp_dirs: &[PathBuf],
+    cancel: &CancelFlag,
 ) -> Result<Pass1, MarkDupError> {
     let mut reader = crate::bam_io::reader(File::open(input)?);
     let header = reader.read_header()?;
@@ -54,7 +57,8 @@ pub fn build_read_ends(
     }
 
     let mut sorter: ExternalSorter<ReadEnds, ReadEndsCmp> =
-        ExternalSorter::new(max_in_ram, tmp_dirs, compare_md as ReadEndsCmp);
+        ExternalSorter::new(max_in_ram, tmp_dirs, compare_md as ReadEndsCmp)
+            .with_cancel(cancel.clone());
     let mut libraries = LibraryIdGenerator::new(&info.library_pairs());
     let mut parser = ReadNameParser::new();
     let mut scratch = RecordScratch::new();
@@ -66,6 +70,7 @@ pub fn build_read_ends(
     let mut index: i64 = 0;
     let mut reached_unmapped_tail = false;
     while reader.read_record(&mut rec)? != 0 {
+        cancel.check_every(index as u64)?;
         // pgIdsSeen.add(rec.getStringAttribute("PG")) for every record, before the break.
         let pg = record::pg_tag_bytes(&rec)?;
         if !pg_seen_raw.iter().any(|s| s.as_deref() == pg) {
@@ -97,7 +102,10 @@ pub fn build_read_ends(
     }
 
     if reached_unmapped_tail {
+        let mut tail: u64 = 0;
         while reader.read_record(&mut rec)? != 0 {
+            cancel.check_every(tail)?;
+            tail += 1;
             if !rec.flags().is_unmapped() || record::reference_index(&rec)? != -1 {
                 return Err(MarkDupError::NotCoordinateSorted {
                     detail: format!(

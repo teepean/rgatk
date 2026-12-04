@@ -43,6 +43,9 @@ pub enum MarkDupError {
     /// (see `run_date`).
     #[error("unsupported @RG DT value {value:?}: {reason}")]
     UnsupportedRunDate { value: String, reason: String },
+    /// The run was cancelled (Ctrl-C / SIGTERM, see `cancel`); temporary files were removed.
+    #[error("interrupted")]
+    Interrupted,
     /// Output that Java would produce but this port cannot reproduce faithfully.
     #[error("{0}")]
     Unsupported(String),
