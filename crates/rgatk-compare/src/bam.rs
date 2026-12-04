@@ -4,7 +4,7 @@ use crate::alignment::AlignmentReader;
 use anyhow::Result;
 use noodles::sam;
 use noodles::sam::alignment::record_buf::data::field::{value::Array, Value};
-use noodles::sam::alignment::{Record, RecordBuf};
+use noodles::sam::alignment::RecordBuf;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -218,10 +218,14 @@ fn diff_record(idx: u64, e: &RecordBuf, a: &RecordBuf, out: &mut BamDiff) {
 }
 
 /// Comparison options.
+///
+/// CRAM files are read with two normalisations (see `alignment`): an unmapped read without MAPQ
+/// reads as MAPQ 0, and `RG` is rebuilt from the read-group id and placed last. `@SQ M5` is
+/// compared only when both headers carry it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BamDiffOptions {
     /// Compare each record's auxiliary fields including their type codes (`XA:c:5` differs from
-    /// `XA:i:5`): in stored order when both files have the same format, as a tag-sorted set when
+    /// `XA:i:5`), taken from the source records so a repeated tag is a difference: in stored order when both files have the same format, as a tag-sorted set when
     /// the formats differ (CRAM decoding places `RG` last). Default: compare tag values only.
     pub strict_tags: bool,
     /// Reference FASTA, required for CRAM files.
@@ -242,54 +246,6 @@ impl BamDiffOptions {
 /// Compare two alignment files (lenient tags): header, then records in file order.
 pub fn diff_bams(expected: &Path, actual: &Path) -> Result<BamDiff> {
     diff_bams_with(expected, actual, &BamDiffOptions::default())
-}
-
-/// The auxiliary fields of a record as `TAG:type:value` strings, in stored order, with the exact
-/// type code (`B` arrays as `B:<subtype>,v1,v2`).
-fn strict_tags(r: &dyn Record) -> Result<Vec<String>> {
-    use noodles::sam::alignment::record::data::field::value::Array as A;
-    use noodles::sam::alignment::record::data::field::Value as V;
-    fn arr<T: std::fmt::Display>(
-        sub: char,
-        it: impl Iterator<Item = std::io::Result<T>>,
-    ) -> Result<String> {
-        let mut s = format!("B:{sub}");
-        for v in it {
-            s.push_str(&format!(",{}", v?));
-        }
-        Ok(s)
-    }
-    let mut out = Vec::new();
-    for f in r.data().iter() {
-        let (tag, v) = f?;
-        let tv = match v {
-            V::Character(c) => format!("A:{}", c as char),
-            V::Int8(n) => format!("c:{n}"),
-            V::UInt8(n) => format!("C:{n}"),
-            V::Int16(n) => format!("s:{n}"),
-            V::UInt16(n) => format!("S:{n}"),
-            V::Int32(n) => format!("i:{n}"),
-            V::UInt32(n) => format!("I:{n}"),
-            V::Float(x) => format!("f:{:#010x}", x.to_bits()),
-            V::String(s) => format!("Z:{}", String::from_utf8_lossy(s)),
-            V::Hex(s) => format!("H:{}", String::from_utf8_lossy(s.as_ref())),
-            V::Array(a) => match a {
-                A::Int8(x) => arr('c', x.iter())?,
-                A::UInt8(x) => arr('C', x.iter())?,
-                A::Int16(x) => arr('s', x.iter())?,
-                A::UInt16(x) => arr('S', x.iter())?,
-                A::Int32(x) => arr('i', x.iter())?,
-                A::UInt32(x) => arr('I', x.iter())?,
-                A::Float(x) => arr(
-                    'f',
-                    x.iter()
-                        .map(|f| f.map(|v| format!("{:#010x}", v.to_bits()))),
-                )?,
-            },
-        };
-        out.push(format!("{}:{tv}", String::from_utf8_lossy(tag.as_ref())));
-    }
-    Ok(out)
 }
 
 /// `@SQ M5` is compared only when both headers carry it for the sequence (noodles adds it when
@@ -330,12 +286,15 @@ pub fn diff_bams_with(expected: &Path, actual: &Path, opts: &BamDiffOptions) -> 
     }
     let mut idx = 0u64;
     loop {
-        match (re.next_record()?, ra.next_record()?) {
+        match (
+            re.next_entry(opts.strict_tags)?,
+            ra.next_entry(opts.strict_tags)?,
+        ) {
             (None, None) => break,
-            (Some(e), Some(a)) => {
+            (Some((e, te)), Some((a, ta))) => {
                 diff_record(idx, &e, &a, &mut out);
                 if opts.strict_tags {
-                    let (mut te, mut ta) = (strict_tags(&e)?, strict_tags(&a)?);
+                    let (mut te, mut ta) = (te.unwrap_or_default(), ta.unwrap_or_default());
                     if !same_format {
                         te.sort_unstable();
                         ta.sort_unstable();
@@ -351,14 +310,14 @@ pub fn diff_bams_with(expected: &Path, actual: &Path, opts: &BamDiffOptions) -> 
                 }
                 out.records_compared += 1;
             }
-            (Some(e), None) => {
+            (Some((e, _)), None) => {
                 out.record(format!(
                     "record count mismatch: actual ended at record {idx}; expected has more (next {})",
                     name(&e)
                 ));
                 break;
             }
-            (None, Some(a)) => {
+            (None, Some((a, _))) => {
                 out.record(format!(
                     "record count mismatch: expected ended at record {idx}; actual has more (next {})",
                     name(&a)

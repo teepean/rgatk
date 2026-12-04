@@ -1,7 +1,14 @@
 //! A reader over BAM or CRAM files (format detected by file magic, not extension).
+//!
+//! CRAM normalisations applied while reading, so that "no difference" means what GATK's (htsjdk's)
+//! reading would show: an unmapped read without a stored MAPQ reads as MAPQ 0 (noodles reports it
+//! as unavailable/255; htsjdk 0), and `RG` is the read-group replacement that CRAM decoding
+//! rebuilds from the read-group id, so it comes last among a read's tags (which is why strict tag
+//! comparison is order-insensitive between a BAM and a CRAM). Nothing else is normalised.
 
 use anyhow::{bail, Context, Result};
 use noodles::sam::alignment::record::MappingQuality;
+use noodles::sam::alignment::Record;
 use noodles::sam::alignment::RecordBuf;
 use noodles::{bam, cram, fasta, sam};
 use std::collections::VecDeque;
@@ -43,7 +50,9 @@ enum Source {
         reader: cram::io::Reader<File>,
         container: cram::io::reader::Container,
         repository: fasta::Repository,
-        pending: VecDeque<RecordBuf>,
+        pending: VecDeque<(RecordBuf, Option<Vec<String>>)>,
+        /// Reference of the previous container, so a contig stays cached while it is reused.
+        last_reference: Option<usize>,
     },
 }
 
@@ -111,6 +120,7 @@ impl AlignmentReader {
                         container: cram::io::reader::Container::default(),
                         repository,
                         pending: VecDeque::new(),
+                        last_reference: None,
                     },
                 })
             }
@@ -129,21 +139,30 @@ impl AlignmentReader {
     }
 
     pub fn next_record(&mut self) -> Result<Option<RecordBuf>> {
+        Ok(self.next_entry(false)?.map(|(r, _)| r))
+    }
+
+    /// The next record plus, when `strict`, its aux fields as typed `TAG:type:value` strings in
+    /// stored order, taken from the source record (a `RecordBuf` conversion would merge a
+    /// repeated tag into one).
+    pub fn next_entry(&mut self, strict: bool) -> Result<Option<(RecordBuf, Option<Vec<String>>)>> {
         match &mut self.source {
             Source::Bam { reader, record } => {
                 if reader.read_record(record)? == 0 {
                     return Ok(None);
                 }
-                Ok(Some(RecordBuf::try_from_alignment_record(
-                    &self.header,
-                    record,
-                )?))
+                let tags = strict.then(|| strict_tags(record)).transpose()?;
+                Ok(Some((
+                    RecordBuf::try_from_alignment_record(&self.header, record)?,
+                    tags,
+                )))
             }
             Source::Cram {
                 reader,
                 container,
                 repository,
                 pending,
+                last_reference,
             } => loop {
                 if let Some(r) = pending.pop_front() {
                     return Ok(Some(r));
@@ -151,8 +170,8 @@ impl AlignmentReader {
                 if reader.read_container(container)? == 0 {
                     return Ok(None);
                 }
-                repository.clear();
                 let ch = container.compression_header()?;
+                let first_new = pending.len();
                 for slice in container.slices() {
                     let slice = slice?;
                     let (core, external) = slice.decode_blocks()?;
@@ -165,10 +184,78 @@ impl AlignmentReader {
                         if r.flags().is_unmapped() && r.mapping_quality().is_none() {
                             *r.mapping_quality_mut() = MappingQuality::new(0);
                         }
-                        pending.push_back(r);
+                        let tags = strict.then(|| strict_tags(&record)).transpose()?;
+                        pending.push_back((r, tags));
+                    }
+                }
+                // Contigs are cached whole by the repository. Keep the cache while consecutive
+                // containers stay on one reference (the common case on a sorted whole-genome
+                // CRAM); otherwise drop it so memory stays at about one contig.
+                let mut ids = pending
+                    .iter()
+                    .skip(first_new)
+                    .map(|(r, _)| r.reference_sequence_id());
+                let single = ids.next().filter(|first| ids.all(|id| id == *first));
+                match single {
+                    Some(Some(id)) if *last_reference == Some(id) => {}
+                    Some(Some(id)) => {
+                        repository.clear();
+                        *last_reference = Some(id);
+                    }
+                    _ => {
+                        repository.clear();
+                        *last_reference = None;
                     }
                 }
             },
         }
     }
+}
+
+/// The auxiliary fields of a record as `TAG:type:value` strings, in stored order, with the exact
+/// type code (`B` arrays as `B:<subtype>,v1,v2`).
+pub fn strict_tags(r: &dyn Record) -> Result<Vec<String>> {
+    use noodles::sam::alignment::record::data::field::value::Array as A;
+    use noodles::sam::alignment::record::data::field::Value as V;
+    fn arr<T: std::fmt::Display>(
+        sub: char,
+        it: impl Iterator<Item = std::io::Result<T>>,
+    ) -> Result<String> {
+        let mut s = format!("B:{sub}");
+        for v in it {
+            s.push_str(&format!(",{}", v?));
+        }
+        Ok(s)
+    }
+    let mut out = Vec::new();
+    for f in r.data().iter() {
+        let (tag, v) = f?;
+        let tv = match v {
+            V::Character(c) => format!("A:{}", c as char),
+            V::Int8(n) => format!("c:{n}"),
+            V::UInt8(n) => format!("C:{n}"),
+            V::Int16(n) => format!("s:{n}"),
+            V::UInt16(n) => format!("S:{n}"),
+            V::Int32(n) => format!("i:{n}"),
+            V::UInt32(n) => format!("I:{n}"),
+            V::Float(x) => format!("f:{:#010x}", x.to_bits()),
+            V::String(s) => format!("Z:{}", String::from_utf8_lossy(s)),
+            V::Hex(s) => format!("H:{}", String::from_utf8_lossy(s.as_ref())),
+            V::Array(a) => match a {
+                A::Int8(x) => arr('c', x.iter())?,
+                A::UInt8(x) => arr('C', x.iter())?,
+                A::Int16(x) => arr('s', x.iter())?,
+                A::UInt16(x) => arr('S', x.iter())?,
+                A::Int32(x) => arr('i', x.iter())?,
+                A::UInt32(x) => arr('I', x.iter())?,
+                A::Float(x) => arr(
+                    'f',
+                    x.iter()
+                        .map(|f| f.map(|v| format!("{:#010x}", v.to_bits()))),
+                )?,
+            },
+        };
+        out.push(format!("{}:{tv}", String::from_utf8_lossy(tag.as_ref())));
+    }
+    Ok(out)
 }

@@ -271,11 +271,20 @@ fn ref_fa(dir: &Path) -> PathBuf {
 }
 
 fn write_cram(dir: &Path, file: &str, h: &sam::Header, recs: &[RecordBuf]) -> PathBuf {
+    write_cram_over(dir, file, h, recs, &ref_fa(dir))
+}
+
+fn write_cram_over(
+    dir: &Path,
+    file: &str,
+    h: &sam::Header,
+    recs: &[RecordBuf],
+    fa: &Path,
+) -> PathBuf {
     use noodles::fasta;
-    let fa = ref_fa(dir);
     let reader = fasta::io::indexed_reader::Builder::default()
-        .set_index(fasta::fs::index(&fa).unwrap())
-        .build_from_path(&fa)
+        .set_index(fasta::fs::index(fa).unwrap())
+        .build_from_path(fa)
         .unwrap();
     let repo = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(reader));
     let p = dir.join(file);
@@ -462,4 +471,145 @@ fn committed_golden_cram_equals_its_bam_source() {
     let r = diff_bams_with(&bam, &cram, &o).unwrap();
     assert!(r.records_compared > 0);
     assert!(r.is_empty(), "{r:?}");
+}
+
+/// A single-record BAM whose record carries `extra` raw aux bytes after its normal fields.
+fn bam_with_raw_aux(
+    dir: &Path,
+    file: &str,
+    h: &sam::Header,
+    r: &RecordBuf,
+    extra: &[u8],
+) -> PathBuf {
+    use std::io::{Read, Write};
+    let header_only = write(dir, "h.bam", h, &[]);
+    let full = write(dir, "f.bam", h, std::slice::from_ref(r));
+    let read_all = |p: &Path| {
+        let mut v = Vec::new();
+        noodles::bgzf::io::Reader::new(std::fs::File::open(p).unwrap())
+            .read_to_end(&mut v)
+            .unwrap();
+        v
+    };
+    let (hl, mut bytes) = (read_all(&header_only).len(), read_all(&full));
+    let size = u32::from_le_bytes(bytes[hl..hl + 4].try_into().unwrap()) + extra.len() as u32;
+    bytes[hl..hl + 4].copy_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(extra);
+    let p = dir.join(file);
+    let mut w = noodles::bgzf::io::Writer::new(std::fs::File::create(&p).unwrap());
+    w.write_all(&bytes).unwrap();
+    w.finish().unwrap();
+    p
+}
+
+#[test]
+fn strict_reports_a_repeated_tag_in_bam() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let r = tagged().remove(1); // XA:i:7 only
+    let plain = write(d.path(), "plain.bam", &h, std::slice::from_ref(&r));
+    // The same record with XA:c:7 appended a second time.
+    let repeated = bam_with_raw_aux(d.path(), "rep.bam", &h, &r, b"XAc\x07");
+    let c = write_cram(d.path(), "c.cram", &h, std::slice::from_ref(&r));
+    assert!(
+        diff_bams_with(&plain, &repeated, &BamDiffOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    let r1 = diff_bams_with(&plain, &repeated, &BamDiffOptions::STRICT).unwrap();
+    assert_eq!(r1.record_diff_count, 1, "{r1:?}");
+    let r2 = diff_bams_with(&repeated, &c, &cram_opts(&fa, true)).unwrap();
+    assert_eq!(r2.record_diff_count, 1, "{r2:?}");
+}
+
+#[test]
+fn cram_vs_cram_differences_are_detected() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let base = write_cram(d.path(), "base.cram", &h, &tagged());
+    let variant = |name: &str, f: &dyn Fn(&mut RecordBuf)| {
+        let mut recs = tagged();
+        f(&mut recs[0]);
+        write_cram(d.path(), name, &h, &recs)
+    };
+    let cases: Vec<(&str, PathBuf, &str)> = vec![
+        (
+            "tag value",
+            variant("v.cram", &|r| {
+                r.data_mut()
+                    .insert(Tag::from(*b"XB"), Value::String("bye".into()));
+            }),
+            "tag XB",
+        ),
+        (
+            "tag type",
+            variant("t.cram", &|r| {
+                r.data_mut()
+                    .insert(Tag::from(*b"XB"), Value::Character(b'h'));
+            }),
+            "tag XB",
+        ),
+        (
+            "qual",
+            variant("q.cram", &|r| {
+                *r.quality_scores_mut() = vec![30, 30, 30, 31].into();
+            }),
+            "QUAL",
+        ),
+        (
+            "mapq",
+            variant("m.cram", &|r| {
+                *r.mapping_quality_mut() = noodles::sam::alignment::record::MappingQuality::new(50);
+            }),
+            "MAPQ",
+        ),
+    ];
+    for (what, path, expect) in cases {
+        let r = diff_bams_with(&base, &path, &cram_opts(&fa, true)).unwrap();
+        assert!(r.record_diff_count >= 1, "{what}: {r:?}");
+        assert!(
+            r.record_diffs.iter().any(|l| l.contains(expect)),
+            "{what}: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn unmapped_read_with_mapq_differs_between_bam_and_cram() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let mut u = rec("u1", 0x4, 1, vec![]);
+    *u.mapping_quality_mut() = noodles::sam::alignment::record::MappingQuality::new(30);
+    let b = write(d.path(), "u.bam", &h, std::slice::from_ref(&u));
+    let c = write_cram(d.path(), "u.cram", &h, std::slice::from_ref(&u));
+    let r = diff_bams_with(&b, &c, &cram_opts(&fa, false)).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+    assert!(r.record_diffs[0].contains("MAPQ"), "{r:?}");
+    // MAPQ 0 (what htsjdk reads) matches.
+    *u.mapping_quality_mut() = noodles::sam::alignment::record::MappingQuality::new(0);
+    let b0 = write(d.path(), "u0.bam", &h, std::slice::from_ref(&u));
+    assert!(diff_bams_with(&b0, &c, &cram_opts(&fa, false))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn different_m5_on_both_sides_is_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let other = d.path().join("other.fa");
+    std::fs::write(&other, format!(">chr1\n{}\n", "TGCA".repeat(250))).unwrap();
+    // Header-only CRAMs: reading records against the wrong reference would fail the M5 check.
+    let c1 = write_cram_over(d.path(), "1.cram", &h, &[], &fa);
+    let c2 = write_cram_over(d.path(), "2.cram", &h, &[], &other);
+    let r = diff_bams_with(&c1, &c2, &cram_opts(&fa, false)).unwrap();
+    assert!(
+        r.header_diffs.iter().any(|l| l.contains("M5")),
+        "{:?}",
+        r.header_diffs
+    );
 }
