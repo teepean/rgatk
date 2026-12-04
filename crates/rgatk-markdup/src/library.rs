@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 const UNKNOWN_LIBRARY: &str = "Unknown Library";
 
-// Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:49
+// Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:52
 pub struct LibraryIdGenerator {
     /// RG ID -> LB.
     read_groups: HashMap<String, Option<String>>,
@@ -16,7 +16,7 @@ pub struct LibraryIdGenerator {
 }
 
 impl LibraryIdGenerator {
-    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:49
+    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:62
     pub fn new(read_groups: &[(String, Option<String>)]) -> Self {
         let mut metrics: HashMap<String, FlowDuplicationMetrics> = HashMap::new();
         for (_, lb) in read_groups {
@@ -34,7 +34,7 @@ impl LibraryIdGenerator {
         }
     }
 
-    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:92
+    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:110
     pub fn library_name(&self, rg: Option<&[u8]>) -> String {
         if let Some(id) = rg {
             if let Some(Some(lb)) = self.read_groups.get(String::from_utf8_lossy(id).as_ref()) {
@@ -44,7 +44,7 @@ impl LibraryIdGenerator {
         UNKNOWN_LIBRARY.to_string()
     }
 
-    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:111
+    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:125
     pub fn library_id(&mut self, rg: Option<&[u8]>) -> i16 {
         let library = self.library_name(rg);
         if let Some(&id) = self.library_ids.get(&library) {
@@ -65,6 +65,7 @@ impl LibraryIdGenerator {
     }
 
     /// Metrics in Java `TreeMap<String,..>` order.
+    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:52
     pub fn into_metrics(self) -> Vec<FlowDuplicationMetrics> {
         let mut v: Vec<_> = self.metrics.into_values().collect();
         v.sort_by(|a, b| java_utf16_cmp(&a.library, &b.library));

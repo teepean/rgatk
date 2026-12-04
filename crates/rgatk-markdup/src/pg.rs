@@ -18,10 +18,17 @@ pub fn chain_pg_ids(
     pg_ids_seen_insertion_order: &[Option<String>],
     program_record_id: &str,
 ) -> Vec<NewPg> {
+    // A Java HashSet holds unique values: dedupe, keeping first occurrence.
+    let mut uniq: Vec<Option<String>> = Vec::new();
+    for s in pg_ids_seen_insertion_order {
+        if !uniq.contains(s) {
+            uniq.push(s.clone());
+        }
+    }
     let mut taken: HashSet<String> = existing_header_pg_ids.iter().cloned().collect();
     let mut record_counter: i32 = taken.len() as i32;
     let mut out = Vec::new();
-    for seen in hash_set_iteration_order(pg_ids_seen_insertion_order) {
+    for seen in hash_set_iteration_order(&uniq) {
         let id = if !taken.contains(program_record_id) {
             taken.insert(program_record_id.to_string());
             record_counter = record_counter.wrapping_add(1);
@@ -73,15 +80,19 @@ mod tests {
         let existing = s(&["pgA", "pgB", "pgC", "samtools"]);
         let seen = [Some("pgA".to_string()), Some("pgB".to_string()), None];
         let out = chain_pg_ids(&existing, &seen, "MarkDuplicates");
-        let get = |p: Option<&str>| {
-            out.iter().find(|n| n.previous.as_deref() == p).unwrap().id.clone()
-        };
-        assert_eq!(get(None), "MarkDuplicates");
-        assert_eq!(get(Some("pgB")), "MarkDuplicates.5");
-        assert_eq!(get(Some("pgA")), "MarkDuplicates.6");
         // Chain order is the HashSet iteration order: null, pgB, pgA.
-        let prev: Vec<_> = out.iter().map(|n| n.previous.clone()).collect();
-        assert_eq!(prev, vec![None, Some("pgB".into()), Some("pgA".into())]);
+        let np = |id: &str, prev: Option<&str>| NewPg {
+            id: id.into(),
+            previous: prev.map(Into::into),
+        };
+        assert_eq!(
+            out,
+            vec![
+                np("MarkDuplicates", None),
+                np("MarkDuplicates.5", Some("pgB")),
+                np("MarkDuplicates.6", Some("pgA")),
+            ]
+        );
     }
 
     #[test]
@@ -89,11 +100,25 @@ mod tests {
         // Golden `existing_pg`: header has MarkDuplicates, MarkDuplicates.1, samtools (3).
         // GATK allocated .3, .4, .5 (the base id is taken; counter starts at 3).
         let existing = s(&["MarkDuplicates", "MarkDuplicates.1", "samtools"]);
-        let seen = [Some("MarkDuplicates".to_string()), Some("MarkDuplicates.1".to_string())];
-        let ids: Vec<_> = chain_pg_ids(&existing, &seen, "MarkDuplicates")
-            .into_iter()
-            .map(|n| n.id)
-            .collect();
-        assert_eq!(ids, vec!["MarkDuplicates.3", "MarkDuplicates.4"]);
+        let seen = [
+            Some("MarkDuplicates".to_string()),
+            Some("MarkDuplicates.1".to_string()),
+            None,
+        ];
+        let np = |id: &str, prev: Option<&str>| NewPg {
+            id: id.into(),
+            previous: prev.map(Into::into),
+        };
+        assert_eq!(
+            chain_pg_ids(&existing, &seen, "MarkDuplicates"),
+            vec![
+                np("MarkDuplicates.3", None),
+                np("MarkDuplicates.4", Some("MarkDuplicates.1")),
+                np("MarkDuplicates.5", Some("MarkDuplicates")),
+            ]
+        );
+        // Duplicate seen entries are deduplicated like a HashSet.
+        let dup = [seen[0].clone(), seen[1].clone(), None, seen[0].clone(), None];
+        assert_eq!(chain_pg_ids(&existing, &dup, "MarkDuplicates").len(), 3);
     }
 }
