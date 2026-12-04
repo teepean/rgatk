@@ -196,7 +196,7 @@ including at least one whole real Ultima sample subset (≥ a few million reads)
   pins today.
 - One binary, `rgatk`, CLI-compatible with the arguments wgsextract-cli uses.
 - Project lives in `/Users/teemu/sorsa/gatkinvestigation` as a new git repo.
-- Licensing: GATK and Picard are BSD-3/MIT; the port keeps their notices.
+- Licensing: rgatk is Apache-2.0, like GATK; ported Picard/htsjdk code keeps their MIT notices in NOTICE.
 - Version drift: wgsextract-cli pins `gatk4 ==4.6.2.0` only on Windows
   (`>=4.6.2.0,<5` elsewhere). The port targets 4.6.2.0; a later GATK
   upgrade in wgsextract-cli needs a re-check against the new version.
