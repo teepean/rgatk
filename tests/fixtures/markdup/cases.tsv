@@ -1,10 +1,12 @@
 # Option cases (scripts/oracle/make-markdup-cases.sh, crates/rgatk/tests/cases.rs). Tab-separated:
 # case fixture input output invocation expect args
 # fixture: tests/fixtures/markdup/<f>.sam or nosort/<f>.sam; * = every tests/fixtures/markdup/*.sam.
-# input: bam. output: bam. invocation: gatk | picard (picard rows spell every argument NAME=value).
-# expect: oracle | reject (no oracle run; rgatk exits 2 naming the first option of args) | same:<case>.
+# input: bam | cram | cram-lossy | cram31. output: bam | cram.
+# invocation: gatk | picard (picard rows spell every argument NAME=value).
+# expect: oracle | reject (no oracle run; rgatk exits 2 naming the first option of args, or
+# REFERENCE_SEQUENCE when args are only @noref) | same:<case>.
 # args: everything but -I -O -M --TMP_DIR (and -R); @wgse is prepended unless args start with @raw;
-# @noref suppresses -R; {IN} is the input path.
+# @noref suppresses -R (given when input or output is CRAM); {IN} is the input path.
 pg_custom	mixed	bam	bam	gatk	oracle	--PROGRAM_RECORD_ID MD2 --PROGRAM_GROUP_NAME MyMD --PROGRAM_GROUP_VERSION 9.9 --PROGRAM_GROUP_COMMAND_LINE custom
 pg_short	existing_pg	bam	bam	gatk	oracle	-PG MD2 -PG_NAME MyMD
 pg_null	mixed	bam	bam	gatk	oracle	--PROGRAM_RECORD_ID null
@@ -35,3 +37,12 @@ regex_null	basic	bam	bam	gatk	reject	--READ_NAME_REGEX null
 duplex	basic	bam	bam	gatk	reject	--DUPLEX_UMI true
 flow_false	basic	bam	bam	gatk	reject	@raw --FLOW_MODE false --VALIDATION_STRINGENCY SILENT
 two_inputs	basic	bam	bam	gatk	reject	-I {IN}
+cram_in	*	cram	bam	gatk	oracle	
+cram_in_endq	*	cram	bam	gatk	oracle	@raw --VALIDATION_STRINGENCY SILENT --FLOW_MODE true --FLOW_DUP_STRATEGY FLOW_END_QUALITY_STRATEGY --FLOW_USE_END_IN_UNPAIRED_READS true
+cram_in_lossy	cram_edges	cram-lossy	bam	gatk	oracle	
+cram_in_v31	cram_edges	cram31	bam	gatk	same:cram_in	
+cram_out	*	bam	cram	gatk	oracle	
+cram_both	*	cram	cram	gatk	oracle	
+cram_out_tag_all	mixed	bam	cram	gatk	oracle	--TAGGING_POLICY All
+cram_no_ref	basic	cram	bam	gatk	reject	@noref
+cram_out_no_ref	basic	bam	cram	gatk	reject	@noref

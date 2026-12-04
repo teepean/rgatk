@@ -8,7 +8,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-noodles = { version = "0.121.0", features = ["bam", "sam", "bgzf", "core"] }
+noodles = { version = "0.121.0", features = ["bam", "sam", "bgzf", "core", "cram", "fasta"] }
 anyhow = "1"
 tempfile = "3"
 thiserror = "2"

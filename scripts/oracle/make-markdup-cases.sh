@@ -8,6 +8,11 @@
 # - input `bam`: tests/golden/markdup/inputs/<fixture>.bam when the fixture is
 #   tests/fixtures/markdup/nosort/<fixture>.sam (made here with `samtools view -b`, not sorted),
 #   else the Phase 1 golden input tests/golden/markdup/<fixture>.sorted.bam.
+# - input `cram` / `cram-lossy` / `cram31`: inputs/<fixture>.cram / .lossy.cram / .v31.cram, made
+#   here from <fixture>.sorted.bam with `samtools view -C -T ref.fa --no-PG` (CRAM 3.0; 3.0 with
+#   `lossy_names=1`; CRAM 3.1; cram_multiref also `multi_seq_per_slice=1`), then `UR` removed from
+#   every @SQ (`samtools reheader`) so only `M5` names the reference, as in the user's file. Built
+#   for every row that names them, `reject` and `same:` rows included (rgatk's test reads them).
 # - expect `oracle`: runs scripts/oracle/<invocation> MarkDuplicates with the harness's I/O
 #   (`-I -O -M --TMP_DIR`, `-R tests/fixtures/markdup/ref.fa` when input or output is not BAM
 #   and args lack @noref; legacy `NAME=value` in `picard` rows), then @wgse (unless args start
@@ -65,7 +70,24 @@ input_for() { # fixture input-kind -> input path (built if needed), or empty wit
         echo "$GOLD/$fx.sorted.bam"
       fi
       ;;
-    *) echo "input kind '$kind' is not supported by this harness yet" >&2; return 1 ;;
+    cram | cram-lossy | cram31)
+      local ext=cram opts=(--output-fmt-option version=3.0)
+      case "$kind" in
+        cram-lossy) ext=lossy.cram opts+=(--output-fmt-option lossy_names=1) ;;
+        cram31) ext=v31.cram opts=(--output-fmt-option version=3.1) ;;
+      esac
+      [ "$fx" = cram_multiref ] && opts+=(--output-fmt-option multi_seq_per_slice=1)
+      local out="$INPUTS/$fx.$ext"
+      if [ ! -f "$out" ]; then
+        samtools view -C -T "$REF" --no-PG "${opts[@]}" -o "$out.tmp" "$GOLD/$fx.sorted.bam" &&
+          samtools view -H --no-PG "$out.tmp" | sed $'s/\tUR:[^\t]*//' >"$out.hdr" &&
+          samtools reheader --no-PG "$out.hdr" "$out.tmp" >"$out" ||
+          { echo "CRAM conversion failed: $fx $kind" >&2; rm -f "$out" "$out.tmp" "$out.hdr"; return 1; }
+        rm -f "$out.tmp" "$out.hdr"
+      fi
+      echo "$out"
+      ;;
+    *) echo "unknown input kind '$kind'" >&2; return 1 ;;
   esac
 }
 
@@ -76,17 +98,23 @@ while IFS=$'\t' read -r name fixture input output inv expect args; do
   case "$name" in '#'*) continue ;; esac
   selected "$name" || continue
   found=1
-  case "$expect" in
-    oracle) ;;
-    reject | same:*) echo "$name: $expect (no oracle run)"; continue ;;
-    *) echo "$name: unknown expect '$expect'" >&2; bad=1; continue ;;
-  esac
   if [ "$fixture" = '*' ]; then
     fixtures=()
     for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done
   else
     fixtures=("$fixture")
   fi
+  case "$expect" in
+    oracle) ;;
+    reject | same:*)
+      if [ "$input" != bam ]; then
+        for fx in "${fixtures[@]}"; do input_for "$fx" "$input" >/dev/null || bad=1; done
+      fi
+      echo "$name: $expect (no oracle run)"
+      continue
+      ;;
+    *) echo "$name: unknown expect '$expect'" >&2; bad=1; continue ;;
+  esac
   # shellcheck disable=SC2206
   toks=($args)
   wgse=1 ref=1 rest=()

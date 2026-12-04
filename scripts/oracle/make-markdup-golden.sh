@@ -7,7 +7,9 @@
 # With no arguments every stale file directly in tests/golden/markdup (except README.md) is removed
 # first (cases/ and inputs/ belong to make-markdup-cases.sh and are kept);
 # with arguments the named fixtures' old outputs are removed before regeneration.
-# Exits non-zero if GATK is unusable, any fixture other than paired_error fails, or paired_error succeeds.
+# Exits non-zero if GATK is unusable, any fixture other than the expected failures fails, or an
+# expected failure succeeds. Expected failures: paired_error (pairs in flow mode) and cram_noqual (a
+# primary mapped read without QUAL).
 set -uo pipefail
 # htsjdk rewrites @RG DT in the JVM's default time zone (Java reads TZ); the golden test runs
 # rgatk with the same TZ (crates/rgatk/tests/golden.rs GOLDEN_TZ).
@@ -17,6 +19,7 @@ FIX="$ROOT/tests/fixtures/markdup"
 GOLD="$ROOT/tests/golden/markdup"
 LOGS="$ROOT/data/golden-logs"
 mkdir -p "$GOLD" "$LOGS"
+EXPECTED_FAILURES=" paired_error cram_noqual "
 
 if ! "$ROOT/scripts/oracle/gatk" --version </dev/null >/dev/null 2>&1; then
   echo "GATK oracle is not usable (scripts/oracle/gatk --version failed)" >&2
@@ -48,8 +51,8 @@ for fx in "${fixtures[@]}"; do
     echo "$rc" >"$out.exit"
     if [ "$rc" -ne 0 ]; then rm -f "$out.bam" "$out.metrics.txt"; fi
     echo "$fx.$name exit=$rc"
-    if [ "$fx" = paired_error ]; then
-      [ "$rc" -eq 0 ] && { echo "UNEXPECTED: paired_error.$name succeeded" >&2; bad=1; }
+    if [[ "$EXPECTED_FAILURES" == *" $fx "* ]]; then
+      [ "$rc" -eq 0 ] && { echo "UNEXPECTED: $fx.$name succeeded" >&2; bad=1; }
     else
       [ "$rc" -ne 0 ] && { echo "UNEXPECTED: $fx.$name failed (see $LOGS/$fx.$name.log)" >&2; bad=1; }
     fi
