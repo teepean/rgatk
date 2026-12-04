@@ -7,7 +7,6 @@ use noodles::sam::alignment::record_buf::{Cigar, QualityScores, Sequence};
 use noodles::sam::alignment::RecordBuf;
 use noodles::{bam, sam};
 use rgatk_markdup::args::FlowArgs;
-use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
 
@@ -30,14 +29,15 @@ fn wgse() -> FlowArgs {
 
 fn args(dir: &Path, input: &Path, max_in_ram: usize) -> MarkDupArgs {
     MarkDupArgs {
-        input: input.to_path_buf(),
-        output: dir.join("out.bam"),
-        metrics: dir.join("metrics.txt"),
         tmp_dirs: vec![dir.to_path_buf()],
         flow: wgse(),
         max_read_ends_in_ram: max_in_ram,
         command_line: "rgatk MarkDuplicates test".to_string(),
-        cancel: CancelFlag::new(),
+        ..MarkDupArgs::new(
+            input.to_path_buf(),
+            dir.join("out.bam"),
+            dir.join("metrics.txt"),
+        )
     }
 }
 

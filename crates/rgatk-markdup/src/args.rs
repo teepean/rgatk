@@ -1,5 +1,34 @@
-//! Flow-mode arguments (Picard MarkDuplicatesForFlowArgumentCollection).
+//! Flow-mode arguments (Picard MarkDuplicatesForFlowArgumentCollection) and the `@PG` record
+//! arguments.
 use crate::error::MarkDupError;
+
+/// The `@PG` records MarkDuplicates adds. Port of
+/// picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:97-116
+/// (`PROGRAM_RECORD_ID`, `PROGRAM_GROUP_VERSION`, `PROGRAM_GROUP_COMMAND_LINE`,
+/// `PROGRAM_GROUP_NAME`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramRecordArgs {
+    /// `ID` of the new records (made unique against the header's); None (`PROGRAM_RECORD_ID
+    /// null`): no `@PG` is added and every record's `PG` is left as it is.
+    pub record_id: Option<String>,
+    /// `PN`.
+    pub group_name: String,
+    /// `VN`; None: rgatk's version.
+    pub group_version: Option<String>,
+    /// `CL`; None: the run's command line.
+    pub group_command_line: Option<String>,
+}
+
+impl Default for ProgramRecordArgs {
+    fn default() -> Self {
+        ProgramRecordArgs {
+            record_id: Some("MarkDuplicates".to_string()),
+            group_name: "MarkDuplicates".to_string(),
+            group_version: None,
+            group_command_line: None,
+        }
+    }
+}
 
 /// Port of picard/.../MarkDuplicatesForFlowArgumentCollection.java:7
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

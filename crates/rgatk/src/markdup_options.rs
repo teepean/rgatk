@@ -4,9 +4,11 @@
 //!
 //! Classes (spec "Command-line compatibility"; what rgatk does with each value is in
 //! `markdup_cmd.rs`):
-//! - `Implemented`: affects the output and is reproduced (or, for `VALIDATION_STRINGENCY`,
-//!   accepted only at `SILENT`). Barclay's `help`, `version` and `arguments_file` are implemented
-//!   by the normaliser itself (`cli_compat::normalize`).
+//! - `Implemented`: affects the output and is reproduced; `markdup_cmd` refuses the values it
+//!   does not reproduce (`VALIDATION_STRINGENCY` other than `SILENT`/`LENIENT`,
+//!   `ASSUME_SORT_ORDER` other than `coordinate`, `PROGRAM_GROUP_NAME` null). Barclay's `help`,
+//!   `version` and `arguments_file` are implemented by the normaliser itself
+//!   (`cli_compat::normalize`).
 //! - `Performance`: parsed and validated (numbers, enum values), then ignored.
 //! - `NoEffect`: accepted at any valid value, no effect on rgatk's output.
 //! - `RejectedUnlessDefault`: its default value is accepted (and dropped), anything else is a
@@ -65,23 +67,11 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         Is("true"),
     ),
     opt("arguments_file", &[], List, Implemented, Null),
-    opt(
-        "ASSUME_SORT_ORDER",
-        &["ASO"],
-        Value,
-        RejectedUnlessDefault,
-        Null,
-    ),
-    opt(
-        "ASSUME_SORTED",
-        &["AS"],
-        Flag,
-        RejectedUnlessDefault,
-        Is("false"),
-    ),
+    opt("ASSUME_SORT_ORDER", &["ASO"], Value, Implemented, Null),
+    opt("ASSUME_SORTED", &["AS"], Flag, Implemented, Is("false")),
     opt("BARCODE_TAG", &[], Value, RejectedUnlessDefault, Null),
     opt("CLEAR_DT", &[], Flag, RejectedUnlessDefault, Is("true")),
-    opt("COMMENT", &["CO"], List, RejectedUnlessDefault, Null),
+    opt("COMMENT", &["CO"], List, Implemented, Null),
     opt(
         "COMPRESSION_LEVEL",
         &[],
@@ -200,28 +190,28 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         "PROGRAM_GROUP_COMMAND_LINE",
         &["PG_COMMAND"],
         Value,
-        RejectedUnlessDefault,
+        Implemented,
         Null,
     ),
     opt(
         "PROGRAM_GROUP_NAME",
         &["PG_NAME"],
         Value,
-        RejectedUnlessDefault,
+        Implemented,
         Is("MarkDuplicates"),
     ),
     opt(
         "PROGRAM_GROUP_VERSION",
         &["PG_VERSION"],
         Value,
-        RejectedUnlessDefault,
+        Implemented,
         Null,
     ),
     opt(
         "PROGRAM_RECORD_ID",
         &["PG"],
         Value,
-        RejectedUnlessDefault,
+        Implemented,
         Is("MarkDuplicates"),
     ),
     opt("QUIET", &[], Flag, Performance, Is("false")),
