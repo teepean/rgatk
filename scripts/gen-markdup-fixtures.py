@@ -552,8 +552,9 @@ write("cram_edges", header([RG1]), [
     # mapped read and its unmapped mate placed beside it (htslib attaches them)
     read("pair_mu", 1 + 8 + 64, "chr1", 50001, "40M", 25, rnext="=", pnext=50001),
     read("pair_mu", 1 + 4 + 128, "chr1", 50001, "*", 30, n=40, mapq=0, rnext="=", pnext=50001),
-    # unpaired read with mate fields set
-    read("mate_fields", 0, "chr1", 55001, "40M", 30, rnext="chr2", pnext=500, tlen=77),
+    # unpaired reads with mate fields and pair-only FLAG bits set: 0x40|0x20|0x8, and 0x2|0x80
+    read("mate_fields", 64 + 32 + 8, "chr1", 55001, "40M", 30, rnext="chr2", pnext=500, tlen=77),
+    read("pair_bits", 2 + 128, "chr1", 56001, "40M", 30),
     read("tags_all", 0, "chr1", 61001, "40M", 30, tags=ALL_TAGS),
     read("no_rg", 0, "chr1", 62001, "40M", 30, norg=True),
     read("rg_missing", 0, "chr1", 63001, "40M", 30, rg="missing"),

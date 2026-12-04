@@ -294,9 +294,11 @@ fn unmapped_reads_have_no_mapq() {
     assert_eq!(tail.alignment_start(), None);
 }
 
-/// Row "mate fields and TLEN (unpaired)": noodles returns a detached unpaired record's stored mate
-/// reference, position and TLEN (reader.rs:289-313); htsjdk resets mate reference and position
-/// for unpaired records and keeps TLEN (`CRAMCompressionRecord.java:326-331`).
+/// Row "mate fields, FLAG and TLEN (unpaired)": noodles returns a detached unpaired record's
+/// stored mate reference, position and TLEN (reader.rs:289-313) and its FLAG with the pair-only
+/// bits as stored, 0x8/0x20 OR'd from the mate flags (reader.rs:158-166, :289-298); htsjdk resets
+/// mate reference and position for unpaired records, keeps TLEN (`CRAMCompressionRecord.java:
+/// 326-331`) and drops 0x8/0x20 (`copyFlags`, :799-810, sets them only for paired reads, :319-325).
 #[test]
 fn unpaired_mate_fields_as_stored() {
     let d = decode(&input("cram_edges.cram"));
@@ -304,6 +306,9 @@ fn unpaired_mate_fields_as_stored() {
     assert_eq!(r.mate_reference_sequence_id(), Some(1));
     assert_eq!(r.mate_alignment_start().map(usize::from), Some(500));
     assert_eq!(r.template_length(), 77);
+    assert_eq!(u16::from(r.flags()), 0x40 | 0x20 | 0x8);
+    let pair_bits = by_name(&d.records, "pair_bits");
+    assert_eq!(u16::from(pair_bits.flags()), 0x2 | 0x80);
 }
 
 /// Row "mate fields and TLEN (attached)": an attached pair (mapped read, unmapped mate placed
@@ -524,7 +529,34 @@ fn writer_round_trip_of_unmapped_and_unpaired() {
     let d = decode_from(&noodles_write(&header, &keep).unwrap()[..]);
     assert_eq!(d.records[0].mate_reference_sequence_id(), Some(1));
     assert_eq!(d.records[0].template_length(), 77);
+    assert_eq!(u16::from(d.records[0].flags()), 0x40 | 0x20 | 0x8);
     assert_eq!(d.records[1].mapping_quality(), None);
+}
+
+/// Row "unpaired FLAG and mate fields" on write: htsjdk keeps 0x2/0x40/0x80 and the mate flags
+/// 0x8/0x20 only for paired reads (`CRAMCompressionRecord.java:135-139`, :170-178), so GATK's
+/// CRAM has FLAG 0 for both unpaired fixtures reads.
+#[test]
+fn gatk_cram_unpaired_flags_cleared() {
+    let d = decode(&gatk_cram("cram_edges.cram_out.cram"));
+    for n in ["mate_fields", "pair_bits"] {
+        assert_eq!(u16::from(by_name(&d.records, n).flags()), 0, "{n}");
+    }
+}
+
+/// Row "missing / partial QUAL": a stored quality array with only some 0xFF entries decodes
+/// unchanged (r/reader.rs:672-677: only an all-0xFF array becomes "no QUAL"). The CRAM is written
+/// by noodles, which stores the array as given.
+#[test]
+fn partial_missing_quals_kept() {
+    use noodles::sam::alignment::record_buf::QualityScores;
+    let (header, records) = bam_records("cram_edges");
+    let mut r = by_name(&records, "dup_a").clone();
+    let mut q = vec![30u8; 40];
+    q[..4].fill(0xFF);
+    *r.quality_scores_mut() = QualityScores::from(q.clone());
+    let d = decode_from(&noodles_write(&header, &[r]).unwrap()[..]);
+    assert_eq!(d.records[0].quality_scores().as_ref(), &q[..]);
 }
 
 /// Planning fact: one slice of 10,240 records per container, and a 38-byte EOF container
