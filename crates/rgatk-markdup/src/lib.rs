@@ -19,14 +19,17 @@ pub mod tags;
 
 use std::cmp::Ordering;
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use noodles::{bam, bgzf, sam};
 use tempfile::NamedTempFile;
 
 use crate::args::FlowArgs;
 use crate::error::MarkDupError;
 use crate::pass1::{build_read_ends, Pass1};
 use crate::pass2::ProgramInfo;
+use crate::run_date::ReadGroupRunDates;
 use crate::sorting::ExternalSorter;
 
 /// One MarkDuplicates run.
@@ -100,6 +103,49 @@ fn prepare_tmp_dirs(dirs: &[PathBuf]) -> Result<(), MarkDupError> {
     Ok(())
 }
 
+/// gzip magic, deflate method and FEXTRA flag: how every BGZF block starts (SAM spec 4.1).
+const BGZF_BLOCK_START: [u8; 4] = [0x1f, 0x8b, 0x08, 0x04];
+/// BAM magic, the first decompressed bytes of a BAM file.
+const BAM_MAGIC: [u8; 4] = *b"BAM\x01";
+
+/// Reads the input's header after checking it is a BAM: a BGZF block whose decompressed payload
+/// starts with `BAM\1`. Anything else (SAM text, CRAM, gzip, BGZF-compressed SAM, an empty file)
+/// is `NotBam` rather than a decode error from the middle of pass 1.
+fn read_bam_header(input: &Path) -> Result<sam::Header, MarkDupError> {
+    let open = || File::open(input).map_err(path_io("cannot open input", input));
+    let not_bam = || MarkDupError::NotBam {
+        path: input.to_path_buf(),
+    };
+    // Reads up to `buf.len()` bytes; a short or undecodable stream means "not BAM".
+    let starts_with = |r: &mut dyn Read, magic: [u8; 4]| -> Result<bool, MarkDupError> {
+        let mut buf = [0u8; 4];
+        let mut n = 0;
+        while n < buf.len() {
+            match r.read(&mut buf[n..]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return Ok(false)
+                }
+                Err(e) => return Err(path_io("cannot read input", input)(e)),
+            }
+        }
+        Ok(n == buf.len() && buf == magic)
+    };
+    if !starts_with(&mut open()?, BGZF_BLOCK_START)?
+        || !starts_with(&mut bgzf::io::Reader::new(open()?), BAM_MAGIC)?
+    {
+        return Err(not_bam());
+    }
+    Ok(bam::io::Reader::new(open()?).read_header()?)
+}
+
 /// Current UTC time for the metrics `Started on:` header (its text is not compared).
 fn started_on() -> String {
     let secs = std::time::SystemTime::now()
@@ -134,7 +180,9 @@ fn started_on() -> String {
 /// and neither final file is left.
 pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     args.flow.validate()?;
-    File::open(&args.input).map_err(path_io("cannot open input", &args.input))?;
+    // Like GATK, header problems (an unsupported @RG DT) fail the run before any record is read.
+    let header = read_bam_header(&args.input)?;
+    let run_dates = ReadGroupRunDates::from_header(&header)?;
     prepare_tmp_dirs(&args.tmp_dirs)?;
 
     // IOUtil.assertFileIsWritable(OUTPUT / METRICS_FILE): fail before the long passes.
@@ -173,6 +221,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
             version: &version,
             command_line: &args.command_line,
         },
+        &run_dates,
     )?;
 
     // AbstractMarkDuplicatesCommandLineProgram.finalizeAndWriteMetrics (line 170).

@@ -359,3 +359,85 @@ fn long_cigar_round_trips() {
         vec!["CG:B:i(len 70000)", "PG:Z:MarkDuplicates"]
     );
 }
+
+/// Names in `dir` (sorted), for asserting nothing was left behind.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// SAM, CRAM and BGZF-compressed SAM inputs are rejected up front with a clear message, not a
+/// BGZF/BAM decode error, and leave nothing behind.
+#[test]
+fn non_bam_input_is_rejected_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    let sam_text = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+                    a\t0\tchr1\t100\t60\t4M\t*\t0\t0\tACGT\tIIII\n";
+    let sam = inputs.join("in.sam");
+    std::fs::write(&sam, sam_text).unwrap();
+    let cram = inputs.join("in.cram");
+    let mut cram_bytes = b"CRAM\x03\x00".to_vec();
+    cram_bytes.extend_from_slice(&[0u8; 40]);
+    std::fs::write(&cram, cram_bytes).unwrap();
+    let sam_gz = inputs.join("in.sam.gz");
+    {
+        use std::io::Write as _;
+        let mut w = noodles::bgzf::io::Writer::new(std::fs::File::create(&sam_gz).unwrap());
+        w.write_all(sam_text.as_bytes()).unwrap();
+        w.finish().unwrap();
+    }
+    let empty = inputs.join("empty.bam");
+    std::fs::write(&empty, b"").unwrap();
+
+    for input in [&sam, &cram, &sam_gz, &empty] {
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let a = args(&work, input, 2);
+        let err = run(&a).expect_err("must fail");
+        assert!(
+            matches!(err, MarkDupError::NotBam { .. }),
+            "{input:?}: {err}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("input must be a BAM file; SAM/CRAM are not supported"),
+            "{msg}"
+        );
+        assert!(msg.contains(input.to_str().unwrap()), "{msg}");
+        assert!(entries(&work).is_empty(), "{:?}", entries(&work));
+        std::fs::remove_dir(&work).unwrap();
+    }
+}
+
+/// An `@RG DT` value rgatk cannot rewrite fails before pass 1, as GATK fails while parsing the
+/// header: the paired read (a pass 1 error) is never reached, and no spill, temporary or output
+/// file is created.
+#[test]
+fn unsupported_run_date_fails_before_pass1() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.bam");
+    write_bam(
+        &input,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+         @RG\tID:rg1\tSM:s\tLB:l\tDT:11/01/2024\n\
+         a\t0\tchr1\t100\t60\t4M\t*\t0\t0\tACGT\tIIII\tRG:Z:rg1\n\
+         b\t0\tchr1\t101\t60\t4M\t*\t0\t0\tACGT\tIIII\tRG:Z:rg1\n\
+         p\t65\tchr1\t102\t60\t4M\tchr1\t200\t0\tACGT\tIIII\tRG:Z:rg1\n",
+    );
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    // One read end in RAM: pass 1 would spill on its second record.
+    let a = args(&work, &input, 1);
+    let err = run(&a).expect_err("must fail");
+    assert!(
+        matches!(err, MarkDupError::UnsupportedRunDate { .. }),
+        "{err}"
+    );
+    assert!(entries(&work).is_empty(), "{:?}", entries(&work));
+}

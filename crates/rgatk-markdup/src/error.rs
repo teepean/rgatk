@@ -11,6 +11,9 @@ pub enum MarkDupError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    /// The input is not BGZF-compressed BAM (e.g. SAM or CRAM).
+    #[error("{}: input must be a BAM file; SAM/CRAM are not supported", path.display())]
+    NotBam { path: std::path::PathBuf },
     #[error("BAM error: {0}")]
     Bam(String),
     /// Java would throw ArrayIndexOutOfBoundsException reading base qualities.
