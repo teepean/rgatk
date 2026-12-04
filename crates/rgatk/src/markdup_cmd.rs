@@ -8,6 +8,7 @@ use rgatk_markdup::args::{
 };
 use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
+use rgatk_markdup::output::output_format;
 use rgatk_markdup::{run, MarkDupArgs};
 
 /// Exit status after an interrupted run: 128 + SIGINT, the shell convention for Ctrl-C. The
@@ -134,11 +135,11 @@ pub struct MarkDuplicatesArgs {
     #[arg(short = 'I', long = "INPUT", required = true, action = ArgAction::Append)]
     input: Vec<PathBuf>,
     /// Reference FASTA (.fasta, .fa, .fas, .fna or .txt, optionally .gz; a .fai beside it is used
-    /// if present). Required for CRAM input, whose @SQ lines (LN, M5) must match it; with BAM
-    /// input it must still exist, as in GATK.
+    /// if present). Required for CRAM input or output; the header's @SQ lines (LN, M5) must
+    /// match it then. Otherwise it must still exist, as in GATK.
     #[arg(short = 'R', long = "REFERENCE_SEQUENCE")]
     reference_sequence: Option<PathBuf>,
-    /// Output BAM (must end in .bam).
+    /// Output: CRAM if the name ends in .cram, else BAM (.sam is refused).
     #[arg(short = 'O', long = "OUTPUT")]
     output: PathBuf,
     /// Duplication metrics file.
@@ -272,9 +273,10 @@ impl MarkDuplicatesArgs {
                 return Err(format!("--{name} must not be null"));
             }
         }
-        if !self.output.to_string_lossy().ends_with(".bam") {
+        // htsjdk writes SAM for a `.sam` name (output_format); rgatk does not.
+        if output_format(&self.output).is_err() {
             return Err(format!(
-                "{SUPPORTS_ONLY} BAM output: --OUTPUT must end in .bam (got {})",
+                "{SUPPORTS_ONLY} BAM or CRAM output, not SAM output (--OUTPUT {})",
                 self.output.display()
             ));
         }

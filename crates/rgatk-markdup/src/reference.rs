@@ -107,6 +107,16 @@ impl Reference {
         self.repository.clone()
     }
 
+    /// A repository over the same FASTA with its own cache (and its own file handle), for a
+    /// CRAM writer that clears its cache independently of the reader's.
+    pub fn new_repository(&self) -> Result<fasta::Repository, MarkDupError> {
+        let reader = fasta::io::indexed_reader::Builder::default()
+            .set_index(self.index.clone())
+            .build_from_path(&self.path)
+            .map_err(|e| self.read_error(e))?;
+        Ok(fasta::Repository::new(UppercaseContigs { reader }))
+    }
+
     /// Checks the header's `@SQ` lines against the FASTA, in header order, and stops at the first
     /// mismatch (`ReferenceMismatch` naming the contig):
     /// - an `@SQ` with `M5`: the contig must be in the FASTA, with the `@SQ`'s `LN` and with that
