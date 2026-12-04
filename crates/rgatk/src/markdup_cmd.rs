@@ -119,8 +119,8 @@ fn log_level(s: &str) -> Result<String, String> {
     }
 }
 
-/// Flags duplicate reads in a coordinate-sorted BAM (GATK 4.6.2.0 / Picard 3.4.0 MarkDuplicates
-/// with --FLOW_MODE true).
+/// Flags duplicate reads in a coordinate-sorted BAM or CRAM (GATK 4.6.2.0 / Picard 3.4.0
+/// MarkDuplicates with --FLOW_MODE true).
 ///
 /// Every GATK/Picard MarkDuplicates option is accepted with its GATK spelling (`--NAME value`,
 /// short names such as `-I`, `-PG_NAME`), its Picard spelling (`NAME=value`) or from
@@ -130,9 +130,13 @@ fn log_level(s: &str) -> Result<String, String> {
 #[derive(clap::Args, Debug)]
 #[command(allow_negative_numbers = true)]
 pub struct MarkDuplicatesArgs {
-    /// Input BAM, coordinate sorted (exactly one).
+    /// Input BAM or CRAM 3.x (by content, not extension), coordinate sorted (exactly one).
     #[arg(short = 'I', long = "INPUT", required = true, action = ArgAction::Append)]
     input: Vec<PathBuf>,
+    /// Reference FASTA (a .fai beside it is used if present). Required for CRAM input, whose
+    /// @SQ M5 checksums must match it; not read for BAM input.
+    #[arg(short = 'R', long = "REFERENCE_SEQUENCE")]
+    reference_sequence: Option<PathBuf>,
     /// Output BAM (must end in .bam).
     #[arg(short = 'O', long = "OUTPUT")]
     output: PathBuf,
@@ -351,6 +355,10 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         return ExitCode::from(2);
     }
     let run_args = MarkDupArgs {
+        reference: args
+            .reference_sequence
+            .clone()
+            .filter(|p| p.as_os_str() != NULL),
         tmp_dirs: args.tmp_dir.clone(),
         flow,
         max_read_ends_in_ram: args.rgatk_read_ends_in_ram,
@@ -376,6 +384,12 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
                 );
             }
             ExitCode::SUCCESS
+        }
+        // A missing --REFERENCE_SEQUENCE is a usage error; the input's format is known only once
+        // it is opened.
+        Err(e @ MarkDupError::ReferenceRequired { .. }) => {
+            eprintln!("rgatk MarkDuplicates: error: {e}");
+            ExitCode::from(2)
         }
         Err(MarkDupError::Interrupted) => {
             eprintln!("rgatk MarkDuplicates: interrupted; temporary files removed");

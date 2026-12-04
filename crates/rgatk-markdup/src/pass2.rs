@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::Write;
 use std::path::Path;
 
 use noodles::bam;
@@ -17,6 +17,7 @@ use noodles::sam::header::record::value::Map;
 use crate::args::{RecordEdits, TaggingPolicy};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
+use crate::input::{data_offset, OpenedInput};
 use crate::library::LibraryIdGenerator;
 use crate::pg::chain_pg_ids;
 use crate::record::{self, BamRecord, HeaderInfo, RecordScratch};
@@ -173,8 +174,8 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
 /// `TAG_DUPLICATE_SET_MEMBERS=false`, no optical duplicates, so `REMOVE_SEQUENCING_DUPLICATES`
 /// and `TAGGING_POLICY=OpticalOnly` change nothing).
 ///
-/// Reads `input` again and writes it to `output` (a BAM): the header with `header_changes`
-/// applied (sort order, `@RG DT`, comments, and the chained `@PG` records unless
+/// Reads `source` (the input, opened again) and writes it to `output` (a BAM): the header with
+/// `header_changes` applied (sort order, `@RG DT`, comments, and the chained `@PG` records unless
 /// `program.record_id` is None), and every record, in Java's order, with:
 /// - metrics: `add_read` for its library, `add_duplicate` when flagged;
 /// - 0x400 set for record indexes in `duplicate_indexes` (ascending) and cleared otherwise;
@@ -183,13 +184,15 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
 /// - with a `program.record_id` and `edits.add_pg_tag_to_reads`: `PG` set to the chained id of
 ///   its current value, or removed when there is no mapping; otherwise `PG` is kept.
 ///
-/// Records are copied as raw BAM blocks: only FLAG and the auxiliary data change, every other
-/// byte (including `bin` and a `CG` tag) is kept as read.
+/// Records are copied as raw BAM blocks (`bam::RecordRef` over each block of `source`): only
+/// FLAG, `bin`, the SEQ padding nibble, missing QUAL and the auxiliary data are rewritten as
+/// htsjdk writes them; every other byte (including a `CG` tag) is kept as read. For CRAM input
+/// the blocks are `cram_decode`'s htsjdk-equivalent encoding.
 ///
 /// Unlike Java, placed records must be in non-decreasing (reference, position) order and none
 /// may follow an unplaced one (`NotCoordinateSorted`).
 pub fn write_marked<I>(
-    input: &Path,
+    source: OpenedInput,
     output: &Path,
     duplicate_indexes: I,
     libraries: &mut LibraryIdGenerator,
@@ -200,13 +203,10 @@ pub fn write_marked<I>(
 where
     I: IntoIterator<Item = Result<i64, MarkDupError>>,
 {
-    let file = File::open(input).map_err(|source| MarkDupError::PathIo {
-        action: "cannot open input",
-        path: input.to_path_buf(),
-        source,
-    })?;
-    let mut reader = crate::bam_io::reader(file);
-    let header = reader.read_header()?;
+    let OpenedInput {
+        header,
+        blocks: mut input,
+    } = source;
     let info = HeaderInfo::new(&header);
     let reference_lengths: Vec<usize> = header
         .reference_sequences()
@@ -258,7 +258,7 @@ where
     let mut record_in_file_index: i64 = 0;
     let mut next_duplicate_index = next_index()?;
 
-    while read_block(reader.get_mut(), &mut block)? {
+    while input.next_block(&mut block)? {
         cancel.check_every(record_in_file_index as u64)?;
         let data_start = data_offset(&block).ok_or_else(|| {
             MarkDupError::Bam(format!("malformed BAM record #{record_in_file_index}"))
@@ -481,53 +481,6 @@ fn indexing_bin(block: &[u8], reference_lengths: &[usize]) -> Result<u16, String
     Ok((region_to_bin(start0, alignment_end) & 0xffff) as u16)
 }
 
-/// Largest record block accepted (256 MiB): bounds the allocation for a corrupt `block_size`.
-const MAX_BLOCK_SIZE: usize = 256 << 20;
-
-/// Reads one record block (without `block_size`) into `buf`; false at end of file.
-fn read_block(r: &mut impl Read, buf: &mut Vec<u8>) -> Result<bool, MarkDupError> {
-    let mut len = [0u8; 4];
-    let mut got = 0;
-    while got < len.len() {
-        match r.read(&mut len[got..]) {
-            Ok(0) if got == 0 => return Ok(false),
-            Ok(0) => return Err(MarkDupError::Bam("truncated BAM record".to_string())),
-            Ok(n) => got += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    let block_size = u32::from_le_bytes(len) as usize;
-    if block_size > MAX_BLOCK_SIZE {
-        return Err(MarkDupError::Bam(format!(
-            "BAM record block of {block_size} bytes exceeds the {MAX_BLOCK_SIZE}-byte limit (corrupt input?)"
-        )));
-    }
-    buf.resize(block_size, 0);
-    r.read_exact(buf).map_err(|e| match e.kind() {
-        io::ErrorKind::UnexpectedEof => MarkDupError::Bam("truncated BAM record".to_string()),
-        _ => e.into(),
-    })?;
-    Ok(true)
-}
-
-/// Start of the auxiliary data in a record block, if the fixed fields fit in it (which makes
-/// every `bam::RecordRef` accessor in bounds).
-fn data_offset(block: &[u8]) -> Option<usize> {
-    if block.len() < 32 {
-        return None;
-    }
-    let l_read_name = usize::from(block[8]);
-    let n_cigar_op = usize::from(u16::from_le_bytes([block[12], block[13]]));
-    let l_seq = u32::from_le_bytes(block[16..20].try_into().ok()?) as usize;
-    let off = 32usize
-        .checked_add(l_read_name)?
-        .checked_add(n_cigar_op.checked_mul(4)?)?
-        .checked_add(l_seq.div_ceil(2))?
-        .checked_add(l_seq)?;
-    (off <= block.len()).then_some(off)
-}
-
 /// Tracks coordinate order of placed records (reference index != -1).
 #[derive(Default)]
 struct CoordinateOrder {
@@ -735,7 +688,7 @@ mod tests {
         let mut libraries = LibraryIdGenerator::new(&HeaderInfo::new(&header).library_pairs());
         let pg_ids_seen = [Some("pgA".to_string()), None];
         let summary = write_marked(
-            input,
+            crate::input::open_input(input, crate::input::InputFormat::Bam, None).unwrap(),
             &output,
             duplicates.iter().map(|&i| Ok(i)),
             &mut libraries,
@@ -1067,17 +1020,6 @@ mod tests {
         assert!(indexing_bin(&placed_block(999, 0, &[(9, 40)]), &lens).is_err());
     }
 
-    #[test]
-    fn oversized_block_is_rejected_before_allocating() {
-        let mut buf = Vec::new();
-        let src = (MAX_BLOCK_SIZE as u32 + 1).to_le_bytes();
-        let err = read_block(&mut &src[..], &mut buf).unwrap_err();
-        assert!(err.to_string().contains("exceeds"), "{err}");
-        assert!(buf.capacity() < 1024);
-        assert!(!read_block(&mut &b""[..], &mut buf).unwrap());
-        assert!(read_block(&mut &b"\x01\0"[..], &mut buf).is_err());
-    }
-
     /// Builds a block with the given CIGAR ops (op, len) and l_seq, no name/seq data checks.
     fn block(ops: &[(u32, u32)], l_seq: u32) -> Vec<u8> {
         let mut b = vec![0u8; 32];
@@ -1128,17 +1070,5 @@ mod tests {
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
         let mut attrs = Attributes::parse(b"CGZx\0").unwrap();
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
-    }
-
-    #[test]
-    fn data_offset_bounds() {
-        let mut b = vec![0u8; 34];
-        b[8] = 2; // name "*\0"
-        assert_eq!(data_offset(&b), Some(34));
-        b[16] = 3; // l_seq 3 needs 2 + 3 more bytes
-        assert_eq!(data_offset(&b), None);
-        b.extend_from_slice(&[0; 5]);
-        assert_eq!(data_offset(&b), Some(39));
-        assert_eq!(data_offset(&[0; 31]), None);
     }
 }

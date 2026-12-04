@@ -1,12 +1,12 @@
-//! Pass 1: read the coordinate-sorted BAM and build sorted fragment read ends.
+//! Pass 1: read the coordinate-sorted input and build sorted fragment read ends.
 use std::cmp::Ordering;
-use std::fs::File;
 
 use noodles::bam;
 
 use crate::args::FlowArgs;
 use crate::error::MarkDupError;
 use crate::flow::{flow_duplicate_score, read_end_coordinate};
+use crate::input::{data_offset, OpenedInput};
 use crate::library::LibraryIdGenerator;
 use crate::read_ends::{compare_md, ReadEnds, F, R};
 use crate::read_name::ReadNameParser;
@@ -31,8 +31,8 @@ pub struct Pass1 {
 /// (buildSortedReadEndLists, coordinate order, useBarcodes = false) with the flow-mode
 /// buildReadEnds (MarkDuplicatesForFlowHelper.java:168 over MarkDuplicates.java:653).
 ///
-/// Uses `args.input`, `flow`, `max_read_ends_in_ram`, `tmp_dirs`, `cancel` and
-/// `assume_coordinate_sorted`.
+/// Reads `source` (the input's header and record blocks); uses `args.flow`,
+/// `max_read_ends_in_ram`, `tmp_dirs`, `cancel` and `assume_coordinate_sorted`.
 ///
 /// The header must say `SO:coordinate` unless `args.assume_coordinate_sorted` (Java fails later,
 /// at picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:299, after reading the
@@ -40,10 +40,12 @@ pub struct Pass1 {
 /// building ends or touching PG / library state; a mapped or placed record there is
 /// `NotCoordinateSorted`, whatever order is assumed. `cancel` is polled every
 /// `cancel::CHECK_INTERVAL` records (`Interrupted`).
-pub fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
+pub fn build_read_ends(source: OpenedInput, args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
     let (flow, cancel) = (&args.flow, &args.cancel);
-    let mut reader = crate::bam_io::reader(File::open(&args.input)?);
-    let header = reader.read_header()?;
+    let OpenedInput {
+        header,
+        blocks: mut input,
+    } = source;
     let info = HeaderInfo::new(&header);
     if !args.assume_coordinate_sorted && info.sort_order() != Some(b"coordinate".as_slice()) {
         return Err(MarkDupError::NotCoordinateSorted {
@@ -69,11 +71,12 @@ pub fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
     let mut pg_seen_raw: Vec<Option<Vec<u8>>> = Vec::new();
     let mut pg_ids_seen: Vec<Option<String>> = Vec::new();
 
-    let mut rec = bam::Record::default();
+    let mut block: Vec<u8> = Vec::new();
     let mut index: i64 = 0;
     let mut reached_unmapped_tail = false;
-    while reader.read_record(&mut rec)? != 0 {
+    while input.next_block(&mut block)? {
         cancel.check_every(index as u64)?;
+        let rec = record_ref(&block, index)?;
         // pgIdsSeen.add(rec.getStringAttribute("PG")) for every record, before the break.
         let pg = record::pg_tag_bytes(&rec)?;
         if !pg_seen_raw.iter().any(|s| s.as_deref() == pg) {
@@ -106,8 +109,9 @@ pub fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
 
     if reached_unmapped_tail {
         let mut tail: u64 = 0;
-        while reader.read_record(&mut rec)? != 0 {
+        while input.next_block(&mut block)? {
             cancel.check_every(tail)?;
+            let rec = record_ref(&block, index + tail as i64)?;
             tail += 1;
             if !rec.flags().is_unmapped() || record::reference_index(&rec)? != -1 {
                 return Err(MarkDupError::NotCoordinateSorted {
@@ -128,10 +132,18 @@ pub fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
     })
 }
 
+/// A record block as a `bam::RecordRef`, after checking its fixed fields fit (record number
+/// `index` in the error).
+fn record_ref(block: &[u8], index: i64) -> Result<bam::RecordRef<'_>, MarkDupError> {
+    data_offset(block)
+        .and_then(|_| bam::RecordRef::new(block))
+        .ok_or_else(|| MarkDupError::Bam(format!("malformed BAM record #{index}")))
+}
+
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicatesForFlowHelper.java:168
 /// (buildReadEnds) over picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:653.
 fn build_flow_read_ends(
-    rec: &bam::Record,
+    rec: &bam::RecordRef<'_>,
     info: &HeaderInfo,
     index: i64,
     flow: &FlowArgs,

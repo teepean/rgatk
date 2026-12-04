@@ -880,7 +880,7 @@ mod tests {
                     "+2",
                     "--TAG_DUPLICATE_SET_MEMBERS",
                     "false",
-                    "--REFERENCE_SEQUENCE",
+                    "--BARCODE_TAG",
                     "null"
                 ],
                 Invocation::Gatk

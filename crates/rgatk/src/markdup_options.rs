@@ -252,13 +252,8 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         RejectedUnlessDefault,
         Null,
     ),
-    opt(
-        "REFERENCE_SEQUENCE",
-        &["R"],
-        Value,
-        RejectedUnlessDefault,
-        Null,
-    ),
+    // Decodes CRAM input (required then); with BAM input and output it is not read, as in GATK.
+    opt("REFERENCE_SEQUENCE", &["R"], Value, Implemented, Null),
     opt("REMOVE_DUPLICATES", &[], Flag, Implemented, Is("false")),
     // No effect in flow mode: it skips records with isOpticalDuplicate
     // (picard/.../markduplicates/MarkDuplicates.java:420), true only for indexes in

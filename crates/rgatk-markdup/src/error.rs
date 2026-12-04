@@ -11,9 +11,26 @@ pub enum MarkDupError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
-    /// The input is not BGZF-compressed BAM (e.g. SAM or CRAM).
-    #[error("{}: input must be a BAM file; SAM/CRAM are not supported", path.display())]
-    NotBam { path: std::path::PathBuf },
+    /// The input is neither BAM nor CRAM 3.x (`detected`: `"SAM"`, `"gzip"`, `"CRAM 2.x"`,
+    /// `"unknown"`, ...), found by file magic.
+    #[error(
+        "{}: {detected} is not supported; the input must be BAM or CRAM 3.x",
+        path.display()
+    )]
+    UnsupportedInput {
+        path: std::path::PathBuf,
+        detected: &'static str,
+    },
+    /// A CRAM file is read or written without `REFERENCE_SEQUENCE` (a usage error, exit 2).
+    #[error("{what} needs a reference: give --REFERENCE_SEQUENCE (-R) <fasta>")]
+    ReferenceRequired { what: String },
+    /// The FASTA does not match an `@SQ M5` of the header (missing contig, other length or other
+    /// MD5); `contig` is the first such `@SQ` in header order.
+    #[error("reference does not match the header's @SQ {contig}: {detail}")]
+    ReferenceMismatch { contig: String, detail: String },
+    /// Reading the CRAM or the FASTA failed.
+    #[error("CRAM error: {0}")]
+    Cram(String),
     #[error("BAM error: {0}")]
     Bam(String),
     /// Java would throw ArrayIndexOutOfBoundsException reading base qualities.

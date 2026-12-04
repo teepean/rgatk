@@ -246,7 +246,6 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         ("--READ_ONE_BARCODE_TAG", "BX", "null"),
         ("--READ_TWO_BARCODE_TAG", "BX", "null"),
         ("--MOLECULAR_IDENTIFIER_TAG", "MI", "null"),
-        ("--REFERENCE_SEQUENCE", "ref.fa", "null"),
         ("--PROGRAM_GROUP_NAME", "null", "MarkDuplicates"),
         ("--ASSUME_SORT_ORDER", "queryname", "coordinate"),
         ("--ASSUME_SORT_ORDER", "unsorted", "null"),
@@ -518,6 +517,20 @@ fn paired_input_fails_without_outputs() {
     assert_no_outputs(&p);
 }
 
+/// `-R` is accepted with BAM input and output and changes nothing (GATK uses the reference only
+/// for CRAM); the file is not even read.
+#[test]
+fn reference_is_ignored_for_bam_to_bam() {
+    let input = golden("basic.sorted.bam");
+    let p = paths();
+    let o = rgatk(&wgsextract_args(
+        s(&input),
+        &p,
+        &["-R", "/nonexistent/ref.fa"],
+    ));
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
 #[test]
 fn rejects_sam_input_clearly() {
     let p = paths();
@@ -531,7 +544,7 @@ fn rejects_sam_input_clearly() {
     let o = rgatk(&wgsextract_args(s(&input), &p, &[]));
     assert_eq!(o.status.code(), Some(1), "stderr: {}", stderr(&o));
     assert!(
-        stderr(&o).contains("input must be a BAM file; SAM/CRAM are not supported"),
+        stderr(&o).contains("SAM is not supported; the input must be BAM or CRAM 3"),
         "{}",
         stderr(&o)
     );

@@ -12,9 +12,9 @@ use rgatk_compare::{diff_bams_with, BamDiffOptions};
 mod common;
 use common::first_block_difference;
 
-/// Rows with CRAM input (`cram`, `cram-lossy`, `cram31`) are skipped (and counted) until rgatk
-/// reads CRAM (Task 6 of docs/superpowers/plans/2026-12-04-markdup-cram-cli-compat.md).
-const SKIP_CRAM_INPUT: bool = true;
+/// Rows with CRAM input (`cram`, `cram-lossy`, `cram31`) run since rgatk reads CRAM (Task 6 of
+/// docs/superpowers/plans/2026-12-04-markdup-cram-cli-compat.md).
+const SKIP_CRAM_INPUT: bool = false;
 /// Rows with CRAM output are skipped (and counted) until rgatk writes CRAM (Task 7).
 const SKIP_CRAM_OUTPUT: bool = true;
 

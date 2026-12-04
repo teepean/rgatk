@@ -800,6 +800,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "jiff",
+ "md-5",
  "noodles",
  "rgatk-compare",
  "rgatk-java",
