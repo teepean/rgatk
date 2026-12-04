@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ArgAction;
-use rgatk_markdup::args::{FlowArgs, FlowDupStrategy, ProgramRecordArgs};
+use rgatk_markdup::args::{
+    FlowArgs, FlowDupStrategy, ProgramRecordArgs, RecordEdits, TaggingPolicy,
+};
 use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
@@ -51,6 +53,32 @@ fn parse_strategy(s: &str) -> Result<FlowDupStrategy, String> {
         "FLOW_END_QUALITY_STRATEGY" => Ok(FlowDupStrategy::FlowEndQuality),
         _ => Err(format!(
             "expected FLOW_QUALITY_SUM_STRATEGY or FLOW_END_QUALITY_STRATEGY, got {s:?}"
+        )),
+    }
+}
+
+/// `TAGGING_POLICY` (picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:116).
+/// Null is accepted as GATK accepts it: Java's null is `!= DontTag` and `!= All`
+/// (MarkDuplicates.java:272, :369-373), exactly what `OpticalOnly` does.
+fn tagging_policy(s: &str) -> Result<TaggingPolicy, String> {
+    match s {
+        "DontTag" => Ok(TaggingPolicy::DontTag),
+        "OpticalOnly" | NULL => Ok(TaggingPolicy::OpticalOnly),
+        "All" => Ok(TaggingPolicy::All),
+        _ => Err(format!(
+            "expected DontTag, OpticalOnly, All or null, got {s:?}"
+        )),
+    }
+}
+
+/// htsjdk `DuplicateScoringStrategy.ScoringStrategy`
+/// (htsjdk/src/main/java/htsjdk/samtools/DuplicateScoringStrategy.java:36). Null is refused:
+/// GATK accepts it and then fails on the first read end (`switch` on null, :78).
+fn scoring_strategy(s: &str) -> Result<String, String> {
+    match s {
+        "SUM_OF_BASE_QUALITIES" | "TOTAL_MAPPED_REFERENCE_LENGTH" | "RANDOM" => Ok(s.to_string()),
+        _ => Err(format!(
+            "expected SUM_OF_BASE_QUALITIES, TOTAL_MAPPED_REFERENCE_LENGTH or RANDOM, got {s:?}"
         )),
     }
 }
@@ -157,6 +185,33 @@ pub struct MarkDuplicatesArgs {
     flow_q_is_known_end: bool,
     #[arg(long = "FLOW_EFFECTIVE_QUALITY_THRESHOLD", default_value_t = 15)]
     flow_effective_quality_threshold: i32,
+    /// Remove every record's DT tag before tagging.
+    #[arg(long = "CLEAR_DT", action = ArgAction::Set, value_parser = parse_bool, default_value = "true")]
+    clear_dt: bool,
+    /// Set each record's PG tag to the @PG record this run adds.
+    #[arg(long = "ADD_PG_TAG_TO_READS", action = ArgAction::Set, value_parser = parse_bool, default_value = "true")]
+    add_pg_tag_to_reads: bool,
+    /// DontTag, OpticalOnly or All (DT:Z:LB on duplicates). Flow mode finds no optical
+    /// duplicates, so OpticalOnly tags nothing.
+    #[arg(long = "TAGGING_POLICY", value_parser = tagging_policy, default_value = "DontTag")]
+    tagging_policy: TaggingPolicy,
+    /// Leave duplicates out of the output (they are still counted in the metrics).
+    #[arg(long = "REMOVE_DUPLICATES", action = ArgAction::Set, value_parser = parse_bool, default_value = "false")]
+    remove_duplicates: bool,
+
+    // No effect in flow mode (markdup_options.rs cites the sources): checked, then ignored.
+    /// No effect in flow mode (the flow score replaces it).
+    #[arg(long = "DUPLICATE_SCORING_STRATEGY", value_parser = scoring_strategy)]
+    duplicate_scoring_strategy: Option<String>,
+    /// No effect in flow mode (no optical duplicates without pairs).
+    #[arg(long = "OPTICAL_DUPLICATE_PIXEL_DISTANCE")]
+    optical_duplicate_pixel_distance: Option<i32>,
+    /// No effect in flow mode (no optical duplicates without pairs).
+    #[arg(long = "MAX_OPTICAL_DUPLICATE_SET_SIZE")]
+    max_optical_duplicate_set_size: Option<i64>,
+    /// No effect in flow mode (no optical duplicates without pairs).
+    #[arg(long = "REMOVE_SEQUENCING_DUPLICATES", value_parser = parse_bool)]
+    remove_sequencing_duplicates: Option<bool>,
 
     // Performance options: checked, then ignored.
     /// Ignored (MarkDuplicates overwrites it).
@@ -261,6 +316,15 @@ impl MarkDuplicatesArgs {
         }
     }
 
+    fn record_edits(&self) -> RecordEdits {
+        RecordEdits {
+            clear_dt: self.clear_dt,
+            add_pg_tag_to_reads: self.add_pg_tag_to_reads,
+            tagging_policy: self.tagging_policy,
+            remove_duplicates: self.remove_duplicates,
+        }
+    }
+
     fn flow_args(&self) -> FlowArgs {
         FlowArgs {
             dup_strategy: self.flow_dup_strategy,
@@ -294,15 +358,23 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         program: args.program(),
         comments: args.comment.clone(),
         assume_coordinate_sorted: args.assume_coordinate_sorted(),
+        records: args.record_edits(),
         ..MarkDupArgs::new(args.input[0].clone(), args.output, args.metrics_file)
     };
     install_cancel_handler(&run_args.cancel);
     match run(&run_args) {
         Ok(s) => {
-            eprintln!(
-                "rgatk MarkDuplicates: wrote {} records, {} marked as duplicates",
-                s.records_written, s.duplicates
-            );
+            if s.records_removed == 0 {
+                eprintln!(
+                    "rgatk MarkDuplicates: wrote {} records, {} marked as duplicates",
+                    s.records_written, s.duplicates
+                );
+            } else {
+                eprintln!(
+                    "rgatk MarkDuplicates: wrote {} records, {} duplicates found and {} of them removed",
+                    s.records_written, s.duplicates, s.records_removed
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(MarkDupError::Interrupted) => {

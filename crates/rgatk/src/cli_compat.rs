@@ -876,10 +876,10 @@ mod tests {
                 &[
                     "--INPUT",
                     "a",
-                    "--OPTICAL_DUPLICATE_PIXEL_DISTANCE",
-                    "+100",
-                    "--CLEAR_DT",
-                    "true",
+                    "--COMPRESSION_LEVEL",
+                    "+2",
+                    "--TAG_DUPLICATE_SET_MEMBERS",
+                    "false",
                     "--REFERENCE_SEQUENCE",
                     "null"
                 ],

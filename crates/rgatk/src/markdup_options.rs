@@ -59,18 +59,12 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
     opt("INPUT", &["I"], List, Implemented, Null),
     opt("METRICS_FILE", &["M"], Value, Implemented, Null),
     opt("OUTPUT", &["O"], Value, Implemented, Null),
-    opt(
-        "ADD_PG_TAG_TO_READS",
-        &[],
-        Flag,
-        RejectedUnlessDefault,
-        Is("true"),
-    ),
+    opt("ADD_PG_TAG_TO_READS", &[], Flag, Implemented, Is("true")),
     opt("arguments_file", &[], List, Implemented, Null),
     opt("ASSUME_SORT_ORDER", &["ASO"], Value, Implemented, Null),
     opt("ASSUME_SORTED", &["AS"], Flag, Implemented, Is("false")),
     opt("BARCODE_TAG", &[], Value, RejectedUnlessDefault, Null),
-    opt("CLEAR_DT", &[], Flag, RejectedUnlessDefault, Is("true")),
+    opt("CLEAR_DT", &[], Flag, Implemented, Is("true")),
     opt("COMMENT", &["CO"], List, Implemented, Null),
     opt(
         "COMPRESSION_LEVEL",
@@ -97,11 +91,20 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         Is("false"),
     ),
     opt("DUPLEX_UMI", &[], Flag, RejectedUnlessDefault, Is("false")),
+    // No effect in flow mode: MarkDuplicates.buildReadEnds computes the strategy's score
+    // (picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:665), but
+    // MarkDuplicatesForFlowHelper.buildReadEnds overwrites it with the flow score
+    // (picard/.../markduplicates/MarkDuplicatesForFlowHelper.java:183, computeFlowDuplicateScore
+    // :346, its own transient attribute :55). The strategy's other use, getReadDuplicateScore
+    // for the second end of a pair (MarkDuplicates.java:615, :647), is unreachable: flow mode
+    // throws on a paired read with a mapped mate (MarkDuplicatesForFlowHelper.java:172-173).
+    // Null is refused: GATK fails with a NullPointerException on the first read end
+    // (htsjdk/src/main/java/htsjdk/samtools/DuplicateScoringStrategy.java:78).
     opt(
         "DUPLICATE_SCORING_STRATEGY",
         &["DS"],
         Value,
-        RejectedUnlessDefault,
+        NoEffect,
         Is("SUM_OF_BASE_QUALITIES"),
     ),
     opt(
@@ -157,11 +160,14 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         Performance,
         Is("8000"),
     ),
+    // No effect in flow mode: only OpticalDuplicateFinder.findOpticalDuplicates reads it
+    // (picard/.../markduplicates/util/OpticalDuplicateFinder.java:128), which is only reached
+    // through markDuplicatePairs (OPTICAL_DUPLICATE_PIXEL_DISTANCE below).
     opt(
         "MAX_OPTICAL_DUPLICATE_SET_SIZE",
         &[],
         Value,
-        RejectedUnlessDefault,
+        NoEffect,
         Is("300000"),
     ),
     opt("MAX_RECORDS_IN_RAM", &[], Value, Performance, Is("500000")),
@@ -179,11 +185,21 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         RejectedUnlessDefault,
         Null,
     ),
+    // No effect in flow mode: only OpticalDuplicateFinder.findOpticalDuplicates reads it
+    // (picard/.../markduplicates/util/OpticalDuplicateFinder.java:169, :191, :240), called only
+    // from AbstractMarkDuplicatesCommandLineProgram.trackOpticalDuplicates (:346), called only
+    // from MarkDuplicates.markDuplicatePairs (picard/.../markduplicates/MarkDuplicates.java:892).
+    // Flow mode never reaches it: MarkDuplicatesForFlowHelper.generateDuplicateIndexes
+    // (MarkDuplicatesForFlowHelper.java:84) replaces MarkDuplicates.generateDuplicateIndexes
+    // (and its handleChunk -> markDuplicatePairs, MarkDuplicates.java:751-757, :801), throws if
+    // any pair was collected (:87-88) and marks only fragments (markDuplicateFragments, :134,
+    // :150; MarkDuplicates.java:954, no optical code). So READ_PAIR_OPTICAL_DUPLICATES stays 0
+    // (AbstractMarkDuplicatesCommandLineProgram.java:172-188).
     opt(
         "OPTICAL_DUPLICATE_PIXEL_DISTANCE",
         &[],
         Value,
-        RejectedUnlessDefault,
+        NoEffect,
         Is("100"),
     ),
     opt(
@@ -243,18 +259,18 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         RejectedUnlessDefault,
         Null,
     ),
-    opt(
-        "REMOVE_DUPLICATES",
-        &[],
-        Flag,
-        RejectedUnlessDefault,
-        Is("false"),
-    ),
+    opt("REMOVE_DUPLICATES", &[], Flag, Implemented, Is("false")),
+    // No effect in flow mode: it skips records with isOpticalDuplicate
+    // (picard/.../markduplicates/MarkDuplicates.java:420), true only for indexes in
+    // opticalDuplicateIndexes (:314, :358-363), which only markDuplicatePairs fills (:905-912),
+    // unreachable in flow mode (OPTICAL_DUPLICATE_PIXEL_DISTANCE above). Its other use, creating
+    // that (empty) collection (:272, :724-727), only changes how many duplicate indexes GATK
+    // keeps in memory; a spilled SortingLongCollection yields the same ascending indexes.
     opt(
         "REMOVE_SEQUENCING_DUPLICATES",
         &[],
         Flag,
-        RejectedUnlessDefault,
+        NoEffect,
         Is("false"),
     ),
     opt(
@@ -271,13 +287,11 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         RejectedUnlessDefault,
         Is("false"),
     ),
-    opt(
-        "TAGGING_POLICY",
-        &[],
-        Value,
-        RejectedUnlessDefault,
-        Is("DontTag"),
-    ),
+    // Implemented (MarkDuplicates.java:369-375). OpticalOnly (and null, which Java treats
+    // alike) tags nothing in flow mode: isOpticalDuplicate is never true
+    // (REMOVE_SEQUENCING_DUPLICATES below), and the indexOpticalDuplicates argument it sets
+    // (MarkDuplicates.java:272) only sizes memory (:724-727).
+    opt("TAGGING_POLICY", &[], Value, Implemented, Is("DontTag")),
     opt("TMP_DIR", &[], List, Implemented, Null),
     opt(
         "USE_JDK_DEFLATER",

@@ -1,4 +1,5 @@
-//! Pass 2: copy the input to the output, marking duplicates, clearing `DT` and chaining `PG`.
+//! Pass 2: copy the input to the output, marking duplicates, editing `DT` and `PG`, and dropping
+//! removed duplicates.
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
@@ -13,6 +14,7 @@ use noodles::sam::header::record::value::map::program::tag as pg_key;
 use noodles::sam::header::record::value::map::{self, Program};
 use noodles::sam::header::record::value::Map;
 
+use crate::args::{RecordEdits, TaggingPolicy};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::library::LibraryIdGenerator;
@@ -23,6 +25,13 @@ use crate::tags::{Attributes, TagValue};
 
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:234 (`NO_SUCH_INDEX`).
 const NO_SUCH_INDEX: i64 = i64::MAX;
+
+/// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:123
+/// (`DUPLICATE_TYPE_TAG`).
+const DUPLICATE_TYPE_TAG: [u8; 2] = *b"DT";
+/// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:127
+/// (`DUPLICATE_TYPE_LIBRARY`, `DuplicateType.LIBRARY.code()`).
+const DUPLICATE_TYPE_LIBRARY: &[u8] = b"LB";
 
 /// Fields of the `@PG` records this run adds.
 #[derive(Debug, Clone)]
@@ -56,6 +65,8 @@ pub struct HeaderChanges<'a> {
 pub struct Pass2Summary {
     pub records_written: u64,
     pub duplicates: u64,
+    /// Duplicates skipped by `REMOVE_DUPLICATES` (counted in `duplicates`, not written).
+    pub records_removed: u64,
 }
 
 /// Previous `PG` value -> new `PG` value (bytes as stored in BAM).
@@ -158,18 +169,19 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
 }
 
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:256 (`doWork`, the
-/// output loop from line 338) for coordinate-sorted input with the defaults rgatk supports
-/// (no barcodes, `TAGGING_POLICY=DontTag`, `CLEAR_DT=true`, `REMOVE_*=false`,
-/// `TAG_DUPLICATE_SET_MEMBERS=false`, `ADD_PG_TAG_TO_READS=true`).
+/// output loop from line 338) for coordinate-sorted input in flow mode (no barcodes,
+/// `TAG_DUPLICATE_SET_MEMBERS=false`, no optical duplicates, so `REMOVE_SEQUENCING_DUPLICATES`
+/// and `TAGGING_POLICY=OpticalOnly` change nothing).
 ///
 /// Reads `input` again and writes it to `output` (a BAM): the header with `header_changes`
 /// applied (sort order, `@RG DT`, comments, and the chained `@PG` records unless
-/// `program.record_id` is None), and every record with:
+/// `program.record_id` is None), and every record, in Java's order, with:
 /// - metrics: `add_read` for its library, `add_duplicate` when flagged;
 /// - 0x400 set for record indexes in `duplicate_indexes` (ascending) and cleared otherwise;
-/// - `DT` removed;
-/// - with a `program.record_id`: `PG` set to the chained id of its current value (replaced in
-///   place, appended if absent), or removed when there is no mapping; without one `PG` is kept.
+/// - `DT` removed (`edits.clear_dt`), then `DT:Z:LB` on duplicates (`TaggingPolicy::All`);
+/// - duplicates skipped (`edits.remove_duplicates`), after the metrics and the record index;
+/// - with a `program.record_id` and `edits.add_pg_tag_to_reads`: `PG` set to the chained id of
+///   its current value, or removed when there is no mapping; otherwise `PG` is kept.
 ///
 /// Records are copied as raw BAM blocks: only FLAG and the auxiliary data change, every other
 /// byte (including `bin` and a `CG` tag) is kept as read.
@@ -182,6 +194,7 @@ pub fn write_marked<I>(
     duplicate_indexes: I,
     libraries: &mut LibraryIdGenerator,
     header_changes: &HeaderChanges,
+    edits: &RecordEdits,
     cancel: &CancelFlag,
 ) -> Result<Pass2Summary, MarkDupError>
 where
@@ -291,12 +304,6 @@ where
             new_flags.remove(Flags::DUPLICATE);
         }
 
-        // CLEAR_DT, then (PROGRAM_RECORD_ID not null, MarkDuplicates.java:423)
-        // rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
-        let new_pg = match &chained {
-            Some(c) => Some(c.get(record::pg_tag_bytes(&rec)?)),
-            None => None,
-        };
         let tag_error = |e: String| {
             MarkDupError::Bam(format!(
                 "record {}: {e}",
@@ -304,11 +311,35 @@ where
             ))
         };
         // htsjdk decodes the attributes (BAMRecord.decodeAttributes, resolving a long CIGAR from
-        // CG), CLEAR_DT removes DT, setAttribute(PG, ..) sets or removes PG, and
-        // BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
+        // CG), CLEAR_DT removes DT, TAGGING_POLICY sets it, setAttribute(PG, ..) sets or removes
+        // PG, and BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
         let mut attrs = Attributes::parse(&block[data_start..]).map_err(tag_error)?;
+        // Port of MarkDuplicates.java:365-367.
+        if edits.clear_dt {
+            attrs.remove(DUPLICATE_TYPE_TAG);
+        }
+        // Port of MarkDuplicates.java:369-375. isOpticalDuplicate is always false in flow mode
+        // (no optical duplicate indexes without pairs, MarkDuplicates.java:905), so only `All`
+        // tags, and only with LB.
+        if edits.tagging_policy == TaggingPolicy::All && is_duplicate {
+            attrs.insert(DUPLICATE_TYPE_TAG, TagValue::Str(DUPLICATE_TYPE_LIBRARY));
+        }
+
+        // Port of MarkDuplicates.java:415-419: the index moves on before a removed duplicate is
+        // skipped (its metrics are already counted).
+        record_in_file_index += 1;
+        if edits.remove_duplicates && is_duplicate {
+            summary.records_removed += 1;
+            continue;
+        }
+
+        // Port of MarkDuplicates.java:423-425: with PROGRAM_RECORD_ID not null and
+        // ADD_PG_TAG_TO_READS, rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
+        let new_pg = match &chained {
+            Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(&rec)?)),
+            _ => None,
+        };
         let long_cigar = take_long_cigar(&block, &mut attrs).map_err(tag_error)?;
-        attrs.remove(*b"DT");
         match new_pg {
             Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
             Some(None) => {
@@ -342,8 +373,6 @@ where
         let w = writer.get_mut();
         w.write_all(&block_size.to_le_bytes())?;
         w.write_all(&out_block)?;
-
-        record_in_file_index += 1;
         summary.records_written += 1;
     }
     crate::bam_io::finish(writer)?;
@@ -657,6 +686,47 @@ mod tests {
         comments: &[String],
         sort_order: Option<&str>,
     ) -> (sam::Header, Vec<(String, Option<String>, bool)>) {
+        let (h, records, _, _) = marked_with(
+            input,
+            program,
+            comments,
+            sort_order,
+            &[],
+            &RecordEdits::default(),
+        );
+        (
+            h,
+            records
+                .into_iter()
+                .map(|r| (r.name, r.pg, r.dt.is_some()))
+                .collect(),
+        )
+    }
+
+    /// One output record of `marked_with`.
+    #[derive(Debug, PartialEq)]
+    struct OutRecord {
+        name: String,
+        duplicate: bool,
+        pg: Option<String>,
+        dt: Option<String>,
+    }
+
+    /// Runs `write_marked` with `duplicates` (ascending record indexes) and `edits`; returns the
+    /// output header, its records, the summary and the library metrics (one per library).
+    fn marked_with(
+        input: &Path,
+        program: &ProgramInfo,
+        comments: &[String],
+        sort_order: Option<&str>,
+        duplicates: &[i64],
+        edits: &RecordEdits,
+    ) -> (
+        sam::Header,
+        Vec<OutRecord>,
+        Pass2Summary,
+        Vec<crate::metrics::FlowDuplicationMetrics>,
+    ) {
         let output = input.with_file_name("out.bam");
         let header = bam::io::Reader::new(File::open(input).unwrap())
             .read_header()
@@ -664,10 +734,10 @@ mod tests {
         let run_dates = ReadGroupRunDates::from_header(&header).unwrap();
         let mut libraries = LibraryIdGenerator::new(&HeaderInfo::new(&header).library_pairs());
         let pg_ids_seen = [Some("pgA".to_string()), None];
-        write_marked(
+        let summary = write_marked(
             input,
             &output,
-            std::iter::empty(),
+            duplicates.iter().map(|&i| Ok(i)),
             &mut libraries,
             &HeaderChanges {
                 run_dates: &run_dates,
@@ -680,6 +750,7 @@ mod tests {
                 comments,
                 sort_order,
             },
+            edits,
             &CancelFlag::new(),
         )
         .unwrap();
@@ -697,14 +768,15 @@ mod tests {
                         v => panic!("{v:?}"),
                     })
                 };
-                (
-                    r.name().unwrap().to_string(),
-                    tag(*b"PG"),
-                    tag(*b"DT").is_some(),
-                )
+                OutRecord {
+                    name: r.name().unwrap().to_string(),
+                    duplicate: r.flags().is_duplicate(),
+                    pg: tag(*b"PG"),
+                    dt: tag(*b"DT"),
+                }
             })
             .collect();
-        (out_header, records)
+        (out_header, records, summary, libraries.into_metrics())
     }
 
     fn pg_field(header: &sam::Header, id: &str, key: [u8; 2]) -> Option<String> {
@@ -785,6 +857,102 @@ mod tests {
             vec![
                 ("r1".to_string(), Some("pgA".to_string()), false),
                 ("r2".to_string(), None, false),
+            ]
+        );
+    }
+
+    fn record(name: &str, duplicate: bool, pg: Option<&str>, dt: Option<&str>) -> OutRecord {
+        OutRecord {
+            name: name.to_string(),
+            duplicate,
+            pg: pg.map(str::to_string),
+            dt: dt.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn tagging_all_sets_dt_lb_after_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = input_bam(dir.path(), Some("coordinate"));
+        let program = ProgramInfo {
+            record_id: None,
+            ..default_program()
+        };
+        // r1 carries DT:Z:LB and is not a duplicate; r2 has no DT and is one.
+        let run = |clear_dt, tagging_policy| {
+            let edits = RecordEdits {
+                clear_dt,
+                tagging_policy,
+                ..RecordEdits::default()
+            };
+            marked_with(&input, &program, &[], None, &[1], &edits).1
+        };
+        assert_eq!(
+            run(true, TaggingPolicy::All),
+            [
+                record("r1", false, Some("pgA"), None),
+                record("r2", true, None, Some("LB")),
+            ]
+        );
+        assert_eq!(
+            run(false, TaggingPolicy::All),
+            [
+                record("r1", false, Some("pgA"), Some("LB")),
+                record("r2", true, None, Some("LB")),
+            ]
+        );
+        // No optical duplicates in flow mode: OpticalOnly tags nothing.
+        for (clear_dt, r1_dt) in [(true, None), (false, Some("LB"))] {
+            assert_eq!(
+                run(clear_dt, TaggingPolicy::OpticalOnly),
+                [
+                    record("r1", false, Some("pgA"), r1_dt),
+                    record("r2", true, None, None),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn remove_duplicates_skips_record_but_counts_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = input_bam(dir.path(), Some("coordinate"));
+        let edits = RecordEdits {
+            remove_duplicates: true,
+            ..RecordEdits::default()
+        };
+        let (_, records, summary, metrics) =
+            marked_with(&input, &default_program(), &[], None, &[0], &edits);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, "r2");
+        assert_eq!(
+            summary,
+            Pass2Summary {
+                records_written: 1,
+                duplicates: 1,
+                records_removed: 1,
+            }
+        );
+        assert_eq!(metrics.len(), 1);
+        assert_eq!(metrics[0].unpaired_reads_examined, 2);
+        assert_eq!(metrics[0].unpaired_read_duplicates, 1);
+    }
+
+    #[test]
+    fn add_pg_tag_false_keeps_pg_tags_but_adds_program_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = input_bam(dir.path(), Some("coordinate"));
+        let edits = RecordEdits {
+            add_pg_tag_to_reads: false,
+            ..RecordEdits::default()
+        };
+        let (h, records, _, _) = marked_with(&input, &default_program(), &[], None, &[], &edits);
+        assert_eq!(h.programs().as_ref().len(), 3);
+        assert_eq!(
+            records,
+            [
+                record("r1", false, Some("pgA"), None),
+                record("r2", false, None, None),
             ]
         );
     }

@@ -30,6 +30,48 @@ impl Default for ProgramRecordArgs {
     }
 }
 
+/// `TAGGING_POLICY`. Port of
+/// picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:116
+/// (`DuplicateTaggingPolicy`; default `DontTag`, :202).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaggingPolicy {
+    #[default]
+    DontTag,
+    /// Tags optical duplicates `DT:Z:SQ`. Flow mode finds none (optical duplicate indexes come
+    /// only from pairs, MarkDuplicates.java:905), so it tags nothing. Java's null behaves the
+    /// same (`!= DontTag` and `!= All`, MarkDuplicates.java:369-373).
+    OpticalOnly,
+    /// Also tags every other duplicate `DT:Z:LB`.
+    All,
+}
+
+/// What pass 2 does to each record. Port of the options read in the output loop of
+/// picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:365-425.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordEdits {
+    /// `CLEAR_DT` (MarkDuplicates.java:205): remove every record's `DT` before tagging.
+    pub clear_dt: bool,
+    /// `ADD_PG_TAG_TO_READS` (picard/src/main/java/picard/sam/util/PGTagArgumentCollection.java:11):
+    /// with a `PROGRAM_RECORD_ID`, set each record's `PG` to the new `@PG` it chains to; false
+    /// leaves `PG` as it is (the `@PG` header records are still added).
+    pub add_pg_tag_to_reads: bool,
+    pub tagging_policy: TaggingPolicy,
+    /// `REMOVE_DUPLICATES` (AbstractMarkDuplicatesCommandLineProgram.java:81): duplicates are
+    /// counted in the metrics but not written.
+    pub remove_duplicates: bool,
+}
+
+impl Default for RecordEdits {
+    fn default() -> Self {
+        RecordEdits {
+            clear_dt: true,
+            add_pg_tag_to_reads: true,
+            tagging_policy: TaggingPolicy::DontTag,
+            remove_duplicates: false,
+        }
+    }
+}
+
 /// Port of picard/.../MarkDuplicatesForFlowArgumentCollection.java:7
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowDupStrategy {
