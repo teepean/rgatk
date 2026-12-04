@@ -215,12 +215,17 @@ fn lossy_names_are_record_counters() {
 }
 
 /// Row "missing read name": a stored name `*` (SAM's "no name") also becomes the record counter
-/// (reader.rs:270-279 maps `*` to None); htsjdk keeps the string `*`.
+/// (reader.rs:270-279 maps `*` to None); htsjdk keeps the string `*`. The CRAM is written by
+/// noodles, which stores a missing name as `*` (io/writer/container/slice/writer.rs:234-236).
 #[test]
 fn star_read_name_becomes_record_counter() {
-    let d = decode(&input("cram_edges.cram"));
-    let last = d.records.last().unwrap();
-    assert_eq!(name(last), (d.records.len() - 1).to_string());
+    let (header, records) = bam_records("cram_edges");
+    let named = by_name(&records, "dup_a").clone();
+    let mut unnamed = by_name(&records, "tail_u").clone();
+    *unnamed.name_mut() = None;
+    let d = decode_from(&noodles_write(&header, &[named, unnamed]).unwrap()[..]);
+    let names: Vec<String> = d.records.iter().map(name).collect();
+    assert_eq!(names, ["dup_a", "1"]);
 }
 
 /// Row "decoded tag order" and "RG decode": stored tags come in stored order, then `RG` from the
