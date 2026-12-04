@@ -6,3 +6,8 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
+
+[workspace.dependencies]
+noodles = { version = "0.121.0", features = ["bam", "sam", "bgzf", "core"] }
+anyhow = "1"
+tempfile = "3"
