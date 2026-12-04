@@ -1,7 +1,10 @@
 /// Port of htsjdk/samtools/util/FormatUtil.java:86 (`format(double)`): `DecimalFormat` with at
 /// most 6 fraction digits, `HALF_DOWN`, no grouping, NaN and infinities as `?`.
 ///
-/// The exact binary value is rounded (Rust's `{:.1074}` is exact for any f64).
+/// The exact binary value is rounded (Rust's `{:.1074}` is exact for any f64). Values with
+/// magnitude >= 2^53 are outside the supported domain (metrics doubles are ratios <= 1): Java
+/// pads the shortest-repr digits with zeros there (1e23 gives 99999999999999990000000) whereas
+/// this prints the exact expansion. Every value below 2^53 matches Java.
 pub fn format_metric_double(v: f64) -> String {
     if v.is_nan() {
         return "?".to_string();
@@ -17,9 +20,11 @@ pub fn format_metric_double(v: f64) -> String {
     let mut digits: Vec<u8> = int_part.bytes().chain(frac.bytes().take(6)).collect();
     let rest = &frac.as_bytes()[6..];
     // HALF_DOWN: round up only if the discarded part is strictly greater than one half.
-    // JDK quirk (verified against the oracle fixture): when the rounding position is the very
-    // first shortest-repr digit and that digit is a lone '5', i.e. the double 5e-7, DigitList
-    // rounds up even though the exact binary value (4.99999999999999977e-7) is below the tie.
+    // Empirical observation: Java (JDK 17 DecimalFormat via htsjdk FormatUtil) rounds 5e-7 up
+    // although its exact binary value (4.99999999999999977e-7) is below the tie. A probe of
+    // 200,000 ties k*1e-6+5e-7 (scripts/oracle/java-fixtures.jsh) found it the only
+    // disagreement with exact-value HALF_DOWN. With 6 fraction digits the only tie whose first
+    // significant digit sits at the 7th decimal place is +-5e-7, so a literal check is complete.
     let round_up = rest[0] > b'5'
         || (rest[0] == b'5' && rest[1..].iter().any(|&b| b != b'0'))
         || v.abs() == 5e-7;

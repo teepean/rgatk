@@ -3,9 +3,9 @@ use crate::hash::string_hash_code;
 /// Iteration order of a default `java.util.HashSet<String>` (initial capacity 16, load factor
 /// 0.75) after adding the (unique) items in `insertion_order`. `None` models `null` (hash 0).
 ///
-/// Limitation: only the non-treeified `HashMap` behaviour is modelled (buckets of fewer than
-/// 8 entries); treeified bins iterate in a different order.
-// Port of java.util.HashMap (JDK 17): hash(), putVal(), resize().
+/// Models `new HashSet<>()` followed by `add` in order. Limitation: a bin reaching 8 entries
+/// triggers resize-or-treeify in Java; that is not modelled.
+// Port of java/util/HashMap.java (JDK 17): `hash`, `putVal`, `resize`.
 pub fn hash_set_iteration_order(insertion_order: &[Option<String>]) -> Vec<Option<String>> {
     let mut buckets: Vec<Vec<(u32, &Option<String>)>> = vec![Vec::new(); 16];
     let mut size = 0usize;

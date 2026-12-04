@@ -16,7 +16,25 @@ for (double d : fixed) addD.accept(d);
 for (int d = 1; d <= 400; d++) for (int n = 0; n <= d; n++) addD.accept((double) n / d);
 var rnd = new Random(42);
 for (int i = 0; i < 20000; i++) addD.accept(rnd.nextDouble());
+double[] extra = {-0.0, -5e-7, -0.5, -0.1234565, Double.NEGATIVE_INFINITY, 1.5, 2.0000005, 123.4567895, 1e6, 12345678.9};
+for (double d : extra) addD.accept(d);
 Files.write(Paths.get(outDir + "decimal_format.tsv"), dec);
+
+// decimal_format_large.tsv: values >= 2^53, outside the supported domain (documented divergence)
+var big = new ArrayList<String>();
+for (double d : new double[]{9007199254740993.0, 1e23})
+    big.add(String.format("%016x", Double.doubleToRawLongBits(d)) + "\t" + fu.format((Object) Double.valueOf(d)));
+Files.write(Paths.get(outDir + "decimal_format_large.tsv"), big);
+
+// Probe (stdout only): ties k*1e-6+5e-7 for k in 0..200000 vs exact-value HALF_DOWN
+int probeMismatch = 0;
+for (int k = 0; k < 200000; k++) {
+    double d = k * 1e-6 + 5e-7;
+    var bd = new java.math.BigDecimal(d).setScale(6, java.math.RoundingMode.HALF_DOWN);
+    String exact = bd.stripTrailingZeros().toPlainString();
+    if (!exact.equals(fu.format((Object) Double.valueOf(d)))) { probeMismatch++; System.out.println("PROBE mismatch " + d + " java=" + fu.format((Object) Double.valueOf(d)) + " exact=" + exact); }
+}
+System.out.println("PROBE mismatches: " + probeMismatch);
 
 // hash_set_order.tsv
 String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-";
