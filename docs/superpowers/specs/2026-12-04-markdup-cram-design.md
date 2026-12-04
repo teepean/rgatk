@@ -113,3 +113,29 @@ Options, by the full list from `gatk MarkDuplicates --help`:
 
 Module layout (likely an `input.rs`/`output.rs` record source/sink enum), how pass 2 iterates CRAM
 (noodles record API), thread counts for CRAM codecs, fixture generation details.
+
+## Multithreading (user request)
+
+GATK and Picard MarkDuplicates do almost all their work on one thread; rgatk should use every
+core where that helps.
+
+- **Option:** `--RGATK_THREADS <n>`, an rgatk extension in the `RGATK_` namespace like
+  `--RGATK_READ_ENDS_IN_RAM`. Neither GATK nor Picard has a thread option for MarkDuplicates
+  (`gatk MarkDuplicates --help --showHidden` lists none, and GATK has no engine-wide thread
+  argument for Picard tools), so there is no GATK spelling to accept. Default: the available
+  parallelism. `1` = fully single-threaded (no worker threads at all). Every place that already
+  uses threads (BGZF reading and writing, today up to 4 and 8 workers) takes its count from this
+  one setting.
+- **Deterministic:** the output is identical for any thread count: BAM byte-identical, CRAM
+  record-identical, metrics identical, and the same error for a bad input. A test compares
+  threads=1 with threads=N for BAM and CRAM. Parallelism never changes a comparator, a tie-break,
+  a record's index-in-file, the first-seen order of libraries or `PG` ids, or which error is
+  reported.
+- **Where, by expected payoff:** (1) CRAM container decoding and encoding on worker threads,
+  reassembled in order (noodles works on one container at a time on the calling thread);
+  (2) pass-1 per-record work (record decoding, flow score, read-end building) in ordered parallel
+  chunks; (3) external-sort runs sorted and spilled while reading continues; (4) pass-2 record
+  rewriting and encoding in ordered parallel chunks.
+- **Profile-driven:** the real-data gate reports wall time at 1, 4 and all cores, next to GATK.
+- **Order of work:** built after CRAM correctness is established, in separate tasks, so accuracy
+  and speed are reviewed separately.
