@@ -13,8 +13,7 @@ Per fixture: `<f>.sorted.bam` (plain `samtools sort`, the exact GATK input) and 
 (`paired_error`: exit 3, "FLOW_MODE does not support paired reads"). GATK stderr logs go to
 `data/golden-logs/` (git-ignored). Every metrics file has no `## HISTOGRAM` section.
 
-Reads flagged 0x400 by GATK under `wgse` (all other reads are not duplicates). The first listed
-read of each set is the lower-scoring/later one; the kept read is the set member not listed.
+Reads flagged 0x400 by GATK under `wgse` (all other reads are not duplicates). Parenthesised names are the kept members.
 
 - `basic`: b_s1, b_s3 (b_s2 kept, highest quality sum); b_t2 (b_t1 kept: equal score, earlier wins).
 - `strands`: s_a1 only (reverse, same start+end). s_b/s_d (reverse, same end, starts 5/2 apart) and
@@ -40,7 +39,7 @@ read of each set is the lower-scoring/later one; the kept read is the set member
   l_n2 kept), l_d1 (reverse libA). libB reads at the same position are never dups of libA.
 - `read_names`: A, B (C:...:1101:100:200 kept, smallest tile/x/y though last in file); D (M:1101:5:6:7, 5-field, kept);
   T:...:2:5:5 (tile 65537 wraps to 1, kept); X:...:100:5 (x 40000 wraps to -25536, kept); Y:...:5000 and Y:...:70000
-  (y 40000 wraps negative, kept); P and plainname (unparsable read_abc... kept, all -1); 12345 (Z with tile -3 kept);
+  (y 40000 wraps negative, kept); P and plainname (read_abc:def:ghi:jkl kept: unparsable names default to -1 and sort before tile 3); 12345 (Z with tile -3 kept);
   J:...:10abc (trailing junk parses as 10; J:...:5 kept); S:1:FC:1:1:1:1 (lower score, loses despite smallest location).
 - `existing_pg`: p_a, p_c (p_b kept); the new PG ID is allocated around existing `MarkDuplicates`, `MarkDuplicates.1`.
 - `paired_error`: no output, exit 3.
