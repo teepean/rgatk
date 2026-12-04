@@ -11,6 +11,9 @@ fn usage() -> ExitCode {
     eprintln!("  --bytes         compare every record's raw decompressed bytes (BAM only)");
     eprintln!("  --records-only  skip the header comparison");
     eprintln!("  -R ref.fa       reference FASTA, required for CRAM files");
+    eprintln!("CRAM is read with two normalisations: an unmapped read without MAPQ reads as 0,");
+    eprintln!("and RG is rebuilt from the read-group id and placed last. @SQ M5 is compared");
+    eprintln!("only when both headers have it.");
     ExitCode::from(2)
 }
 
