@@ -9,7 +9,7 @@ use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram, sam};
 
 use crate::error::MarkDupError;
-use crate::tags::{Attributes, TagValue};
+use crate::tags::Attributes;
 
 const POSITION_OFFSET: usize = 4;
 const MAPQ_OFFSET: usize = 9;
@@ -130,32 +130,7 @@ fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
     let tags = block.split_off(data_start);
     let mut attrs = Attributes::parse(&tags)
         .map_err(|e| MarkDupError::Cram(format!("record {}: {e}", read_name(block))))?;
-    let unsigned: Vec<[u8; 2]> = attrs
-        .iter()
-        .filter(|(_, v)| matches!(v, TagValue::Array { unsigned: true, .. }))
-        .map(|(t, _)| *t)
-        .collect();
-    for tag in unsigned {
-        if let Some(TagValue::Array {
-            width,
-            float,
-            count,
-            payload,
-            ..
-        }) = attrs.get(tag).cloned()
-        {
-            attrs.insert(
-                tag,
-                TagValue::Array {
-                    width,
-                    float,
-                    unsigned: false,
-                    count,
-                    payload,
-                },
-            );
-        }
-    }
+    attrs.make_arrays_signed();
     attrs.write(block);
     Ok(())
 }

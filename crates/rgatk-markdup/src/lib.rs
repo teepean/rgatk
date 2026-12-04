@@ -3,6 +3,7 @@ pub mod args;
 pub mod bam_io;
 pub mod cancel;
 pub mod cram_decode;
+pub mod cram_encode;
 pub mod dupsets;
 pub mod error;
 pub mod flow;
@@ -10,6 +11,7 @@ pub mod geometry;
 pub mod input;
 pub mod library;
 pub mod metrics;
+pub mod output;
 pub mod pass1;
 pub mod pass2;
 pub mod pg;
@@ -30,6 +32,7 @@ use crate::args::{FlowArgs, ProgramRecordArgs, RecordEdits};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::input::{open_input, InputFormat};
+use crate::output::{create_sink, OutputFormat};
 use crate::pass1::{build_read_ends, Pass1};
 use crate::pass2::{HeaderChanges, ProgramInfo};
 use crate::run_date::ReadGroupRunDates;
@@ -40,12 +43,12 @@ use crate::sorting::ExternalSorter;
 pub struct MarkDupArgs {
     /// BAM or CRAM 3.x (by file magic).
     pub input: PathBuf,
-    /// BAM output.
+    /// BAM output, or CRAM when the name ends in `.cram` (`output::output_format`).
     pub output: PathBuf,
     pub metrics: PathBuf,
-    /// `REFERENCE_SEQUENCE`: the FASTA a CRAM input is decoded with (required then, and the
-    /// header's `@SQ` lines are checked against it). With BAM input only its name and
-    /// readability are checked, as GATK does (`reference::check_path`).
+    /// `REFERENCE_SEQUENCE`: the FASTA a CRAM input is decoded and a CRAM output encoded with
+    /// (required then, and the header's `@SQ` lines are checked against it). With BAM input and
+    /// output only its name and readability are checked, as GATK does (`reference::check_path`).
     pub reference: Option<PathBuf>,
     /// Spill directories (system temp dir when empty).
     pub tmp_dirs: Vec<PathBuf>,
@@ -179,28 +182,31 @@ fn started_on() -> String {
 ///
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:256 (`doWork`).
 /// The input (BAM, or CRAM decoded with `args.reference` after its `@SQ M5` check) is read once
-/// per pass. The BAM and the metrics are written to uniquely named temporary files beside their
-/// targets and renamed into place only after everything succeeded (output first, then metrics;
-/// if the metrics rename fails the output is removed again). On error the temporary files are
-/// removed and neither final file is left. Cancelling `args.cancel` stops the run the same way,
-/// with `Interrupted`.
+/// per pass. The output (BAM, or CRAM encoded with `args.reference`, which is then checked
+/// against the header the same way) and the metrics are written to uniquely named temporary
+/// files beside their targets and renamed into place only after everything succeeded (output
+/// first, then metrics; if the metrics rename fails the output is removed again). On error the
+/// temporary files are removed and neither final file is left. Cancelling `args.cancel` stops
+/// the run the same way, with `Interrupted`.
 pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     args.flow.validate()?;
     // GATK opens REFERENCE_SEQUENCE before the input, whatever the input format
-    // (`reference::check_path`); its bases are used only to decode CRAM.
+    // (`reference::check_path`); its bases are used only to decode and encode CRAM.
     if let Some(path) = &args.reference {
         reference::check_path(path)?;
     }
     let format = input::detect_input_format(&args.input)?;
-    let reference = match format {
-        InputFormat::Bam => None,
-        InputFormat::Cram => {
-            let path = args
-                .reference
-                .as_deref()
-                .ok_or_else(|| input::reference_required(&args.input))?;
-            Some(reference::open(path)?)
-        }
+    let output_format = output::output_format(&args.output)?;
+    let missing_reference = match (format, output_format) {
+        (InputFormat::Cram, _) => Some(input::reference_required(&args.input)),
+        (_, OutputFormat::Cram) => Some(MarkDupError::ReferenceRequired {
+            what: format!("CRAM output {}", args.output.display()),
+        }),
+        (InputFormat::Bam, OutputFormat::Bam) => None,
+    };
+    let reference = match missing_reference {
+        None => None,
+        Some(missing) => Some(reference::open(args.reference.as_deref().ok_or(missing)?)?),
     };
     let source = open_input(&args.input, format, reference.as_ref())?;
     if let Some(reference) = &reference {
@@ -238,9 +244,11 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         Some(v) => v.clone(),
         None => program_version(),
     };
+    let out_file = std::fs::File::create(output_tmp.path())
+        .map_err(path_io("cannot create output", &args.output))?;
     let summary = pass2::write_marked(
         open_input(&args.input, format, reference.as_ref())?,
-        output_tmp.path(),
+        create_sink(out_file, output_format, reference.as_ref())?,
         duplicate_indexes,
         &mut libraries,
         &HeaderChanges {

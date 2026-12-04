@@ -2,9 +2,6 @@
 //! removed duplicates.
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write;
-use std::path::Path;
 
 use noodles::bam;
 use noodles::sam;
@@ -19,6 +16,7 @@ use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::input::{data_offset, OpenedInput};
 use crate::library::LibraryIdGenerator;
+use crate::output::RecordSink;
 use crate::pg::chain_pg_ids;
 use crate::record::{self, BamRecord, HeaderInfo, RecordScratch};
 use crate::run_date::ReadGroupRunDates;
@@ -174,7 +172,8 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
 /// `TAG_DUPLICATE_SET_MEMBERS=false`, no optical duplicates, so `REMOVE_SEQUENCING_DUPLICATES`
 /// and `TAGGING_POLICY=OpticalOnly` change nothing).
 ///
-/// Reads `source` (the input, opened again) and writes it to `output` (a BAM): the header with
+/// Reads `source` (the input, opened again) and writes it to `sink` (BAM or CRAM,
+/// `output::create_sink`), which it finishes: the header with
 /// `header_changes` applied (sort order, `@RG DT`, comments, and the chained `@PG` records unless
 /// `program.record_id` is None), and every record, in Java's order, with:
 /// - metrics: `add_read` for its library, `add_duplicate` when flagged;
@@ -187,13 +186,14 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
 /// Records are copied as raw BAM blocks (`bam::RecordRef` over each block of `source`): only
 /// FLAG, `bin`, the SEQ padding nibble, missing QUAL and the auxiliary data are rewritten as
 /// htsjdk writes them; every other byte (including a `CG` tag) is kept as read. For CRAM input
-/// the blocks are `cram_decode`'s htsjdk-equivalent encoding.
+/// the blocks are `cram_decode`'s htsjdk-equivalent encoding; a CRAM sink re-encodes each block
+/// (`cram_encode::prepare`).
 ///
 /// Unlike Java, placed records must be in non-decreasing (reference, position) order and none
 /// may follow an unplaced one (`NotCoordinateSorted`).
 pub fn write_marked<I>(
     source: OpenedInput,
-    output: &Path,
+    mut sink: Box<dyn RecordSink>,
     duplicate_indexes: I,
     libraries: &mut LibraryIdGenerator,
     header_changes: &HeaderChanges,
@@ -234,13 +234,7 @@ where
         None => None,
     };
 
-    let out_file = File::create(output).map_err(|source| MarkDupError::PathIo {
-        action: "cannot create output",
-        path: output.to_path_buf(),
-        source,
-    })?;
-    let mut writer = crate::bam_io::writer(out_file);
-    writer.write_header(&out_header)?;
+    sink.write_header(&out_header)?;
 
     let mut duplicate_indexes = duplicate_indexes.into_iter();
     let mut next_index = || -> Result<i64, MarkDupError> {
@@ -368,14 +362,10 @@ where
         out_block[BIN_OFFSET..BIN_OFFSET + 2].copy_from_slice(&bin.to_le_bytes());
         attrs.write(&mut out_block);
 
-        let block_size = u32::try_from(out_block.len())
-            .map_err(|_| MarkDupError::Bam("record too large for BAM".to_string()))?;
-        let w = writer.get_mut();
-        w.write_all(&block_size.to_le_bytes())?;
-        w.write_all(&out_block)?;
+        sink.write_block(&out_block)?;
         summary.records_written += 1;
     }
-    crate::bam_io::finish(writer)?;
+    sink.finish()?;
     Ok(summary)
 }
 
@@ -602,6 +592,9 @@ const MAX_CIGAR_OPERATORS: u32 = 0xffff;
 mod tests {
     use super::*;
 
+    use std::fs::File;
+    use std::path::Path;
+
     use noodles::sam::alignment::io::Write as _;
     use noodles::sam::header::record::value::map::header::tag as hd_key;
 
@@ -687,9 +680,15 @@ mod tests {
         let run_dates = ReadGroupRunDates::from_header(&header).unwrap();
         let mut libraries = LibraryIdGenerator::new(&HeaderInfo::new(&header).library_pairs());
         let pg_ids_seen = [Some("pgA".to_string()), None];
+        let sink = crate::output::create_sink(
+            File::create(&output).unwrap(),
+            crate::output::OutputFormat::Bam,
+            None,
+        )
+        .unwrap();
         let summary = write_marked(
             crate::input::open_input(input, crate::input::InputFormat::Bam, None).unwrap(),
-            &output,
+            sink,
             duplicates.iter().map(|&i| Ok(i)),
             &mut libraries,
             &HeaderChanges {

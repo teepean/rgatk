@@ -360,14 +360,30 @@ fn performance_options_are_checked_and_ignored() {
     }
 }
 
+/// htsjdk picks the writer by extension: `.cram` CRAM, `.sam` SAM, anything else BAM
+/// (htsjdk/src/main/java/htsjdk/samtools/SAMFileWriterFactory.java:491-497, :436-446).
 #[test]
-fn rejects_non_bam_output() {
+fn odd_output_extension_writes_bam() {
+    let mut p = paths();
+    p.out = p.root.join("out.txt");
     let input = golden("basic.sorted.bam");
-    for name in ["out.cram", "out.sam"] {
-        let mut p = paths();
-        p.out = p.root.join(name);
-        assert_usage_error(&rgatk(&wgsextract_args(s(&input), &p, &[])), &p, ".bam");
-    }
+    let o = rgatk(&wgsextract_args(s(&input), &p, &[]));
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let d = rgatk_compare::diff_bams_with(&golden("basic.wgse.bam"), &p.out, &STRICT).unwrap();
+    assert!(d.is_empty(), "{d:?}");
+    assert!(common::first_block_difference(&golden("basic.wgse.bam"), &p.out).is_none());
+}
+
+#[test]
+fn sam_output_rejected() {
+    let mut p = paths();
+    p.out = p.root.join("out.sam");
+    let input = golden("basic.sorted.bam");
+    assert_usage_error(
+        &rgatk(&wgsextract_args(s(&input), &p, &[])),
+        &p,
+        "SAM output",
+    );
 }
 
 #[test]

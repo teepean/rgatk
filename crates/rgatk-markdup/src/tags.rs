@@ -144,54 +144,85 @@ impl<'a> Attributes<'a> {
     /// list, as BAMRecordCodec.encode writes it.
     pub fn write(&self, dst: &mut Vec<u8>) {
         for (tag, value) in &self.items {
-            dst.extend_from_slice(tag);
-            match value {
-                TagValue::Str(s) => {
-                    dst.push(b'Z');
-                    dst.extend_from_slice(s);
-                    dst.push(0);
-                }
-                TagValue::Char(c) => {
-                    dst.push(b'A');
-                    dst.push(*c);
-                }
-                TagValue::Float(b) => {
-                    dst.push(b'f');
-                    dst.extend_from_slice(b);
-                }
-                TagValue::Int(v) => {
-                    let ty = integer_type(*v);
-                    dst.push(ty);
-                    match ty {
-                        b'c' | b'C' => dst.push(*v as u8),
-                        b's' | b'S' => dst.extend_from_slice(&(*v as u16).to_le_bytes()),
-                        _ => dst.extend_from_slice(&(*v as u32).to_le_bytes()),
-                    }
-                }
-                TagValue::Array {
-                    width,
-                    float,
-                    unsigned,
-                    count,
-                    payload,
-                } => {
-                    // writeArray: float[] is always 'f'; others by width and signedness.
-                    let sub = match (width, float) {
-                        (_, true) => b'f',
-                        (1, _) => b'c',
-                        (2, _) => b's',
-                        _ => b'i',
-                    };
-                    dst.push(b'B');
-                    dst.push(if *unsigned && !*float {
-                        sub.to_ascii_uppercase()
-                    } else {
-                        sub
-                    });
-                    dst.extend_from_slice(&count.to_le_bytes());
-                    dst.extend_from_slice(payload);
-                }
+            write_tag(*tag, value, dst);
+        }
+    }
+
+    /// Writes the tags as `write` does, ordered by name (first character, then second) instead
+    /// of by tag code. htsjdk's CRAM writer sorts each record's tags by `keyType3BytesAsInt`,
+    /// `(name[0] << 16) | (name[1] << 8) | type`
+    /// (htsjdk/src/main/java/htsjdk/samtools/cram/build/CompressionHeaderFactory.java:175-179,
+    /// :207; htsjdk/src/main/java/htsjdk/samtools/cram/structure/ReadTag.java:81, :97-104); the
+    /// names are unique here, so the type never decides.
+    pub fn write_in_name_order(&self, dst: &mut Vec<u8>) {
+        let mut items: Vec<&([u8; 2], TagValue<'a>)> = self.items.iter().collect();
+        items.sort_by_key(|(tag, _)| *tag);
+        for (tag, value) in items {
+            write_tag(*tag, value, dst);
+        }
+    }
+
+    /// Clears every array's unsigned flag (same bytes, written `B:c`/`B:s`/`B:i`): what htsjdk's
+    /// CRAM code does with arrays, which it holds as Java arrays without the flag
+    /// (htsjdk/src/main/java/htsjdk/samtools/cram/structure/ReadTag.java:164-166, :316-349 on
+    /// write; :404-449 on read).
+    pub fn make_arrays_signed(&mut self) {
+        for (_, value) in &mut self.items {
+            if let TagValue::Array { unsigned, .. } = value {
+                *unsigned = false;
             }
+        }
+    }
+}
+
+/// One tag as `BinaryTagCodec.writeTag` writes it (see `Attributes::write`).
+fn write_tag(tag: [u8; 2], value: &TagValue, dst: &mut Vec<u8>) {
+    dst.extend_from_slice(&tag);
+    match value {
+        TagValue::Str(s) => {
+            dst.push(b'Z');
+            dst.extend_from_slice(s);
+            dst.push(0);
+        }
+        TagValue::Char(c) => {
+            dst.push(b'A');
+            dst.push(*c);
+        }
+        TagValue::Float(b) => {
+            dst.push(b'f');
+            dst.extend_from_slice(b);
+        }
+        TagValue::Int(v) => {
+            let ty = integer_type(*v);
+            dst.push(ty);
+            match ty {
+                b'c' | b'C' => dst.push(*v as u8),
+                b's' | b'S' => dst.extend_from_slice(&(*v as u16).to_le_bytes()),
+                _ => dst.extend_from_slice(&(*v as u32).to_le_bytes()),
+            }
+        }
+        TagValue::Array {
+            width,
+            float,
+            unsigned,
+            count,
+            payload,
+        } => {
+            // writeArray: float[] is always 'f'; others by width and signedness.
+            let sub = match (width, float) {
+                (_, true) => b'f',
+                (1, _) => b'c',
+                (2, _) => b's',
+                _ => b'i',
+            };
+            dst.push(b'B');
+            dst.push(if *unsigned && !*float {
+                sub.to_ascii_uppercase()
+            } else {
+                sub
+            });
+            dst.extend_from_slice(&count.to_le_bytes());
+            dst.extend_from_slice(payload);
         }
     }
 }

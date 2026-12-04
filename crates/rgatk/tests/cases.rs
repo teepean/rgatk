@@ -12,11 +12,14 @@ use rgatk_compare::{diff_bams_with, BamDiffOptions};
 mod common;
 use common::first_block_difference;
 
-/// Rows with CRAM input (`cram`, `cram-lossy`, `cram31`) run since rgatk reads CRAM (Task 6 of
-/// docs/superpowers/plans/2026-12-04-markdup-cram-cli-compat.md).
-const SKIP_CRAM_INPUT: bool = false;
-/// Rows with CRAM output are skipped (and counted) until rgatk writes CRAM (Task 7).
-const SKIP_CRAM_OUTPUT: bool = true;
+/// Runs where rgatk stops with an error although GATK succeeds, as documented under "Known
+/// differences (CRAM)" in docs/superpowers/results/2026-12-markdup-cram.md: (fixture.case, text
+/// the error must contain). `cram_edges` has a mapped read with SEQ `*` (`sec_noseq`), which
+/// rgatk does not write to CRAM; the error names it and suggests BAM output.
+const KNOWN_FAILURES: &[(&str, &str)] = &[
+    ("cram_edges.cram_out", "sec_noseq"),
+    ("cram_edges.cram_both", "sec_noseq"),
+];
 
 /// The time zone the goldens were made in (scripts/oracle/make-markdup-cases.sh).
 const GOLDEN_TZ: &str = "America/St_Johns";
@@ -141,11 +144,6 @@ fn input_path(fixture: &str, kind: &str) -> PathBuf {
     }
 }
 
-/// Whether a row is skipped by SKIP_CRAM_INPUT / SKIP_CRAM_OUTPUT.
-fn skipped(case: &Case) -> bool {
-    (SKIP_CRAM_INPUT && case.input != "bam") || (SKIP_CRAM_OUTPUT && case.output == "cram")
-}
-
 /// `--NAME value` (gatk rows) or `NAME=value` (picard rows).
 fn spell(case: &Case, name: &str, value: &str) -> Vec<String> {
     if case.invocation == "picard" {
@@ -241,6 +239,19 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
     let stderr = String::from_utf8_lossy(&res.stderr);
     let no_outputs = || !out.exists() && !metrics.exists();
 
+    if let Some((_, needle)) = KNOWN_FAILURES.iter().find(|(k, _)| *k == id) {
+        let ok = res.status.code() == Some(1)
+            && stderr.contains(needle)
+            && stderr.contains("BAM output")
+            && no_outputs();
+        return (!ok).then(|| {
+            format!(
+                "{id}: expected the documented error naming {needle} (exit 1, no outputs), got {:?}: {stderr}",
+                res.status.code()
+            )
+        });
+    }
+
     let golden_stem = match &case.expect {
         Expect::Reject => {
             let option = first_option(case);
@@ -328,26 +339,12 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
 fn run_all(extra: &[(&str, &str)]) {
     let cases = table();
     let mut failures = Vec::new();
-    let (mut runs, mut skips) = (0, 0);
+    let mut runs = 0;
     for case in &cases {
         for fixture in fixtures(case) {
-            if skipped(case) {
-                skips += 1;
-                continue;
-            }
             runs += 1;
             failures.extend(check(case, &fixture, extra));
         }
-    }
-    if skips > 0 {
-        // Written to the stderr handle, not with eprintln!, so libtest does not capture it.
-        use std::io::Write;
-        #[allow(clippy::explicit_write)]
-        writeln!(
-            std::io::stderr(),
-            "{runs} cases run, {skips} CRAM cases skipped (SKIP_CRAM_INPUT / SKIP_CRAM_OUTPUT)"
-        )
-        .unwrap();
     }
     assert!(
         failures.is_empty(),
