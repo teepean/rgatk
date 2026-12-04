@@ -1,12 +1,10 @@
 //! Pass 1: read the coordinate-sorted BAM and build sorted fragment read ends.
 use std::cmp::Ordering;
 use std::fs::File;
-use std::path::{Path, PathBuf};
 
 use noodles::bam;
 
 use crate::args::FlowArgs;
-use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::flow::{flow_duplicate_score, read_end_coordinate};
 use crate::library::LibraryIdGenerator;
@@ -14,6 +12,7 @@ use crate::read_ends::{compare_md, ReadEnds, F, R};
 use crate::read_name::ReadNameParser;
 use crate::record::{self, HeaderInfo, RecordScratch};
 use crate::sorting::{ExternalSorter, SortedIter};
+use crate::MarkDupArgs;
 
 /// The read-end comparator as a nameable fn pointer.
 pub type ReadEndsCmp = fn(&ReadEnds, &ReadEnds) -> Ordering;
@@ -32,20 +31,21 @@ pub struct Pass1 {
 /// (buildSortedReadEndLists, coordinate order, useBarcodes = false) with the flow-mode
 /// buildReadEnds (MarkDuplicatesForFlowHelper.java:168 over MarkDuplicates.java:653).
 ///
-/// After the first unplaced unmapped record the rest of the file is scanned without building
-/// ends or touching PG / library state; a mapped or placed record there is `NotCoordinateSorted`.
-/// `cancel` is polled every `cancel::CHECK_INTERVAL` records (`Interrupted`).
-pub fn build_read_ends(
-    input: &Path,
-    flow: &FlowArgs,
-    max_in_ram: usize,
-    tmp_dirs: &[PathBuf],
-    cancel: &CancelFlag,
-) -> Result<Pass1, MarkDupError> {
-    let mut reader = crate::bam_io::reader(File::open(input)?);
+/// Uses `args.input`, `flow`, `max_read_ends_in_ram`, `tmp_dirs`, `cancel` and
+/// `assume_coordinate_sorted`.
+///
+/// The header must say `SO:coordinate` unless `args.assume_coordinate_sorted` (Java fails later,
+/// at picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:299, after reading the
+/// input once). After the first unplaced unmapped record the rest of the file is scanned without
+/// building ends or touching PG / library state; a mapped or placed record there is
+/// `NotCoordinateSorted`, whatever order is assumed. `cancel` is polled every
+/// `cancel::CHECK_INTERVAL` records (`Interrupted`).
+pub fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
+    let (flow, cancel) = (&args.flow, &args.cancel);
+    let mut reader = crate::bam_io::reader(File::open(&args.input)?);
     let header = reader.read_header()?;
     let info = HeaderInfo::new(&header);
-    if info.sort_order() != Some(b"coordinate".as_slice()) {
+    if !args.assume_coordinate_sorted && info.sort_order() != Some(b"coordinate".as_slice()) {
         return Err(MarkDupError::NotCoordinateSorted {
             detail: format!(
                 "header sort order is {}, expected coordinate",
@@ -56,9 +56,12 @@ pub fn build_read_ends(
         });
     }
 
-    let mut sorter: ExternalSorter<ReadEnds, ReadEndsCmp> =
-        ExternalSorter::new(max_in_ram, tmp_dirs, compare_md as ReadEndsCmp)
-            .with_cancel(cancel.clone());
+    let mut sorter: ExternalSorter<ReadEnds, ReadEndsCmp> = ExternalSorter::new(
+        args.max_read_ends_in_ram,
+        &args.tmp_dirs,
+        compare_md as ReadEndsCmp,
+    )
+    .with_cancel(cancel.clone());
     let mut libraries = LibraryIdGenerator::new(&info.library_pairs());
     let mut parser = ReadNameParser::new();
     let mut scratch = RecordScratch::new();

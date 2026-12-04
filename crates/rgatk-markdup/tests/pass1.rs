@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 use noodles::sam::alignment::io::Write as _;
 use noodles::{bam, sam};
 use rgatk_markdup::args::{FlowArgs, FlowDupStrategy};
-use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::dupsets::generate_duplicate_indexes;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::pass1::{build_read_ends, Pass1};
 use rgatk_markdup::read_ends::ReadEnds;
 use rgatk_markdup::sorting::ExternalSorter;
+use rgatk_markdup::MarkDupArgs;
 
 fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/markdup")
@@ -28,8 +28,17 @@ fn wgse() -> FlowArgs {
     }
 }
 
+/// Pass-1 arguments: `input`, `flow`, `max_in_ram`, defaults otherwise (outputs unused).
+fn pass1_args(input: &Path, flow: &FlowArgs, max_in_ram: usize) -> MarkDupArgs {
+    MarkDupArgs {
+        flow: flow.clone(),
+        max_read_ends_in_ram: max_in_ram,
+        ..MarkDupArgs::new(input.to_path_buf(), PathBuf::new(), PathBuf::new())
+    }
+}
+
 fn run(input: &Path, flow: &FlowArgs) -> Result<Pass1, MarkDupError> {
-    build_read_ends(input, flow, 1000, &[], &CancelFlag::new())
+    build_read_ends(&pass1_args(input, flow, 1000))
 }
 
 /// Writes SAM text as a BAM in `dir`.
@@ -155,6 +164,57 @@ fn rejects_non_coordinate_header() {
     let p = sam_to_bam(d.path(), "t.bam", &text);
     assert!(matches!(
         run(&p, &wgse()),
+        Err(MarkDupError::NotCoordinateSorted { .. })
+    ));
+}
+
+/// ASSUME_SORTED / ASSUME_SORT_ORDER=coordinate: the header's order (or its absence) is not
+/// checked; the records' order still is.
+#[test]
+fn assumed_coordinate_order_skips_the_header_check() {
+    let d = tempfile::tempdir().unwrap();
+    let records = format!(
+        "{}{}",
+        sam_line("r1", 0, "chr1", 100, "10M", "RG:Z:rg1"),
+        sam_line("r2", 0, "chr1", 100, "10M", "RG:Z:rg1"),
+    );
+    for (name, hdr) in [
+        ("unsorted.bam", HDR.replace("SO:coordinate", "SO:unsorted")),
+        ("no_hd.bam", HDR.split_once('\n').unwrap().1.to_string()),
+    ] {
+        let p = sam_to_bam(d.path(), name, &format!("{hdr}{records}"));
+        assert!(
+            matches!(
+                run(&p, &wgse()),
+                Err(MarkDupError::NotCoordinateSorted { .. })
+            ),
+            "{name}"
+        );
+        let assumed = MarkDupArgs {
+            assume_coordinate_sorted: true,
+            ..pass1_args(&p, &wgse(), 1000)
+        };
+        let p1 = build_read_ends(&assumed).unwrap();
+        assert_eq!(p1.records_seen, 2, "{name}");
+    }
+    // Records out of order are still refused.
+    let p = sam_to_bam(
+        d.path(),
+        "backwards.bam",
+        &format!(
+            "{}{}{}{}",
+            HDR.replace("SO:coordinate", "SO:unsorted"),
+            sam_line("r1", 0, "chr1", 100, "10M", "RG:Z:rg1"),
+            sam_line("u1", 4, "*", 0, "*", "RG:Z:rg1"),
+            sam_line("r2", 0, "chr1", 50, "10M", "RG:Z:rg1"),
+        ),
+    );
+    let assumed = MarkDupArgs {
+        assume_coordinate_sorted: true,
+        ..pass1_args(&p, &wgse(), 1000)
+    };
+    assert!(matches!(
+        build_read_ends(&assumed),
         Err(MarkDupError::NotCoordinateSorted { .. })
     ));
 }
@@ -364,7 +424,7 @@ fn our_duplicates(
     flow: &FlowArgs,
     max_in_ram: usize,
 ) -> Result<BTreeSet<i64>, MarkDupError> {
-    let p1 = build_read_ends(input, flow, max_in_ram, &[], &CancelFlag::new())?;
+    let p1 = build_read_ends(&pass1_args(input, flow, max_in_ram))?;
     let mut out: ExternalSorter<i64> = ExternalSorter::new(max_in_ram, &[], i64::cmp);
     let n = generate_duplicate_indexes(p1.fragments, flow, &mut out)?;
     let v: Vec<i64> = out.finish()?.collect::<Result<_, _>>()?;

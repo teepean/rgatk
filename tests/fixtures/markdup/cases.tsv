@@ -1,0 +1,19 @@
+# Option cases (scripts/oracle/make-markdup-cases.sh, crates/rgatk/tests/cases.rs). Tab-separated:
+# case fixture input output invocation expect args
+# fixture: tests/fixtures/markdup/<f>.sam or nosort/<f>.sam; * = every tests/fixtures/markdup/*.sam.
+# input: bam. output: bam. invocation: gatk | picard (picard rows spell every argument NAME=value).
+# expect: oracle | reject (no oracle run; rgatk exits 2 naming the first option of args) | same:<case>.
+# args: everything but -I -O -M --TMP_DIR (and -R); @wgse is prepended unless args start with @raw;
+# @noref suppresses -R; {IN} is the input path.
+pg_custom	mixed	bam	bam	gatk	oracle	--PROGRAM_RECORD_ID MD2 --PROGRAM_GROUP_NAME MyMD --PROGRAM_GROUP_VERSION 9.9 --PROGRAM_GROUP_COMMAND_LINE custom
+pg_short	existing_pg	bam	bam	gatk	oracle	-PG MD2 -PG_NAME MyMD
+pg_null	mixed	bam	bam	gatk	oracle	--PROGRAM_RECORD_ID null
+comments	basic	bam	bam	gatk	oracle	--COMMENT first -CO second
+assume_sorted	unsorted_header	bam	bam	gatk	oracle	--ASSUME_SORTED true
+assume_order	unsorted_header	bam	bam	gatk	oracle	-ASO coordinate
+assume_no_hd	no_hd	bam	bam	gatk	oracle	--ASSUME_SORT_ORDER coordinate
+unsorted_header	unsorted_header	bam	bam	gatk	oracle	
+lenient	mixed	bam	bam	gatk	oracle	@raw --VALIDATION_STRINGENCY LENIENT --FLOW_MODE true --FLOW_USE_END_IN_UNPAIRED_READS true --FLOW_USE_UNPAIRED_CLIPPED_END true --FLOW_UNPAIRED_END_UNCERTAINTY 0
+legacy_header	mixed	bam	bam	picard	oracle	PROGRAM_RECORD_ID=MD2 COMMENT=a COMMENT=b
+aso_queryname	basic	bam	bam	gatk	reject	-ASO queryname
+strict	basic	bam	bam	gatk	reject	@raw --VALIDATION_STRINGENCY STRICT --FLOW_MODE true --FLOW_USE_END_IN_UNPAIRED_READS true --FLOW_USE_UNPAIRED_CLIPPED_END true --FLOW_UNPAIRED_END_UNCERTAINTY 0

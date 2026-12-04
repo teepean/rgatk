@@ -4,7 +4,8 @@
 # Per fixture: <f>.sorted.bam (samtools sort of the SAM, the actual GATK input) and, per argset
 # in argsets.tsv: <f>.<argset>.{bam,metrics.txt,exit}.  On non-zero exit only .exit is kept.
 # GATK stderr goes to data/golden-logs/<f>.<argset>.log (git-ignored).
-# With no arguments every stale file in tests/golden/markdup (except README.md) is removed first;
+# With no arguments every stale file directly in tests/golden/markdup (except README.md) is removed
+# first (cases/ and inputs/ belong to make-markdup-cases.sh and are kept);
 # with arguments the named fixtures' old outputs are removed before regeneration.
 # Exits non-zero if GATK is unusable, any fixture other than paired_error fails, or paired_error succeeds.
 set -uo pipefail
@@ -28,7 +29,7 @@ if [ $# -gt 0 ]; then
 else
   fixtures=()
   for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done
-  find "$GOLD" -type f ! -name README.md -delete
+  find "$GOLD" -maxdepth 1 -type f ! -name README.md -delete
 fi
 
 bad=0

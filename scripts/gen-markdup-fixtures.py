@@ -75,7 +75,9 @@ RGNOFO = "@RG\tID:rg1\tSM:s1\tLB:lib1\tPL:ULTIMA"
 
 
 def write(name, hdr, reads):
-    with open(os.path.join(OUT, name + ".sam"), "w") as fh:
+    path = os.path.join(OUT, name + ".sam")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
         fh.write("\n".join(hdr + list(reads)) + "\n")
 
 
@@ -94,14 +96,15 @@ def runq(s, first, inner, rev=False):
 os.makedirs(OUT, exist_ok=True)
 
 # ---------------------------------------------------------------- basic
-write("basic", header([RG1]), [
+BASIC = [
     read("b_s1", 0, "chr1", 1000, "40M", 30),   # 1200
     read("b_s2", 0, "chr1", 1000, "40M", 35),   # 1400  keeper
     read("b_s3", 0, "chr1", 1000, "40M", 20),   # 800
     read("b_t1", 0, "chr1", 2000, "40M", 30),   # tie: earlier kept
     read("b_t2", 0, "chr1", 2000, "40M", 30),
     read("b_u1", 0, "chr1", 3000, "40M", 30),   # unique
-])
+]
+write("basic", header([RG1]), BASIC)
 
 # ---------------------------------------------------------------- strands
 write("strands", header([RG1]), [
@@ -462,3 +465,11 @@ write("paired_error", header([RG1]), [
 
 # ---------------------------------------------------------------- empty
 write("empty", header([RG1]), [])
+
+# ---------------------------------------------------------------- nosort (case harness only)
+# basic's reads, in coordinate order, under a header that does not say so: `SO:unsorted`, and no
+# @HD at all. GATK refuses both unless ASSUME_SORTED / ASSUME_SORT_ORDER=coordinate is given.
+# Not part of the Phase 1 golden set (make-markdup-golden.sh takes only the top-level *.sam);
+# scripts/oracle/make-markdup-cases.sh converts them with `samtools view -b` (not sorted).
+write("nosort/unsorted_header", ["@HD\tVN:1.6\tSO:unsorted"] + header([RG1])[1:], BASIC)
+write("nosort/no_hd", header([RG1])[1:], BASIC)

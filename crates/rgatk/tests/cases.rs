@@ -1,0 +1,346 @@
+//! Runs the `rgatk` binary on every row of tests/fixtures/markdup/cases.tsv and compares it with
+//! the oracle's result in tests/golden/markdup/cases (scripts/oracle/make-markdup-cases.sh, which
+//! documents the table). rgatk is run under the row's invocation name (`gatk` or `picard`) with
+//! the same command line the oracle got.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rgatk::markdup_options::MARKDUP_OPTIONS;
+use rgatk_compare::metrics::diff_metrics;
+use rgatk_compare::{diff_bams_with, BamDiffOptions};
+
+mod common;
+use common::first_block_difference;
+
+/// The time zone the goldens were made in (scripts/oracle/make-markdup-cases.sh).
+const GOLDEN_TZ: &str = "America/St_Johns";
+
+/// `@wgse`: what the harness puts before a row's args unless they start with `@raw`.
+const WGSE: &[(&str, &str)] = &[
+    ("VALIDATION_STRINGENCY", "SILENT"),
+    ("FLOW_MODE", "true"),
+    ("FLOW_USE_END_IN_UNPAIRED_READS", "true"),
+    ("FLOW_USE_UNPAIRED_CLIPPED_END", "true"),
+    ("FLOW_UNPAIRED_END_UNCERTAINTY", "0"),
+];
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn fixtures_dir() -> PathBuf {
+    root().join("tests/fixtures/markdup")
+}
+
+fn golden_dir() -> PathBuf {
+    root().join("tests/golden/markdup")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Expect {
+    Oracle,
+    Reject,
+    Same(String),
+}
+
+#[derive(Debug, Clone)]
+struct Case {
+    name: String,
+    fixture: String,
+    input: String,
+    output: String,
+    /// `gatk` or `picard`.
+    invocation: String,
+    expect: Expect,
+    /// The row's args without the `@raw` / `@noref` markers.
+    args: Vec<String>,
+    wgse: bool,
+    reference: bool,
+}
+
+fn table() -> Vec<Case> {
+    let text = std::fs::read_to_string(fixtures_dir().join("cases.tsv")).unwrap();
+    text.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            assert_eq!(f.len(), 7, "cases.tsv row needs 7 fields: {l:?}");
+            let expect = match f[5] {
+                "oracle" => Expect::Oracle,
+                "reject" => Expect::Reject,
+                s => Expect::Same(
+                    s.strip_prefix("same:")
+                        .unwrap_or_else(|| panic!("unknown expect {s:?}"))
+                        .to_string(),
+                ),
+            };
+            let tokens: Vec<&str> = f[6].split_whitespace().collect();
+            assert!(
+                ["gatk", "picard"].contains(&f[4]),
+                "unknown invocation {:?}",
+                f[4]
+            );
+            Case {
+                name: f[0].to_string(),
+                fixture: f[1].to_string(),
+                input: f[2].to_string(),
+                output: f[3].to_string(),
+                invocation: f[4].to_string(),
+                expect,
+                args: tokens
+                    .iter()
+                    .filter(|t| !["@raw", "@noref"].contains(t))
+                    .map(|t| t.to_string())
+                    .collect(),
+                wgse: tokens.first() != Some(&"@raw"),
+                reference: !tokens.contains(&"@noref") && (f[2] != "bam" || f[3] != "bam"),
+            }
+        })
+        .collect()
+}
+
+/// A row's fixtures: `*` is every tests/fixtures/markdup/*.sam.
+fn fixtures(case: &Case) -> Vec<String> {
+    if case.fixture != "*" {
+        return vec![case.fixture.clone()];
+    }
+    let mut out: Vec<String> = std::fs::read_dir(fixtures_dir())
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".sam").map(str::to_owned)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The input the oracle got: inputs/<fixture>.<ext> when present, else <fixture>.sorted.bam.
+fn input_path(fixture: &str, kind: &str) -> PathBuf {
+    assert_eq!(kind, "bam", "input kind {kind:?} is not supported yet");
+    let built = golden_dir().join("inputs").join(format!("{fixture}.bam"));
+    if built.exists() {
+        built
+    } else {
+        golden_dir().join(format!("{fixture}.sorted.bam"))
+    }
+}
+
+/// `--NAME value` (gatk rows) or `NAME=value` (picard rows).
+fn spell(case: &Case, name: &str, value: &str) -> Vec<String> {
+    if case.invocation == "picard" {
+        vec![format!("{name}={value}")]
+    } else {
+        vec![format!("--{name}"), value.to_string()]
+    }
+}
+
+/// The long name of the first option in a row's own args.
+fn first_option(case: &Case) -> &'static str {
+    let tok = case.args.first().expect("a reject row has args");
+    let name = if case.invocation == "picard" {
+        tok.split_once('=').expect("NAME=value").0
+    } else {
+        tok.trim_start_matches('-')
+    };
+    let matches = |s: &str| {
+        if case.invocation == "picard" {
+            s.eq_ignore_ascii_case(name)
+        } else {
+            s == name
+        }
+    };
+    MARKDUP_OPTIONS
+        .iter()
+        .find(|o| matches(o.long) || o.short.iter().any(|s| matches(s)))
+        .unwrap_or_else(|| panic!("{tok:?} is not a MarkDuplicates option"))
+        .long
+}
+
+/// The rgatk binary under `name` in `dir`.
+fn bin_as(dir: &Path, name: &str) -> PathBuf {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_rgatk"));
+    let link = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&exe, &link).unwrap();
+    #[cfg(not(unix))]
+    std::fs::copy(&exe, &link).unwrap();
+    link
+}
+
+/// Runs one row on one fixture; returns a failure description, or None when it matches.
+fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
+    let id = format!("{fixture}.{}", case.name);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join(format!("out.{}", case.output));
+    let metrics = dir.path().join("out.metrics.txt");
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let input = input_path(fixture, &case.input);
+    let path = |p: &Path| p.to_str().unwrap().to_string();
+
+    let mut args = vec!["MarkDuplicates".to_string()];
+    for (n, v) in [
+        ("INPUT", path(&input)),
+        ("OUTPUT", path(&out)),
+        ("METRICS_FILE", path(&metrics)),
+        ("TMP_DIR", path(&tmp)),
+    ] {
+        args.extend(spell(case, n, &v));
+    }
+    if case.reference {
+        args.extend(spell(
+            case,
+            "REFERENCE_SEQUENCE",
+            &path(&fixtures_dir().join("ref.fa")),
+        ));
+    }
+    if case.wgse {
+        for (n, v) in WGSE {
+            args.extend(spell(case, n, v));
+        }
+    }
+    args.extend(case.args.iter().map(|a| a.replace("{IN}", &path(&input))));
+    for (n, v) in extra {
+        args.extend(spell(case, n, v));
+    }
+
+    let res = Command::new(bin_as(dir.path(), &case.invocation))
+        .args(&args)
+        .env("TZ", GOLDEN_TZ)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    let no_outputs = || !out.exists() && !metrics.exists();
+
+    let golden_stem = match &case.expect {
+        Expect::Reject => {
+            let option = first_option(case);
+            let mut problems = Vec::new();
+            if res.status.code() != Some(2) {
+                problems.push(format!("exit {:?}, expected 2", res.status.code()));
+            }
+            if !stderr.contains(option) {
+                problems.push(format!("stderr does not name {option}: {stderr}"));
+            }
+            if !no_outputs() {
+                problems.push("left output files".to_string());
+            }
+            return (!problems.is_empty()).then(|| format!("{id}: {}", problems.join("; ")));
+        }
+        Expect::Oracle => golden_dir().join("cases").join(&id),
+        Expect::Same(other) => golden_dir()
+            .join("cases")
+            .join(format!("{fixture}.{other}")),
+    };
+    let golden = |ext: &str| {
+        let mut s = golden_stem.clone().into_os_string();
+        s.push(format!(".{ext}"));
+        PathBuf::from(s)
+    };
+    let Ok(exit) = std::fs::read_to_string(golden("exit")) else {
+        return Some(format!(
+            "{id}: no golden {} (run scripts/oracle/make-markdup-cases.sh {})",
+            golden("exit").display(),
+            case.name
+        ));
+    };
+    let expected_exit: i32 = exit.trim().parse().unwrap();
+    if expected_exit != 0 {
+        if res.status.success() {
+            return Some(format!(
+                "{id}: the oracle exited {expected_exit}, rgatk succeeded"
+            ));
+        }
+        if !no_outputs() {
+            return Some(format!("{id}: failed run left output files"));
+        }
+        return None;
+    }
+    if !res.status.success() {
+        return Some(format!("{id}: rgatk failed ({}): {stderr}", res.status));
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(&tmp).unwrap().collect();
+    if !leftovers.is_empty() {
+        return Some(format!("{id}: TMP_DIR not cleaned: {leftovers:?}"));
+    }
+
+    let mut problems = Vec::new();
+    let expected_out = golden(&case.output);
+    let bd = diff_bams_with(&expected_out, &out, &BamDiffOptions { strict_tags: true }).unwrap();
+    if !bd.is_empty() {
+        problems.push(format!(
+            "output: {} header diffs {:?}; {} record diffs, first: {:?}",
+            bd.header_diffs.len(),
+            bd.header_diffs,
+            bd.record_diff_count,
+            bd.record_diffs.iter().take(5).collect::<Vec<_>>()
+        ));
+    }
+    let md = diff_metrics(&golden("metrics.txt"), &metrics).unwrap();
+    if !md.is_empty() {
+        problems.push(format!(
+            "metrics: {:?}",
+            md.iter().take(5).collect::<Vec<_>>()
+        ));
+    }
+    if case.output == "bam" {
+        if let Some(d) = first_block_difference(&expected_out, &out) {
+            problems.push(format!("raw record blocks: {d}"));
+        }
+    }
+    (!problems.is_empty()).then(|| format!("{id}: {}", problems.join("; ")))
+}
+
+fn run_all(extra: &[(&str, &str)]) {
+    let cases = table();
+    let mut failures = Vec::new();
+    let mut runs = 0;
+    for case in &cases {
+        for fixture in fixtures(case) {
+            runs += 1;
+            failures.extend(check(case, &fixture, extra));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {runs} cases differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn cases_match_oracle() {
+    run_all(&[]);
+}
+
+/// Same cases with at most 3 read ends / duplicate indexes in RAM, forcing disk spills.
+#[test]
+fn cases_with_spills() {
+    run_all(&[("RGATK_READ_ENDS_IN_RAM", "3")]);
+}
+
+/// Every golden in cases/ belongs to a row of cases.tsv (a renamed or removed row leaves none
+/// behind), and every `oracle` row has its goldens.
+#[test]
+fn case_goldens_match_the_table() {
+    let cases = table();
+    let mut expected: Vec<String> = cases
+        .iter()
+        .filter(|c| c.expect == Expect::Oracle)
+        .flat_map(|c| {
+            fixtures(c)
+                .into_iter()
+                .map(move |f| format!("{f}.{}.exit", c.name))
+        })
+        .collect();
+    let mut found: Vec<String> = std::fs::read_dir(golden_dir().join("cases"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".exit"))
+        .collect();
+    expected.sort();
+    found.sort();
+    assert_eq!(found, expected);
+}

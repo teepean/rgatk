@@ -70,6 +70,30 @@ Reads flagged 0x400 by GATK under `wgse` (all other reads are not duplicates). P
 - `paired_error`: no output, exit 3.
 - `empty`: no records; metrics has the header row and a lib1 row of zeros (pre-filled from the @RG).
 
+## Option cases (`cases/`, `inputs/`)
+
+`tests/fixtures/markdup/cases.tsv` (its header comment documents the columns and the `@wgse`,
+`@raw`, `@noref`, `{IN}` conventions) is a second table, beside `argsets.tsv`, for options other
+than the flow arguments. Regenerate with:
+
+    scripts/oracle/make-markdup-cases.sh               # every case (empties cases/ and inputs/)
+    scripts/oracle/make-markdup-cases.sh pg_custom     # one case
+
+Per `oracle` row and fixture: `cases/<fixture>.<case>.{exit,bam,metrics.txt}` (only `.exit` when
+the oracle fails). `reject` and `same:` rows have no goldens. `inputs/<fixture>.bam` are the
+`tests/fixtures/markdup/nosort/*.sam` fixtures converted with `samtools view -b` (not sorted:
+headers `SO:unsorted` and no `@HD`, records in coordinate order); other fixtures use
+`<fixture>.sorted.bam` above. `make-markdup-golden.sh` leaves both directories alone. Logs go to
+`data/golden-logs/cases/`. Tested by `crates/rgatk/tests/cases.rs`.
+
+- `pg_custom`, `pg_short`, `legacy_header`: new `@PG` IDs allocated from `MD2` (`MD2`, `MD2.5`,
+  `MD2.6` on `mixed`; `MD2`, `MD2.4`, `MD2.5` on `existing_pg`) with the given `PN`.
+- `pg_null`: no `@PG` added and every record keeps its `PG` (pgC included); `DT` still removed.
+- `comments`, `legacy_header`: `@CO` lines in command-line order.
+- `assume_sorted`, `assume_order`, `assume_no_hd`: output header `@HD VN:1.6 SO:coordinate`
+  (created for `no_hd`). `unsorted_header`: exit 3, "This program requires input that are either
+  coordinate or query sorted".
+
 Metrics column order seen: UNPAIRED_WITH_TLEN, UNPAIRED_DUPS_WITHOUT_TLEN, UNPAIRED_DUPS_WITH_TLEN,
 UNPAIRED_DUP_RATE_WITHOUT_TLEN, UNPAIRED_DUP_RATE_WITH_TLEN, LIBRARY, UNPAIRED_READS_EXAMINED,
 READ_PAIRS_EXAMINED, SECONDARY_OR_SUPPLEMENTARY_RDS, UNMAPPED_READS, UNPAIRED_READ_DUPLICATES,

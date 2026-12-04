@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use noodles::{bam, bgzf, sam};
 use tempfile::NamedTempFile;
 
-use crate::args::FlowArgs;
+use crate::args::{FlowArgs, ProgramRecordArgs};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::pass1::{build_read_ends, Pass1};
@@ -46,12 +46,42 @@ pub struct MarkDupArgs {
     pub flow: FlowArgs,
     /// Most read ends (and duplicate indexes) each external sorter holds in memory.
     pub max_read_ends_in_ram: usize,
-    /// Written as the metrics file's first header and the new `@PG` records' `CL`.
+    /// Written as the metrics file's first header and, unless `program.group_command_line` is
+    /// set, the new `@PG` records' `CL`.
     pub command_line: String,
+    pub program: ProgramRecordArgs,
+    /// `COMMENT`: `@CO` lines appended to the output header.
+    pub comments: Vec<String>,
+    /// `ASSUME_SORTED` / `ASSUME_SORT_ORDER=coordinate`: the input header's sort order is not
+    /// checked and the output header says `SO:coordinate`.
+    pub assume_coordinate_sorted: bool,
     /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
     /// temporary files.
     pub cancel: CancelFlag,
 }
+
+impl MarkDupArgs {
+    /// A run with Picard's defaults (flow mode with default flow arguments) and rgatk's
+    /// in-memory read-end limit.
+    pub fn new(input: PathBuf, output: PathBuf, metrics: PathBuf) -> MarkDupArgs {
+        MarkDupArgs {
+            input,
+            output,
+            metrics,
+            tmp_dirs: Vec::new(),
+            flow: FlowArgs::default(),
+            max_read_ends_in_ram: DEFAULT_MAX_READ_ENDS_IN_RAM,
+            command_line: "rgatk MarkDuplicates".to_string(),
+            program: ProgramRecordArgs::default(),
+            comments: Vec::new(),
+            assume_coordinate_sorted: false,
+            cancel: CancelFlag::new(),
+        }
+    }
+}
+
+/// `MarkDupArgs::new`'s `max_read_ends_in_ram` (`--RGATK_READ_ENDS_IN_RAM`'s default).
+pub const DEFAULT_MAX_READ_ENDS_IN_RAM: usize = 16_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunSummary {
@@ -201,13 +231,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         pg_ids_seen,
         mut libraries,
         ..
-    } = build_read_ends(
-        &args.input,
-        &args.flow,
-        args.max_read_ends_in_ram,
-        &args.tmp_dirs,
-        &args.cancel,
-    )?;
+    } = build_read_ends(args)?;
 
     let mut duplicate_indexes: ExternalSorter<i64> = ExternalSorter::new(
         args.max_read_ends_in_ram,
@@ -218,7 +242,12 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     dupsets::generate_duplicate_indexes(fragments, &args.flow, &mut duplicate_indexes)?;
     let duplicate_indexes = duplicate_indexes.finish()?;
 
-    let version = program_version();
+    // AbstractMarkDuplicatesCommandLineProgram.getChainedPgIds (line 137): VN and CL default to
+    // the tool's version and command line.
+    let version = match &args.program.group_version {
+        Some(v) => v.clone(),
+        None => program_version(),
+    };
     let summary = pass2::write_marked(
         &args.input,
         output_tmp.path(),
@@ -228,9 +257,19 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
             run_dates: &run_dates,
             pg_ids_seen: &pg_ids_seen,
             program: &ProgramInfo {
+                record_id: args.program.record_id.as_deref(),
+                name: &args.program.group_name,
                 version: &version,
-                command_line: &args.command_line,
+                command_line: args
+                    .program
+                    .group_command_line
+                    .as_deref()
+                    .unwrap_or(&args.command_line),
             },
+            comments: &args.comments,
+            // AbstractMarkDuplicatesCommandLineProgram.openInputs (line 251): an assumed order
+            // replaces the header's.
+            sort_order: args.assume_coordinate_sorted.then_some("coordinate"),
         },
         &args.cancel,
     )?;

@@ -196,8 +196,10 @@ fn rejects_missing_flow_mode() {
     assert_usage_error(&rgatk(&a), &p, "FLOW_MODE");
 }
 
+/// SILENT and LENIENT are accepted (tests/fixtures/markdup/cases.tsv `lenient`); STRICT, Picard's
+/// default, is not.
 #[test]
-fn rejects_non_silent_stringency() {
+fn rejects_stringency_other_than_silent_or_lenient() {
     let p = paths();
     let input = golden("basic.sorted.bam");
     let mut a = wgsextract_args(s(&input), &p, &[]);
@@ -205,7 +207,7 @@ fn rejects_non_silent_stringency() {
         .iter()
         .position(|x| *x == "--VALIDATION_STRINGENCY")
         .unwrap();
-    for v in ["STRICT", "LENIENT", "null"] {
+    for v in ["STRICT", "null", "lenient"] {
         a[i + 1] = v;
         assert_usage_error(&rgatk(&a), &p, "VALIDATION_STRINGENCY");
     }
@@ -221,7 +223,9 @@ fn rejects_two_inputs() {
 }
 
 /// Every option accepted only at Picard's default: a different value is a usage error naming
-/// it, the default (in any spelling Java reads as equal) runs.
+/// it, the default (in any spelling Java reads as equal) runs. Likewise the values rgatk refuses
+/// of options it implements (`PROGRAM_GROUP_NAME` null, `ASSUME_SORT_ORDER` other than
+/// coordinate).
 #[test]
 fn rejects_out_of_scope_values_and_accepts_defaults() {
     let input = golden("basic.sorted.bam");
@@ -246,12 +250,9 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         ("--READ_TWO_BARCODE_TAG", "BX", "null"),
         ("--MOLECULAR_IDENTIFIER_TAG", "MI", "null"),
         ("--REFERENCE_SEQUENCE", "ref.fa", "null"),
-        ("--PROGRAM_RECORD_ID", "null", "MarkDuplicates"),
-        ("--PROGRAM_GROUP_NAME", "md", "MarkDuplicates"),
-        ("--PROGRAM_GROUP_VERSION", "1.0", "null"),
-        ("--PROGRAM_GROUP_COMMAND_LINE", "md", "null"),
-        ("--ASSUME_SORTED", "true", "false"),
-        ("--ASSUME_SORT_ORDER", "coordinate", "null"),
+        ("--PROGRAM_GROUP_NAME", "null", "MarkDuplicates"),
+        ("--ASSUME_SORT_ORDER", "queryname", "coordinate"),
+        ("--ASSUME_SORT_ORDER", "unsorted", "null"),
         ("--CLEAR_DT", "false", "true"),
         ("--ADD_PG_TAG_TO_READS", "false", "true"),
         (
@@ -274,12 +275,6 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         let o = rgatk(&wgsextract_args(s(&input), &p, &[opt, good]));
         assert!(o.status.success(), "{opt} {good}: {}", stderr(&o));
     }
-    let p = paths();
-    assert_usage_error(
-        &rgatk(&wgsextract_args(s(&input), &p, &["--COMMENT", "x"])),
-        &p,
-        "COMMENT",
-    );
 }
 
 /// Performance options are checked and otherwise ignored.

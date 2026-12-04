@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ArgAction;
-use rgatk_markdup::args::{FlowArgs, FlowDupStrategy};
+use rgatk_markdup::args::{FlowArgs, FlowDupStrategy, ProgramRecordArgs};
 use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
@@ -64,6 +64,24 @@ fn nullable_int(s: &str) -> Result<String, String> {
     }
 }
 
+/// htsjdk `SAMFileHeader.SortOrder` (htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:65),
+/// or null.
+fn sort_order(s: &str) -> Result<String, String> {
+    match s {
+        NULL | "unsorted" | "queryname" | "coordinate" | "duplicate" | "unknown" => {
+            Ok(s.to_string())
+        }
+        _ => Err(format!(
+            "expected unsorted, queryname, coordinate, duplicate, unknown or null, got {s:?}"
+        )),
+    }
+}
+
+/// A nullable string option's value: None for null.
+fn non_null(v: &Option<String>) -> Option<String> {
+    v.clone().filter(|v| v != NULL)
+}
+
 /// htsjdk `Log.LogLevel`; null makes GATK fail (tests/golden/cli/spellings.exit.tsv,
 /// `performance_null_verbosity`).
 fn log_level(s: &str) -> Result<String, String> {
@@ -96,9 +114,30 @@ pub struct MarkDuplicatesArgs {
     /// Directory for temporary files (repeatable).
     #[arg(long = "TMP_DIR", action = ArgAction::Append)]
     tmp_dir: Vec<PathBuf>,
-    /// Only SILENT (Picard's default is STRICT, so it must be given).
+    /// Only SILENT or LENIENT (Picard's default is STRICT, so it must be given).
     #[arg(long = "VALIDATION_STRINGENCY")]
     validation_stringency: Option<String>,
+    /// Only coordinate (or null): the input is coordinate sorted whatever its header says.
+    #[arg(long = "ASSUME_SORT_ORDER", value_parser = sort_order)]
+    assume_sort_order: Option<String>,
+    /// true is ASSUME_SORT_ORDER coordinate.
+    #[arg(long = "ASSUME_SORTED", value_parser = parse_bool)]
+    assume_sorted: Option<bool>,
+    /// ID of the @PG records added (null: none added, records' PG tags kept).
+    #[arg(long = "PROGRAM_RECORD_ID", default_value = "MarkDuplicates")]
+    program_record_id: String,
+    /// PN of the @PG records added.
+    #[arg(long = "PROGRAM_GROUP_NAME", default_value = "MarkDuplicates")]
+    program_group_name: String,
+    /// VN of the @PG records added (default: rgatk's version).
+    #[arg(long = "PROGRAM_GROUP_VERSION")]
+    program_group_version: Option<String>,
+    /// CL of the @PG records added (default: the command line).
+    #[arg(long = "PROGRAM_GROUP_COMMAND_LINE")]
+    program_group_command_line: Option<String>,
+    /// @CO line added to the output header (repeatable).
+    #[arg(long = "COMMENT", action = ArgAction::Append)]
+    comment: Vec<String>,
     /// Only true (Picard's default is false, so it must be given).
     #[arg(long = "FLOW_MODE", value_parser = parse_bool)]
     flow_mode: Option<bool>,
@@ -149,7 +188,7 @@ pub struct MarkDuplicatesArgs {
     #[arg(
         long = "RGATK_READ_ENDS_IN_RAM",
         hide = true,
-        default_value_t = 16_000_000
+        default_value_t = rgatk_markdup::DEFAULT_MAX_READ_ENDS_IN_RAM
     )]
     rgatk_read_ends_in_ram: usize,
 }
@@ -182,16 +221,44 @@ impl MarkDuplicatesArgs {
         if self.flow_mode != Some(true) {
             return Err(format!("{SUPPORTS_ONLY} --FLOW_MODE true"));
         }
+        // SILENT and LENIENT only differ in what htsjdk logs about invalid records.
         match self.validation_stringency.as_deref() {
-            Some("SILENT") => {}
+            Some("SILENT" | "LENIENT") => {}
             v => {
                 return Err(format!(
-                    "{SUPPORTS_ONLY} --VALIDATION_STRINGENCY SILENT (got {})",
+                    "{SUPPORTS_ONLY} --VALIDATION_STRINGENCY SILENT or LENIENT (got {})",
                     v.unwrap_or("the default, STRICT")
                 ))
             }
         }
+        if let Some(so) = non_null(&self.assume_sort_order) {
+            if so != "coordinate" {
+                return Err(format!(
+                    "{SUPPORTS_ONLY} --ASSUME_SORT_ORDER coordinate (got {so})"
+                ));
+            }
+        }
+        // Java writes such a @PG without PN; rgatk does not reproduce that.
+        if self.program_group_name == NULL {
+            return Err(format!("{SUPPORTS_ONLY} a non-null --PROGRAM_GROUP_NAME"));
+        }
         Ok(())
+    }
+
+    /// Port of picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:251-258:
+    /// `ASSUME_SORTED` means `ASSUME_SORT_ORDER=coordinate` (the only order `validate` lets
+    /// through).
+    fn assume_coordinate_sorted(&self) -> bool {
+        self.assume_sorted == Some(true) || non_null(&self.assume_sort_order).is_some()
+    }
+
+    fn program(&self) -> ProgramRecordArgs {
+        ProgramRecordArgs {
+            record_id: Some(self.program_record_id.clone()).filter(|v| v != NULL),
+            group_name: self.program_group_name.clone(),
+            group_version: non_null(&self.program_group_version),
+            group_command_line: non_null(&self.program_group_command_line),
+        }
     }
 
     fn flow_args(&self) -> FlowArgs {
@@ -220,14 +287,14 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         return ExitCode::from(2);
     }
     let run_args = MarkDupArgs {
-        input: args.input[0].clone(),
-        output: args.output,
-        metrics: args.metrics_file,
-        tmp_dirs: args.tmp_dir,
+        tmp_dirs: args.tmp_dir.clone(),
         flow,
         max_read_ends_in_ram: args.rgatk_read_ends_in_ram,
         command_line,
-        cancel: CancelFlag::new(),
+        program: args.program(),
+        comments: args.comment.clone(),
+        assume_coordinate_sorted: args.assume_coordinate_sorted(),
+        ..MarkDupArgs::new(args.input[0].clone(), args.output, args.metrics_file)
     };
     install_cancel_handler(&run_args.cancel);
     match run(&run_args) {

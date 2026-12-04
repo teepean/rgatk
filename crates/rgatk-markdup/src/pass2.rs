@@ -8,8 +8,9 @@ use std::path::Path;
 use noodles::bam;
 use noodles::sam;
 use noodles::sam::alignment::record::Flags;
+use noodles::sam::header::record::value::map::header::tag as hd_key;
 use noodles::sam::header::record::value::map::program::tag as pg_key;
-use noodles::sam::header::record::value::map::Program;
+use noodles::sam::header::record::value::map::{self, Program};
 use noodles::sam::header::record::value::Map;
 
 use crate::cancel::CancelFlag;
@@ -20,16 +21,17 @@ use crate::record::{self, BamRecord, HeaderInfo, RecordScratch};
 use crate::run_date::ReadGroupRunDates;
 use crate::tags::{Attributes, TagValue};
 
-/// Picard's `PROGRAM_RECORD_ID` and `PROGRAM_GROUP_NAME` defaults
-/// (picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:102, :116).
-pub const PROGRAM_RECORD_ID: &str = "MarkDuplicates";
-
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:234 (`NO_SUCH_INDEX`).
 const NO_SUCH_INDEX: i64 = i64::MAX;
 
 /// Fields of the `@PG` records this run adds.
 #[derive(Debug, Clone)]
 pub struct ProgramInfo<'a> {
+    /// `ID` (`PROGRAM_RECORD_ID`, made unique); None: no `@PG` is added and records' `PG` tags
+    /// are left as they are.
+    pub record_id: Option<&'a str>,
+    /// `PN`.
+    pub name: &'a str,
     /// `VN`.
     pub version: &'a str,
     /// `CL`.
@@ -44,6 +46,10 @@ pub struct HeaderChanges<'a> {
     /// `PG` values seen in pass 1 (one new `@PG` each).
     pub pg_ids_seen: &'a [Option<String>],
     pub program: &'a ProgramInfo<'a>,
+    /// `@CO` lines appended after the input's (`COMMENT`).
+    pub comments: &'a [String],
+    /// Replaces the header's `@HD SO` (an assumed sort order).
+    pub sort_order: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,6 +85,7 @@ fn add_chained_program_records(
     header: &mut sam::Header,
     pg_ids_seen: &[Option<String>],
     program: &ProgramInfo,
+    record_id: &str,
 ) -> Result<ChainedPgIds, MarkDupError> {
     let existing: Vec<String> = header
         .programs()
@@ -102,9 +109,9 @@ fn add_chained_program_records(
         for_absent: None,
         by_value: HashMap::new(),
     };
-    for new_pg in chain_pg_ids(&existing, pg_ids_seen, PROGRAM_RECORD_ID) {
+    for new_pg in chain_pg_ids(&existing, pg_ids_seen, record_id) {
         let mut builder = Map::<Program>::builder()
-            .insert(pg_key::NAME, PROGRAM_RECORD_ID)
+            .insert(pg_key::NAME, latin1_bytes(program.name))
             .insert(pg_key::VERSION, program.version)
             .insert(pg_key::COMMAND_LINE, command_line.as_str());
         if let Some(prev) = &new_pg.previous {
@@ -128,18 +135,41 @@ fn add_chained_program_records(
     Ok(chained)
 }
 
+/// htsjdk's `SAMFileHeader.CURRENT_VERSION`, the `VN` of an `@HD` it creates
+/// (htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:108).
+const HTSJDK_HEADER_VERSION: (u32, u32) = (1, 6);
+
+/// Port of htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:257 (`setSortOrder`): sets
+/// `@HD SO`; a header without `@HD` gets one with htsjdk's current version.
+fn set_sort_order(header: &mut sam::Header, sort_order: &str) {
+    let (major, minor) = HTSJDK_HEADER_VERSION;
+    header
+        .header_mut()
+        .get_or_insert_with(|| Map::<map::Header>::new(map::header::Version::new(major, minor)))
+        .other_fields_mut()
+        .insert(hd_key::SORT_ORDER, latin1_bytes(sort_order).into());
+}
+
+/// Port of htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:335 (`addComment`): the
+/// `@CO<TAB>` prefix is added unless the comment already has it.
+fn add_comment(header: &mut sam::Header, comment: &str) {
+    let text = comment.strip_prefix("@CO\t").unwrap_or(comment);
+    header.comments_mut().push(latin1_bytes(text).into());
+}
+
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:256 (`doWork`, the
 /// output loop from line 338) for coordinate-sorted input with the defaults rgatk supports
 /// (no barcodes, `TAGGING_POLICY=DontTag`, `CLEAR_DT=true`, `REMOVE_*=false`,
 /// `TAG_DUPLICATE_SET_MEMBERS=false`, `ADD_PG_TAG_TO_READS=true`).
 ///
-/// Reads `input` again and writes it to `output` (a BAM): the header with `header.run_dates`
-/// applied and the chained `@PG` records added, and every record with:
+/// Reads `input` again and writes it to `output` (a BAM): the header with `header_changes`
+/// applied (sort order, `@RG DT`, comments, and the chained `@PG` records unless
+/// `program.record_id` is None), and every record with:
 /// - metrics: `add_read` for its library, `add_duplicate` when flagged;
 /// - 0x400 set for record indexes in `duplicate_indexes` (ascending) and cleared otherwise;
 /// - `DT` removed;
-/// - `PG` set to the chained id of its current value (replaced in place, appended if absent),
-///   or removed when there is no mapping.
+/// - with a `program.record_id`: `PG` set to the chained id of its current value (replaced in
+///   place, appended if absent), or removed when there is no mapping; without one `PG` is kept.
 ///
 /// Records are copied as raw BAM blocks: only FLAG and the auxiliary data change, every other
 /// byte (including `bin` and a `CG` tag) is kept as read.
@@ -171,13 +201,25 @@ where
         .map(|r| r.length().get())
         .collect();
 
+    // MarkDuplicates.doWork (line 287): the header with an assumed sort order, then the
+    // comments (:305), then the chained @PG records (:308).
     let mut out_header = header.clone();
+    if let Some(so) = header_changes.sort_order {
+        set_sort_order(&mut out_header, so);
+    }
     header_changes.run_dates.apply(&mut out_header);
-    let chained = add_chained_program_records(
-        &mut out_header,
-        header_changes.pg_ids_seen,
-        header_changes.program,
-    )?;
+    for comment in header_changes.comments {
+        add_comment(&mut out_header, comment);
+    }
+    let chained = match header_changes.program.record_id {
+        Some(id) => Some(add_chained_program_records(
+            &mut out_header,
+            header_changes.pg_ids_seen,
+            header_changes.program,
+            id,
+        )?),
+        None => None,
+    };
 
     let out_file = File::create(output).map_err(|source| MarkDupError::PathIo {
         action: "cannot create output",
@@ -249,8 +291,12 @@ where
             new_flags.remove(Flags::DUPLICATE);
         }
 
-        // CLEAR_DT, then rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
-        let new_pg = chained.get(record::pg_tag_bytes(&rec)?);
+        // CLEAR_DT, then (PROGRAM_RECORD_ID not null, MarkDuplicates.java:423)
+        // rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
+        let new_pg = match &chained {
+            Some(c) => Some(c.get(record::pg_tag_bytes(&rec)?)),
+            None => None,
+        };
         let tag_error = |e: String| {
             MarkDupError::Bam(format!(
                 "record {}: {e}",
@@ -264,10 +310,11 @@ where
         let long_cigar = take_long_cigar(&block, &mut attrs).map_err(tag_error)?;
         attrs.remove(*b"DT");
         match new_pg {
-            Some(v) => attrs.insert(*b"PG", TagValue::Str(v)),
-            None => {
+            Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
+            Some(None) => {
                 attrs.remove(*b"PG");
             }
+            None => {}
         }
         if let Some((count, payload)) = long_cigar {
             // BinaryCigarCodec.encode gives an int[]: written as a signed array (B:i).
@@ -572,6 +619,205 @@ const MAX_CIGAR_OPERATORS: u32 = 0xffff;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use noodles::sam::alignment::io::Write as _;
+    use noodles::sam::header::record::value::map::header::tag as hd_key;
+
+    const HEADER_SAM: &str = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+@RG\tID:rg1\tSM:s1\tLB:lib1\n@PG\tID:pgA\tPN:aligner\n@CO\texisting\n";
+
+    /// SAM text with `HEADER_SAM` (minus its `@HD` line when `hd` is None, else with `SO:hd`)
+    /// and records r1 (`PG:Z:pgA`, `DT:Z:LB`) and r2 (no `PG`), as a BAM in `dir`.
+    fn input_bam(dir: &Path, hd: Option<&str>) -> std::path::PathBuf {
+        let mut text = match hd {
+            Some(so) => HEADER_SAM.replace("SO:coordinate", &format!("SO:{so}")),
+            None => HEADER_SAM.split_once('\n').unwrap().1.to_string(),
+        };
+        text.push_str(
+            "r1\t0\tchr1\t100\t60\t4M\t*\t0\t0\tACGT\tIIII\tRG:Z:rg1\tPG:Z:pgA\tDT:Z:LB\n",
+        );
+        text.push_str("r2\t0\tchr1\t200\t60\t4M\t*\t0\t0\tACGT\tIIII\tRG:Z:rg1\n");
+        let mut r = sam::io::Reader::new(text.as_bytes());
+        let h = r.read_header().unwrap();
+        let path = dir.join("in.bam");
+        let mut w = bam::io::Writer::new(File::create(&path).unwrap());
+        w.write_header(&h).unwrap();
+        for rec in r.record_bufs(&h) {
+            w.write_alignment_record(&h, &rec.unwrap()).unwrap();
+        }
+        w.try_finish().unwrap();
+        path
+    }
+
+    /// Runs `write_marked` (no duplicates) and returns the output header and each record's
+    /// (name, PG, DT) tags.
+    fn marked(
+        input: &Path,
+        program: &ProgramInfo,
+        comments: &[String],
+        sort_order: Option<&str>,
+    ) -> (sam::Header, Vec<(String, Option<String>, bool)>) {
+        let output = input.with_file_name("out.bam");
+        let header = bam::io::Reader::new(File::open(input).unwrap())
+            .read_header()
+            .unwrap();
+        let run_dates = ReadGroupRunDates::from_header(&header).unwrap();
+        let mut libraries = LibraryIdGenerator::new(&HeaderInfo::new(&header).library_pairs());
+        let pg_ids_seen = [Some("pgA".to_string()), None];
+        write_marked(
+            input,
+            &output,
+            std::iter::empty(),
+            &mut libraries,
+            &HeaderChanges {
+                run_dates: &run_dates,
+                pg_ids_seen: if program.record_id.is_some() {
+                    &pg_ids_seen
+                } else {
+                    &[]
+                },
+                program,
+                comments,
+                sort_order,
+            },
+            &CancelFlag::new(),
+        )
+        .unwrap();
+        let mut reader = bam::io::Reader::new(File::open(&output).unwrap());
+        let out_header = reader.read_header().unwrap();
+        let records = reader
+            .records()
+            .map(|r| {
+                let r = r.unwrap();
+                let tag = |t: [u8; 2]| {
+                    r.data().get(&t).map(|v| match v.unwrap() {
+                        noodles::sam::alignment::record::data::field::Value::String(s) => {
+                            s.to_string()
+                        }
+                        v => panic!("{v:?}"),
+                    })
+                };
+                (
+                    r.name().unwrap().to_string(),
+                    tag(*b"PG"),
+                    tag(*b"DT").is_some(),
+                )
+            })
+            .collect();
+        (out_header, records)
+    }
+
+    fn pg_field(header: &sam::Header, id: &str, key: [u8; 2]) -> Option<String> {
+        let map = header.programs().as_ref().get(id.as_bytes())?;
+        map.other_fields().get(&key).map(|v| v.to_string())
+    }
+
+    fn default_program<'a>() -> ProgramInfo<'a> {
+        ProgramInfo {
+            record_id: Some("MarkDuplicates"),
+            name: "MarkDuplicates",
+            version: "v",
+            command_line: "cl",
+        }
+    }
+
+    #[test]
+    fn pg_record_uses_custom_name_version_cl() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = input_bam(dir.path(), Some("coordinate"));
+        let program = ProgramInfo {
+            record_id: Some("MD2"),
+            name: "MyMD",
+            version: "9.9",
+            command_line: "custom\tline",
+        };
+        let (h, records) = marked(&input, &program, &[], None);
+        let ids: Vec<String> = h
+            .programs()
+            .as_ref()
+            .keys()
+            .map(|k| k.to_string())
+            .collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert_eq!(ids[0], "pgA");
+        let mut by_previous = std::collections::HashMap::new();
+        for id in &ids[1..] {
+            assert!(id.starts_with("MD2"), "{id}");
+            assert_eq!(pg_field(&h, id, *b"PN").as_deref(), Some("MyMD"));
+            assert_eq!(pg_field(&h, id, *b"VN").as_deref(), Some("9.9"));
+            assert_eq!(pg_field(&h, id, *b"CL").as_deref(), Some("custom line"));
+            by_previous.insert(pg_field(&h, id, *b"PP"), id.clone());
+        }
+        let after_pg_a = by_previous.get(&Some("pgA".to_string())).cloned();
+        let after_none = by_previous.get(&None).cloned();
+        assert!(
+            after_pg_a.is_some() && after_none.is_some(),
+            "{by_previous:?}"
+        );
+        assert_eq!(
+            records,
+            vec![
+                ("r1".to_string(), after_pg_a, false),
+                ("r2".to_string(), after_none, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn pg_null_adds_no_program_and_keeps_pg_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = input_bam(dir.path(), Some("coordinate"));
+        let program = ProgramInfo {
+            record_id: None,
+            ..default_program()
+        };
+        let (h, records) = marked(&input, &program, &[], None);
+        let ids: Vec<String> = h
+            .programs()
+            .as_ref()
+            .keys()
+            .map(|k| k.to_string())
+            .collect();
+        assert_eq!(ids, ["pgA"]);
+        // PG untouched, DT still cleared.
+        assert_eq!(
+            records,
+            vec![
+                ("r1".to_string(), Some("pgA".to_string()), false),
+                ("r2".to_string(), None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn comments_appended_after_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = input_bam(dir.path(), Some("coordinate"));
+        let comments = ["first".to_string(), "@CO\tsecond".to_string()];
+        let (h, _) = marked(&input, &default_program(), &comments, None);
+        let got: Vec<String> = h.comments().iter().map(|c| c.to_string()).collect();
+        assert_eq!(got, ["existing", "first", "second"]);
+    }
+
+    #[test]
+    fn assumed_sort_order_is_written_to_the_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let so = |h: &sam::Header| {
+            h.header()
+                .and_then(|m| m.other_fields().get(&hd_key::SORT_ORDER))
+                .map(|v| v.to_string())
+        };
+        for hd in [Some("unsorted"), None] {
+            let input = input_bam(dir.path(), hd);
+            let (h, _) = marked(&input, &default_program(), &[], Some("coordinate"));
+            assert_eq!(so(&h).as_deref(), Some("coordinate"), "{hd:?}");
+            let version = h.header().unwrap().version();
+            assert_eq!((version.major(), version.minor()), (1, 6), "{hd:?}");
+            // Without an assumption the header's own order is kept.
+            let (h, _) = marked(&input, &default_program(), &[], None);
+            assert_eq!(so(&h).as_deref(), hd, "{hd:?}");
+        }
+    }
 
     /// A record block with reference 0, 0-based `pos`, `flag` and CIGAR `ops`.
     fn placed_block(pos: i32, flag: u16, ops: &[(u32, u32)]) -> Vec<u8> {
