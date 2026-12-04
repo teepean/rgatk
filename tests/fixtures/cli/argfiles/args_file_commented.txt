@@ -1,0 +1,12 @@
+# MarkDuplicates arguments, wgsextract style
+
+-I	{IN}   
+#-O /nonexistent/never.bam
+-O {OUT}
+   
+-M {M} --TMP_DIR {TMP}
+# flow options
+--VALIDATION_STRINGENCY SILENT
+--FLOW_MODE
+--FLOW_USE_END_IN_UNPAIRED_READS true --FLOW_USE_UNPAIRED_CLIPPED_END
+--FLOW_UNPAIRED_END_UNCERTAINTY 0

@@ -205,8 +205,10 @@ fn rejects_non_silent_stringency() {
         .iter()
         .position(|x| *x == "--VALIDATION_STRINGENCY")
         .unwrap();
-    a[i + 1] = "STRICT";
-    assert_usage_error(&rgatk(&a), &p, "VALIDATION_STRINGENCY");
+    for v in ["STRICT", "LENIENT", "null"] {
+        a[i + 1] = v;
+        assert_usage_error(&rgatk(&a), &p, "VALIDATION_STRINGENCY");
+    }
 }
 
 #[test]
@@ -218,6 +220,8 @@ fn rejects_two_inputs() {
     assert_usage_error(&o, &p, "INPUT");
 }
 
+/// Every option accepted only at Picard's default: a different value is a usage error naming
+/// it, the default (in any spelling Java reads as equal) runs.
 #[test]
 fn rejects_out_of_scope_values_and_accepts_defaults() {
     let input = golden("basic.sorted.bam");
@@ -232,6 +236,34 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
             "(.*)",
             "<optimized capture of last three ':' separated fields as numeric values>",
         ),
+        (
+            "--READ_NAME_REGEX",
+            "null",
+            "<optimized capture of last three ':' separated fields as numeric values>",
+        ),
+        ("--BARCODE_TAG", "BX", "null"),
+        ("--READ_ONE_BARCODE_TAG", "BX", "null"),
+        ("--READ_TWO_BARCODE_TAG", "BX", "null"),
+        ("--MOLECULAR_IDENTIFIER_TAG", "MI", "null"),
+        ("--REFERENCE_SEQUENCE", "ref.fa", "null"),
+        ("--PROGRAM_RECORD_ID", "null", "MarkDuplicates"),
+        ("--PROGRAM_GROUP_NAME", "md", "MarkDuplicates"),
+        ("--PROGRAM_GROUP_VERSION", "1.0", "null"),
+        ("--PROGRAM_GROUP_COMMAND_LINE", "md", "null"),
+        ("--ASSUME_SORTED", "true", "false"),
+        ("--ASSUME_SORT_ORDER", "coordinate", "null"),
+        ("--CLEAR_DT", "false", "true"),
+        ("--ADD_PG_TAG_TO_READS", "false", "true"),
+        (
+            "--DUPLICATE_SCORING_STRATEGY",
+            "RANDOM",
+            "SUM_OF_BASE_QUALITIES",
+        ),
+        ("--OPTICAL_DUPLICATE_PIXEL_DISTANCE", "2500", "+100"),
+        ("--MAX_OPTICAL_DUPLICATE_SET_SIZE", "-1", "300000"),
+        ("--CREATE_INDEX", "true", "false"),
+        ("--CREATE_MD5_FILE", "true", "false"),
+        ("--COMPRESSION_LEVEL", "5", "2"),
     ] {
         let p = paths();
         assert_usage_error(
@@ -242,18 +274,55 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         let o = rgatk(&wgsextract_args(s(&input), &p, &[opt, good]));
         assert!(o.status.success(), "{opt} {good}: {}", stderr(&o));
     }
-    for opt in [
-        "--BARCODE_TAG",
-        "--READ_ONE_BARCODE_TAG",
-        "--READ_TWO_BARCODE_TAG",
-        "--MOLECULAR_IDENTIFIER_TAG",
+    let p = paths();
+    assert_usage_error(
+        &rgatk(&wgsextract_args(s(&input), &p, &["--COMMENT", "x"])),
+        &p,
+        "COMMENT",
+    );
+}
+
+/// Performance options are checked and otherwise ignored.
+#[test]
+fn performance_options_are_checked_and_ignored() {
+    let input = golden("basic.sorted.bam");
+    let p = paths();
+    let o = rgatk(&wgsextract_args(
+        s(&input),
+        &p,
+        &[
+            "--MAX_RECORDS_IN_RAM",
+            "null",
+            "--SORTING_COLLECTION_SIZE_RATIO",
+            "0.1",
+            "-MAX_FILE_HANDLES",
+            "2",
+            "-MAX_SEQS",
+            "1",
+            "-use_jdk_deflater",
+            "-use_jdk_inflater",
+            "false",
+            "--VERBOSITY",
+            "DEBUG",
+            "--QUIET",
+        ],
+    ));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let d = rgatk_compare::diff_bams_with(&golden("basic.wgse.bam"), &p.out, &STRICT).unwrap();
+    assert!(d.is_empty(), "{d:?}");
+    for (opt, bad) in [
+        ("--MAX_RECORDS_IN_RAM", "many"),
+        ("--SORTING_COLLECTION_SIZE_RATIO", "half"),
+        ("--MAX_FILE_HANDLES_FOR_READ_ENDS_MAP", "null"),
+        ("--MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP", "1.5"),
+        ("--VERBOSITY", "null"),
+        ("--VERBOSITY", "info"),
     ] {
         let p = paths();
-        assert_usage_error(
-            &rgatk(&wgsextract_args(s(&input), &p, &[opt, "BX"])),
-            &p,
-            opt.trim_start_matches('-'),
-        );
+        let o = rgatk(&wgsextract_args(s(&input), &p, &[opt, bad]));
+        assert_eq!(o.status.code(), Some(2), "{opt} {bad}: {}", stderr(&o));
+        assert!(stderr(&o).contains(opt), "{opt} {bad}: {}", stderr(&o));
+        assert_no_outputs(&p);
     }
 }
 
@@ -269,14 +338,22 @@ fn rejects_non_bam_output() {
 
 #[test]
 fn rejects_unknown_option() {
-    let p = paths();
-    let input = golden("basic.sorted.bam");
-    let o = rgatk(&wgsextract_args(
-        s(&input),
-        &p,
-        &["--ASSUME_SORT_ORDER", "coordinate"],
-    ));
-    assert_usage_error(&o, &p, "ASSUME_SORT_ORDER");
+    for extra in [
+        &["--NOT_AN_OPTION", "x"][..],
+        &["--input", "x"],
+        &["-PG_name", "x"],
+    ] {
+        let p = paths();
+        let input = golden("basic.sorted.bam");
+        let o = rgatk(&wgsextract_args(s(&input), &p, extra));
+        assert_eq!(o.status.code(), Some(2), "stderr: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains(&format!("{} is not a recognized option", extra[0])),
+            "{}",
+            stderr(&o)
+        );
+        assert_no_outputs(&p);
+    }
 }
 
 #[test]
