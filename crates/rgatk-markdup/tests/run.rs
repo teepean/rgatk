@@ -10,7 +10,7 @@ use rgatk_markdup::args::FlowArgs;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
 
-const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions { strict_tags: true };
+const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions::STRICT;
 
 fn golden(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

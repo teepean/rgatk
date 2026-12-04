@@ -26,5 +26,9 @@ pub fn hash_set_iteration_order(insertion_order: &[Option<String>]) -> Vec<Optio
             buckets = grown;
         }
     }
-    buckets.into_iter().flatten().map(|(_, v)| v.clone()).collect()
+    buckets
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| v.clone())
+        .collect()
 }

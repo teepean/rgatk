@@ -295,7 +295,12 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
 
     let mut problems = Vec::new();
     let expected_out = golden(&case.output);
-    let bd = diff_bams_with(&expected_out, &out, &BamDiffOptions { strict_tags: true }).unwrap();
+    // CRAM goldens/outputs are read with the test reference (BAM files ignore it).
+    let compare = BamDiffOptions {
+        reference: Some(fixtures_dir().join("ref.fa")),
+        ..BamDiffOptions::STRICT
+    };
+    let bd = diff_bams_with(&expected_out, &out, &compare).unwrap();
     if !bd.is_empty() {
         problems.push(format!(
             "output: {} header diffs {:?}; {} record diffs, first: {:?}",

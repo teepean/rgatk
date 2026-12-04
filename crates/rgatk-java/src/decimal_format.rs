@@ -45,9 +45,17 @@ pub fn format_metric_double(v: f64) -> String {
         }
     }
     let split = digits.len() - 6;
-    let int_digits = std::str::from_utf8(&digits[..split]).unwrap().trim_start_matches('0');
-    let int_digits = if int_digits.is_empty() { "0" } else { int_digits };
-    let frac_digits = std::str::from_utf8(&digits[split..]).unwrap().trim_end_matches('0');
+    let int_digits = std::str::from_utf8(&digits[..split])
+        .unwrap()
+        .trim_start_matches('0');
+    let int_digits = if int_digits.is_empty() {
+        "0"
+    } else {
+        int_digits
+    };
+    let frac_digits = std::str::from_utf8(&digits[split..])
+        .unwrap()
+        .trim_end_matches('0');
     if frac_digits.is_empty() {
         format!("{sign}{int_digits}")
     } else {

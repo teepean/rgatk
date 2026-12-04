@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 use noodles::sam::alignment::io::Write as _;
 use noodles::{bam, sam};
 
-const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions { strict_tags: true };
+const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions::STRICT;
 
 fn golden(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

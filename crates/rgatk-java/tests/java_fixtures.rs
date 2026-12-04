@@ -20,7 +20,13 @@ fn decimal_format_matches_java() {
 
 fn decode(s: &str) -> Vec<Option<String>> {
     s.split('\u{1}')
-        .map(|x| if x == "\u{0}" { None } else { Some(x.to_string()) })
+        .map(|x| {
+            if x == "\u{0}" {
+                None
+            } else {
+                Some(x.to_string())
+            }
+        })
         .collect()
 }
 
@@ -30,7 +36,11 @@ fn hash_set_order_matches_java() {
     let mut n = 0;
     for line in text.lines() {
         let (ins, itr) = line.split_once('\t').unwrap();
-        assert_eq!(hash_set_iteration_order(&decode(ins)), decode(itr), "case {n}");
+        assert_eq!(
+            hash_set_iteration_order(&decode(ins)),
+            decode(itr),
+            "case {n}"
+        );
         n += 1;
     }
     assert_eq!(n, 300);

@@ -108,7 +108,7 @@ fn check(fixture: &str, argset: &str, expected_exit: i32, extra: &[&str]) -> Opt
     let bd = diff_bams_with(
         &golden_dir().join(format!("{id}.bam")),
         &out,
-        &BamDiffOptions { strict_tags: true },
+        &BamDiffOptions::STRICT,
     )
     .unwrap();
     if !bd.is_empty() {

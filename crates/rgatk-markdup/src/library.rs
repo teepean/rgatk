@@ -21,10 +21,12 @@ impl LibraryIdGenerator {
         let mut metrics: HashMap<String, FlowDuplicationMetrics> = HashMap::new();
         for (_, lb) in read_groups {
             let library = lb.clone().unwrap_or_else(|| UNKNOWN_LIBRARY.to_string());
-            metrics.entry(library.clone()).or_insert_with(|| FlowDuplicationMetrics {
-                library,
-                ..Default::default()
-            });
+            metrics
+                .entry(library.clone())
+                .or_insert_with(|| FlowDuplicationMetrics {
+                    library,
+                    ..Default::default()
+                });
         }
         LibraryIdGenerator {
             read_groups: read_groups.iter().cloned().collect(),
@@ -58,10 +60,12 @@ impl LibraryIdGenerator {
 
     // Port of picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:207
     pub fn metrics_for(&mut self, library: &str) -> &mut FlowDuplicationMetrics {
-        self.metrics.entry(library.to_string()).or_insert_with(|| FlowDuplicationMetrics {
-            library: library.to_string(),
-            ..Default::default()
-        })
+        self.metrics
+            .entry(library.to_string())
+            .or_insert_with(|| FlowDuplicationMetrics {
+                library: library.to_string(),
+                ..Default::default()
+            })
     }
 
     /// Metrics in Java `TreeMap<String,..>` order.
@@ -78,10 +82,7 @@ mod tests {
     use super::*;
 
     fn gen() -> LibraryIdGenerator {
-        LibraryIdGenerator::new(&[
-            ("rg1".into(), Some("libB".into())),
-            ("rg2".into(), None),
-        ])
+        LibraryIdGenerator::new(&[("rg1".into(), Some("libB".into())), ("rg2".into(), None)])
     }
 
     #[test]
@@ -114,7 +115,10 @@ mod tests {
         g.metrics_for("\u{FF21}");
         let names: Vec<_> = g.into_metrics().into_iter().map(|m| m.library).collect();
         // UTF-16 order: surrogate pair (D83D) sorts before U+FF21.
-        assert_eq!(names, vec!["Zlib", "alib", "b_lib", "\u{1F600}", "\u{FF21}"]);
+        assert_eq!(
+            names,
+            vec!["Zlib", "alib", "b_lib", "\u{1F600}", "\u{FF21}"]
+        );
     }
 
     #[test]

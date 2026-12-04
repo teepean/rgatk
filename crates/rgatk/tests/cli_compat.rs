@@ -58,7 +58,7 @@ fn diff_golden(stem: &str, out: &Path, metrics: &Path) -> Vec<String> {
     let bd = diff_bams_with(
         &golden(&format!("{stem}.bam")),
         out,
-        &BamDiffOptions { strict_tags: true },
+        &BamDiffOptions::STRICT,
     )
     .unwrap();
     if !bd.is_empty() {
