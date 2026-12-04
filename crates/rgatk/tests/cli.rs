@@ -230,10 +230,7 @@ fn rejects_two_inputs() {
 fn rejects_out_of_scope_values_and_accepts_defaults() {
     let input = golden("basic.sorted.bam");
     for (opt, bad, good) in [
-        ("--REMOVE_DUPLICATES", "true", "false"),
-        ("--REMOVE_SEQUENCING_DUPLICATES", "true", "false"),
         ("--TAG_DUPLICATE_SET_MEMBERS", "true", "false"),
-        ("--TAGGING_POLICY", "All", "DontTag"),
         ("--DUPLEX_UMI", "true", "false"),
         (
             "--READ_NAME_REGEX",
@@ -253,15 +250,6 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         ("--PROGRAM_GROUP_NAME", "null", "MarkDuplicates"),
         ("--ASSUME_SORT_ORDER", "queryname", "coordinate"),
         ("--ASSUME_SORT_ORDER", "unsorted", "null"),
-        ("--CLEAR_DT", "false", "true"),
-        ("--ADD_PG_TAG_TO_READS", "false", "true"),
-        (
-            "--DUPLICATE_SCORING_STRATEGY",
-            "RANDOM",
-            "SUM_OF_BASE_QUALITIES",
-        ),
-        ("--OPTICAL_DUPLICATE_PIXEL_DISTANCE", "2500", "+100"),
-        ("--MAX_OPTICAL_DUPLICATE_SET_SIZE", "-1", "300000"),
         ("--CREATE_INDEX", "true", "false"),
         ("--CREATE_MD5_FILE", "true", "false"),
         ("--COMPRESSION_LEVEL", "5", "2"),
@@ -275,6 +263,56 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         let o = rgatk(&wgsextract_args(s(&input), &p, &[opt, good]));
         assert!(o.status.success(), "{opt} {good}: {}", stderr(&o));
     }
+}
+
+/// Record-level and no-effect options refuse values Java would not parse (and a null
+/// DUPLICATE_SCORING_STRATEGY, which GATK accepts and then fails on), naming the option; null
+/// TAGGING_POLICY is accepted as GATK accepts it.
+#[test]
+fn record_and_no_effect_options_check_their_values() {
+    let input = golden("basic.sorted.bam");
+    // A flag followed by a non-boolean is Barclay's value-less flag plus a positional argument,
+    // so bad flag values are given with `=`.
+    for (opt, args) in [
+        ("--CLEAR_DT", &["--CLEAR_DT=maybe"][..]),
+        ("--ADD_PG_TAG_TO_READS", &["--ADD_PG_TAG_TO_READS=null"]),
+        ("--REMOVE_DUPLICATES", &["--REMOVE_DUPLICATES=1"]),
+        (
+            "--REMOVE_SEQUENCING_DUPLICATES",
+            &["--REMOVE_SEQUENCING_DUPLICATES=null"],
+        ),
+        ("--TAGGING_POLICY", &["--TAGGING_POLICY", "all"]),
+        (
+            "--DUPLICATE_SCORING_STRATEGY",
+            &["--DUPLICATE_SCORING_STRATEGY", "null"],
+        ),
+        ("--DUPLICATE_SCORING_STRATEGY", &["-DS", "random"]),
+        (
+            "--OPTICAL_DUPLICATE_PIXEL_DISTANCE",
+            &["--OPTICAL_DUPLICATE_PIXEL_DISTANCE", "null"],
+        ),
+        (
+            "--OPTICAL_DUPLICATE_PIXEL_DISTANCE",
+            &["--OPTICAL_DUPLICATE_PIXEL_DISTANCE", "2147483648"],
+        ),
+        (
+            "--MAX_OPTICAL_DUPLICATE_SET_SIZE",
+            &["--MAX_OPTICAL_DUPLICATE_SET_SIZE", "1.5"],
+        ),
+    ] {
+        let p = paths();
+        let o = rgatk(&wgsextract_args(s(&input), &p, args));
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains(opt), "{args:?}: {}", stderr(&o));
+        assert_no_outputs(&p);
+    }
+    let p = paths();
+    let o = rgatk(&wgsextract_args(
+        s(&input),
+        &p,
+        &["--TAGGING_POLICY", "null"],
+    ));
+    assert!(o.status.success(), "{}", stderr(&o));
 }
 
 /// Performance options are checked and otherwise ignored.

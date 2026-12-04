@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use noodles::{bam, bgzf, sam};
 use tempfile::NamedTempFile;
 
-use crate::args::{FlowArgs, ProgramRecordArgs};
+use crate::args::{FlowArgs, ProgramRecordArgs, RecordEdits};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::pass1::{build_read_ends, Pass1};
@@ -55,6 +55,8 @@ pub struct MarkDupArgs {
     /// `ASSUME_SORTED` / `ASSUME_SORT_ORDER=coordinate`: the input header's sort order is not
     /// checked and the output header says `SO:coordinate`.
     pub assume_coordinate_sorted: bool,
+    /// `CLEAR_DT`, `ADD_PG_TAG_TO_READS`, `TAGGING_POLICY`, `REMOVE_DUPLICATES`.
+    pub records: RecordEdits,
     /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
     /// temporary files.
     pub cancel: CancelFlag,
@@ -75,6 +77,7 @@ impl MarkDupArgs {
             program: ProgramRecordArgs::default(),
             comments: Vec::new(),
             assume_coordinate_sorted: false,
+            records: RecordEdits::default(),
             cancel: CancelFlag::new(),
         }
     }
@@ -87,6 +90,8 @@ pub const DEFAULT_MAX_READ_ENDS_IN_RAM: usize = 16_000_000;
 pub struct RunSummary {
     pub records_written: u64,
     pub duplicates: u64,
+    /// Duplicates not written (`REMOVE_DUPLICATES`); counted in `duplicates` too.
+    pub records_removed: u64,
 }
 
 /// `VN` of the `@PG` records rgatk adds.
@@ -271,6 +276,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
             // replaces the header's.
             sort_order: args.assume_coordinate_sorted.then_some("coordinate"),
         },
+        &args.records,
         &args.cancel,
     )?;
 
@@ -301,6 +307,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     Ok(RunSummary {
         records_written: summary.records_written,
         duplicates: summary.duplicates,
+        records_removed: summary.records_removed,
     })
 }
 

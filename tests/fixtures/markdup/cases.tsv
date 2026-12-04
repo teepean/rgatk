@@ -17,3 +17,21 @@ lenient	mixed	bam	bam	gatk	oracle	@raw --VALIDATION_STRINGENCY LENIENT --FLOW_MO
 legacy_header	mixed	bam	bam	picard	oracle	PROGRAM_RECORD_ID=MD2 COMMENT=a COMMENT=b
 aso_queryname	basic	bam	bam	gatk	reject	-ASO queryname
 strict	basic	bam	bam	gatk	reject	@raw --VALIDATION_STRINGENCY STRICT --FLOW_MODE true --FLOW_USE_END_IN_UNPAIRED_READS true --FLOW_USE_UNPAIRED_CLIPPED_END true --FLOW_UNPAIRED_END_UNCERTAINTY 0
+keep_dt	mixed	bam	bam	gatk	oracle	--CLEAR_DT false
+no_pg_tags	mixed	bam	bam	gatk	oracle	--ADD_PG_TAG_TO_READS false
+tag_all	mixed	bam	bam	gatk	oracle	--TAGGING_POLICY All
+tag_all_keep_dt	mixed	bam	bam	gatk	oracle	--TAGGING_POLICY All --CLEAR_DT false
+tag_optical	basic	bam	bam	gatk	oracle	--TAGGING_POLICY OpticalOnly
+remove_dups	*	bam	bam	gatk	oracle	--REMOVE_DUPLICATES true
+remove_seq_dups	*	bam	bam	gatk	oracle	--REMOVE_SEQUENCING_DUPLICATES true
+scoring_total	*	bam	bam	gatk	oracle	-DS TOTAL_MAPPED_REFERENCE_LENGTH
+scoring_random	*	bam	bam	gatk	oracle	-DS RANDOM
+optical	read_names	bam	bam	gatk	oracle	--OPTICAL_DUPLICATE_PIXEL_DISTANCE 2500 --MAX_OPTICAL_DUPLICATE_SET_SIZE 10
+perf	basic	bam	bam	gatk	oracle	--MAX_RECORDS_IN_RAM 10 --SORTING_COLLECTION_SIZE_RATIO 0.5 -MAX_FILE_HANDLES 10 -MAX_SEQS 10 -use_jdk_deflater true -use_jdk_inflater true --VERBOSITY ERROR --QUIET true
+legacy_records	mixed	bam	bam	picard	oracle	REMOVE_DUPLICATES=true TAGGING_POLICY=All CLEAR_DT=false
+tag_set_members	basic	bam	bam	gatk	reject	--TAG_DUPLICATE_SET_MEMBERS true
+barcode	basic	bam	bam	gatk	reject	--BARCODE_TAG BC
+regex_null	basic	bam	bam	gatk	reject	--READ_NAME_REGEX null
+duplex	basic	bam	bam	gatk	reject	--DUPLEX_UMI true
+flow_false	basic	bam	bam	gatk	reject	@raw --FLOW_MODE false --VALIDATION_STRINGENCY SILENT
+two_inputs	basic	bam	bam	gatk	reject	-I {IN}
