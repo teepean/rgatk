@@ -8,6 +8,8 @@ use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
 
+use crate::cli_compat::Invocation;
+
 /// Exit status after an interrupted run: 128 + SIGINT, the shell convention for Ctrl-C. The
 /// handler cannot tell which signal arrived, so SIGTERM and SIGHUP exit 130 too.
 const EXIT_INTERRUPTED: u8 = 130;
@@ -33,18 +35,20 @@ fn install_cancel_handler(cancel: &CancelFlag) {
     }
 }
 
-/// Picard's `ReadNameParser.DEFAULT_READ_NAME_REGEX`.
+/// Picard's `ReadNameParser.DEFAULT_READ_NAME_REGEX`
+/// (picard/src/main/java/picard/sam/util/ReadNameParser.java:28).
 const DEFAULT_READ_NAME_REGEX: &str =
     "<optimized capture of last three ':' separated fields as numeric values>";
 
-/// Picard command-line boolean: `true` / `false` (any case).
+/// The command-line value meaning null (see `cli_compat`).
+const NULL: &str = "null";
+
+/// A boolean as `cli_compat::normalize` spells it.
 fn parse_bool(s: &str) -> Result<bool, String> {
-    if s.eq_ignore_ascii_case("true") {
-        Ok(true)
-    } else if s.eq_ignore_ascii_case("false") {
-        Ok(false)
-    } else {
-        Err(format!("expected true or false, got {s:?}"))
+    match s {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("expected true or false, got {s:?}")),
     }
 }
 
@@ -58,11 +62,31 @@ fn parse_strategy(s: &str) -> Result<FlowDupStrategy, String> {
     }
 }
 
+/// A Java `Integer` that may be null (`MAX_RECORDS_IN_RAM`).
+fn nullable_int(s: &str) -> Result<String, String> {
+    if s == NULL || s.parse::<i32>().is_ok() {
+        Ok(s.to_string())
+    } else {
+        Err(format!("expected an integer or null, got {s:?}"))
+    }
+}
+
+/// htsjdk `Log.LogLevel`; null makes GATK fail (tests/golden/cli/spellings.exit.tsv,
+/// `performance_null_verbosity`).
+fn log_level(s: &str) -> Result<String, String> {
+    match s {
+        "ERROR" | "WARNING" | "INFO" | "DEBUG" => Ok(s.to_string()),
+        _ => Err(format!("expected ERROR, WARNING, INFO or DEBUG, got {s:?}")),
+    }
+}
+
 /// Flags duplicate reads in a coordinate-sorted BAM (GATK 4.6.2.0 / Picard 3.4.0 MarkDuplicates
 /// with --FLOW_MODE true).
 ///
-/// Only the options below are supported. Options marked "only <value>" are accepted for
-/// compatibility at that value and rejected otherwise.
+/// Every GATK/Picard MarkDuplicates option is accepted with its GATK spelling (`--NAME value`,
+/// short names such as `-I`, `-PG_NAME`), its Picard spelling (`NAME=value`) or from
+/// `--arguments_file`. Options marked "only <value>" are accepted at that value and refused
+/// otherwise; performance options are checked and ignored.
 #[derive(clap::Args, Debug)]
 #[command(allow_negative_numbers = true)]
 pub struct MarkDuplicatesArgs {
@@ -101,34 +125,109 @@ pub struct MarkDuplicatesArgs {
     #[arg(long = "FLOW_EFFECTIVE_QUALITY_THRESHOLD", default_value_t = 15)]
     flow_effective_quality_threshold: i32,
 
-    /// Only false.
-    #[arg(long = "REMOVE_DUPLICATES", value_parser = parse_bool)]
-    remove_duplicates: Option<bool>,
-    /// Only false.
-    #[arg(long = "REMOVE_SEQUENCING_DUPLICATES", value_parser = parse_bool)]
-    remove_sequencing_duplicates: Option<bool>,
-    /// Only false.
-    #[arg(long = "TAG_DUPLICATE_SET_MEMBERS", value_parser = parse_bool)]
-    tag_duplicate_set_members: Option<bool>,
+    // Performance options: checked, then ignored.
+    /// Ignored (MarkDuplicates overwrites it).
+    #[arg(long = "MAX_RECORDS_IN_RAM", value_parser = nullable_int)]
+    max_records_in_ram: Option<String>,
+    /// Ignored.
+    #[arg(long = "SORTING_COLLECTION_SIZE_RATIO")]
+    sorting_collection_size_ratio: Option<f64>,
+    /// Ignored. GATK short name -MAX_FILE_HANDLES.
+    #[arg(long = "MAX_FILE_HANDLES_FOR_READ_ENDS_MAP")]
+    max_file_handles_for_read_ends_map: Option<i32>,
+    /// Ignored (obsolete in Picard too). GATK short name -MAX_SEQS.
+    #[arg(long = "MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP")]
+    max_sequences_for_disk_read_ends_map: Option<i32>,
+    /// Ignored. GATK short name -use_jdk_deflater.
+    #[arg(long = "USE_JDK_DEFLATER", value_parser = parse_bool)]
+    use_jdk_deflater: Option<bool>,
+    /// Ignored. GATK short name -use_jdk_inflater.
+    #[arg(long = "USE_JDK_INFLATER", value_parser = parse_bool)]
+    use_jdk_inflater: Option<bool>,
+    /// Ignored (ERROR, WARNING, INFO or DEBUG).
+    #[arg(long = "VERBOSITY", value_parser = log_level)]
+    verbosity: Option<String>,
+    /// Ignored.
+    #[arg(long = "QUIET", value_parser = parse_bool)]
+    quiet: Option<bool>,
+
+    // Accepted only at Picard's default value (`defaults_only`).
+    /// Only null (no reference). GATK short name -R.
+    #[arg(long = "REFERENCE_SEQUENCE")]
+    reference_sequence: Option<String>,
+    /// Only MarkDuplicates. GATK short name -PG.
+    #[arg(long = "PROGRAM_RECORD_ID")]
+    program_record_id: Option<String>,
+    /// Only MarkDuplicates. GATK short name -PG_NAME.
+    #[arg(long = "PROGRAM_GROUP_NAME")]
+    program_group_name: Option<String>,
+    /// Only null. GATK short name -PG_VERSION.
+    #[arg(long = "PROGRAM_GROUP_VERSION")]
+    program_group_version: Option<String>,
+    /// Only null. GATK short name -PG_COMMAND.
+    #[arg(long = "PROGRAM_GROUP_COMMAND_LINE")]
+    program_group_command_line: Option<String>,
+    /// Not supported yet (only none). GATK short name -CO.
+    #[arg(long = "COMMENT", action = ArgAction::Append)]
+    comment: Vec<String>,
+    /// Only false. GATK short name -AS.
+    #[arg(long = "ASSUME_SORTED")]
+    assume_sorted: Option<String>,
+    /// Only null. GATK short name -ASO.
+    #[arg(long = "ASSUME_SORT_ORDER")]
+    assume_sort_order: Option<String>,
+    /// Only true.
+    #[arg(long = "CLEAR_DT")]
+    clear_dt: Option<String>,
+    /// Only true.
+    #[arg(long = "ADD_PG_TAG_TO_READS")]
+    add_pg_tag_to_reads: Option<String>,
     /// Only DontTag.
     #[arg(long = "TAGGING_POLICY")]
     tagging_policy: Option<String>,
+    /// Only false.
+    #[arg(long = "REMOVE_DUPLICATES")]
+    remove_duplicates: Option<String>,
+    /// Only false.
+    #[arg(long = "REMOVE_SEQUENCING_DUPLICATES")]
+    remove_sequencing_duplicates: Option<String>,
+    /// Only SUM_OF_BASE_QUALITIES. GATK short name -DS.
+    #[arg(long = "DUPLICATE_SCORING_STRATEGY")]
+    duplicate_scoring_strategy: Option<String>,
+    /// Only 100.
+    #[arg(long = "OPTICAL_DUPLICATE_PIXEL_DISTANCE")]
+    optical_duplicate_pixel_distance: Option<String>,
+    /// Only 300000.
+    #[arg(long = "MAX_OPTICAL_DUPLICATE_SET_SIZE")]
+    max_optical_duplicate_set_size: Option<String>,
+    /// Only false.
+    #[arg(long = "CREATE_INDEX")]
+    create_index: Option<String>,
+    /// Only false.
+    #[arg(long = "CREATE_MD5_FILE")]
+    create_md5_file: Option<String>,
+    /// Only the default (2 as gatk or rgatk, 5 as picard).
+    #[arg(long = "COMPRESSION_LEVEL")]
+    compression_level: Option<String>,
     /// Only Picard's default value.
     #[arg(long = "READ_NAME_REGEX")]
     read_name_regex: Option<String>,
     /// Only false.
-    #[arg(long = "DUPLEX_UMI", value_parser = parse_bool)]
-    duplex_umi: Option<bool>,
-    /// Not supported.
+    #[arg(long = "TAG_DUPLICATE_SET_MEMBERS")]
+    tag_duplicate_set_members: Option<String>,
+    /// Only false.
+    #[arg(long = "DUPLEX_UMI")]
+    duplex_umi: Option<String>,
+    /// Not supported (only null).
     #[arg(long = "BARCODE_TAG")]
     barcode_tag: Option<String>,
-    /// Not supported.
+    /// Not supported (only null).
     #[arg(long = "READ_ONE_BARCODE_TAG")]
     read_one_barcode_tag: Option<String>,
-    /// Not supported.
+    /// Not supported (only null).
     #[arg(long = "READ_TWO_BARCODE_TAG")]
     read_two_barcode_tag: Option<String>,
-    /// Not supported.
+    /// Not supported (only null).
     #[arg(long = "MOLECULAR_IDENTIFIER_TAG")]
     molecular_identifier_tag: Option<String>,
 
@@ -143,14 +242,154 @@ pub struct MarkDuplicatesArgs {
 
 const SUPPORTS_ONLY: &str = "rgatk MarkDuplicates supports only";
 
+/// A Picard default an option is compared with.
+#[derive(Debug, Clone, Copy)]
+enum PicardDefault {
+    Bool(bool),
+    /// A Java int/long: compared by value, so `+100` is 100.
+    Int(i64),
+    Str(&'static str),
+    Null,
+}
+
+impl PicardDefault {
+    fn matches(self, v: &str) -> bool {
+        match self {
+            PicardDefault::Bool(b) => v == if b { "true" } else { "false" },
+            PicardDefault::Int(n) => v.parse::<i64>() == Ok(n),
+            PicardDefault::Str(s) => v == s,
+            PicardDefault::Null => v == NULL,
+        }
+    }
+
+    fn display(self) -> String {
+        match self {
+            PicardDefault::Bool(b) => b.to_string(),
+            PicardDefault::Int(n) => n.to_string(),
+            PicardDefault::Str(s) => s.to_string(),
+            PicardDefault::Null => NULL.to_string(),
+        }
+    }
+}
+
+/// `COMPRESSION_LEVEL`'s default: GATK sets 2 (tests/fixtures/cli/markdup-help.txt), Picard
+/// keeps htsjdk's 5 (htsjdk/src/main/java/htsjdk/samtools/Defaults.java:126).
+fn default_compression_level(invocation: Invocation) -> i64 {
+    match invocation {
+        Invocation::Picard => 5,
+        Invocation::Gatk | Invocation::Rgatk => 2,
+    }
+}
+
 impl MarkDuplicatesArgs {
+    /// The `RejectedUnlessDefault` options (markdup_options.rs) with their values and Picard
+    /// defaults (picard/.../markduplicates/MarkDuplicates.java, AbstractMarkDuplicatesCommandLineProgram.java,
+    /// AbstractOpticalDuplicateFinderCommandLineProgram.java, cmdline/CommandLineProgram.java;
+    /// DUPLICATE_SCORING_STRATEGY as MarkDuplicates.java:247 sets it).
+    fn defaults_only(
+        &self,
+        invocation: Invocation,
+    ) -> Vec<(&'static str, Option<&str>, PicardDefault)> {
+        fn s(v: &Option<String>) -> Option<&str> {
+            v.as_deref()
+        }
+        use PicardDefault::{Bool, Int, Null, Str};
+        vec![
+            ("REFERENCE_SEQUENCE", s(&self.reference_sequence), Null),
+            (
+                "PROGRAM_RECORD_ID",
+                s(&self.program_record_id),
+                Str("MarkDuplicates"),
+            ),
+            (
+                "PROGRAM_GROUP_NAME",
+                s(&self.program_group_name),
+                Str("MarkDuplicates"),
+            ),
+            (
+                "PROGRAM_GROUP_VERSION",
+                s(&self.program_group_version),
+                Null,
+            ),
+            (
+                "PROGRAM_GROUP_COMMAND_LINE",
+                s(&self.program_group_command_line),
+                Null,
+            ),
+            ("ASSUME_SORTED", s(&self.assume_sorted), Bool(false)),
+            ("ASSUME_SORT_ORDER", s(&self.assume_sort_order), Null),
+            ("CLEAR_DT", s(&self.clear_dt), Bool(true)),
+            (
+                "ADD_PG_TAG_TO_READS",
+                s(&self.add_pg_tag_to_reads),
+                Bool(true),
+            ),
+            ("TAGGING_POLICY", s(&self.tagging_policy), Str("DontTag")),
+            ("REMOVE_DUPLICATES", s(&self.remove_duplicates), Bool(false)),
+            (
+                "REMOVE_SEQUENCING_DUPLICATES",
+                s(&self.remove_sequencing_duplicates),
+                Bool(false),
+            ),
+            (
+                "DUPLICATE_SCORING_STRATEGY",
+                s(&self.duplicate_scoring_strategy),
+                Str("SUM_OF_BASE_QUALITIES"),
+            ),
+            (
+                "OPTICAL_DUPLICATE_PIXEL_DISTANCE",
+                s(&self.optical_duplicate_pixel_distance),
+                Int(100),
+            ),
+            (
+                "MAX_OPTICAL_DUPLICATE_SET_SIZE",
+                s(&self.max_optical_duplicate_set_size),
+                Int(300_000),
+            ),
+            ("CREATE_INDEX", s(&self.create_index), Bool(false)),
+            ("CREATE_MD5_FILE", s(&self.create_md5_file), Bool(false)),
+            (
+                "COMPRESSION_LEVEL",
+                s(&self.compression_level),
+                Int(default_compression_level(invocation)),
+            ),
+            (
+                "READ_NAME_REGEX",
+                s(&self.read_name_regex),
+                Str(DEFAULT_READ_NAME_REGEX),
+            ),
+            (
+                "TAG_DUPLICATE_SET_MEMBERS",
+                s(&self.tag_duplicate_set_members),
+                Bool(false),
+            ),
+            ("DUPLEX_UMI", s(&self.duplex_umi), Bool(false)),
+            ("BARCODE_TAG", s(&self.barcode_tag), Null),
+            ("READ_ONE_BARCODE_TAG", s(&self.read_one_barcode_tag), Null),
+            ("READ_TWO_BARCODE_TAG", s(&self.read_two_barcode_tag), Null),
+            (
+                "MOLECULAR_IDENTIFIER_TAG",
+                s(&self.molecular_identifier_tag),
+                Null,
+            ),
+        ]
+    }
+
     /// Checks the out-of-scope options; Err is the usage message.
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self, invocation: Invocation) -> Result<(), String> {
         if self.input.len() != 1 {
             return Err(format!(
                 "{SUPPORTS_ONLY} one --INPUT (got {})",
                 self.input.len()
             ));
+        }
+        for (name, p) in [
+            ("OUTPUT", &self.output),
+            ("METRICS_FILE", &self.metrics_file),
+        ] {
+            if p.as_os_str() == NULL {
+                return Err(format!("--{name} must not be null"));
+            }
         }
         if !self.output.to_string_lossy().ends_with(".bam") {
             return Err(format!(
@@ -170,43 +409,26 @@ impl MarkDuplicatesArgs {
                 ))
             }
         }
-        for (name, value) in [
-            ("REMOVE_DUPLICATES", self.remove_duplicates),
-            (
-                "REMOVE_SEQUENCING_DUPLICATES",
-                self.remove_sequencing_duplicates,
-            ),
-            ("TAG_DUPLICATE_SET_MEMBERS", self.tag_duplicate_set_members),
-            ("DUPLEX_UMI", self.duplex_umi),
-        ] {
-            if value == Some(true) {
-                return Err(format!("{SUPPORTS_ONLY} --{name} false"));
-            }
+        // Picard: "Cannot be used in conjunction with argument(s) ASSUME_SORT_ORDER", whatever
+        // the values (barclay/.../NamedArgumentDefinition.java:389-404,
+        // LegacyCommandLineArgumentParser.java:424-436; spellings case assume_sorted_and_order).
+        if self.assume_sorted.is_some() && self.assume_sort_order.is_some() {
+            return Err(
+                "--ASSUME_SORTED cannot be used in conjunction with --ASSUME_SORT_ORDER"
+                    .to_string(),
+            );
         }
-        if let Some(p) = self.tagging_policy.as_deref() {
-            if p != "DontTag" {
-                return Err(format!(
-                    "{SUPPORTS_ONLY} --TAGGING_POLICY DontTag (got {p})"
-                ));
-            }
+        if !self.comment.is_empty() {
+            return Err(format!("{SUPPORTS_ONLY} runs without --COMMENT"));
         }
-        if let Some(r) = self.read_name_regex.as_deref() {
-            if r != DEFAULT_READ_NAME_REGEX {
-                return Err(format!(
-                    "{SUPPORTS_ONLY} the default --READ_NAME_REGEX ({DEFAULT_READ_NAME_REGEX:?})"
-                ));
-            }
-        }
-        for (name, value) in [
-            ("BARCODE_TAG", &self.barcode_tag),
-            ("READ_ONE_BARCODE_TAG", &self.read_one_barcode_tag),
-            ("READ_TWO_BARCODE_TAG", &self.read_two_barcode_tag),
-            ("MOLECULAR_IDENTIFIER_TAG", &self.molecular_identifier_tag),
-        ] {
-            if value.is_some() {
-                return Err(format!(
-                    "{SUPPORTS_ONLY} runs without barcodes: --{name} is not supported"
-                ));
+        for (name, value, default) in self.defaults_only(invocation) {
+            if let Some(v) = value {
+                if !default.matches(v) {
+                    return Err(format!(
+                        "{SUPPORTS_ONLY} the default --{name} ({}) (got {v})",
+                        default.display()
+                    ));
+                }
             }
         }
         Ok(())
@@ -227,8 +449,8 @@ impl MarkDuplicatesArgs {
 }
 
 /// Runs the subcommand: usage problems exit 2, runtime errors exit 1, an interrupted run 130.
-pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
-    if let Err(msg) = args.validate() {
+pub fn main(args: MarkDuplicatesArgs, invocation: Invocation, command_line: String) -> ExitCode {
+    if let Err(msg) = args.validate(invocation) {
         eprintln!("rgatk MarkDuplicates: error: {msg}");
         return ExitCode::from(2);
     }
@@ -264,5 +486,34 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
             eprintln!("rgatk MarkDuplicates: error: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use crate::cli_compat::BARCLAY_SPECIALS;
+    use crate::markdup_options::MARKDUP_OPTIONS;
+
+    /// clap knows every option the normaliser can pass on (all but Barclay's special arguments,
+    /// which it consumes), and no other.
+    #[test]
+    fn every_table_option_is_a_clap_argument() {
+        let cmd = crate::Cli::command();
+        let md = cmd.find_subcommand("MarkDuplicates").unwrap();
+        let mut clap_longs: Vec<&str> = md
+            .get_arguments()
+            .filter_map(|a| a.get_long())
+            .filter(|l| !["help", "version"].contains(l))
+            .collect();
+        let mut table: Vec<&str> = MARKDUP_OPTIONS
+            .iter()
+            .map(|o| o.long)
+            .filter(|l| !BARCLAY_SPECIALS.contains(l))
+            .collect();
+        clap_longs.sort_unstable();
+        table.sort_unstable();
+        assert_eq!(clap_longs, table);
     }
 }

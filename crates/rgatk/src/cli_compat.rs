@@ -1,0 +1,1050 @@
+//! GATK / Picard command-line compatibility: invocation name, tool split and a normaliser that
+//! turns any command line GATK 4.6.2.0 or Picard 3.4.0 accepts into canonical `--LONG value`
+//! pairs for clap.
+//!
+//! References are to `reference/` (scripts/fetch-reference-sources.sh): Barclay 5.0.0 (the version
+//! GATK 4.6.2.0's build.gradle pins), Picard 3.4.0. `B/` is
+//! `barclay/src/main/java/org/broadinstitute/barclay/argparser/`, `P/` is
+//! `picard/src/main/java/picard/cmdline/`. Every rule below was also run through the GATK and
+//! Picard oracles (tests/fixtures/cli/spellings.tsv, tests/golden/cli/spellings.exit.tsv).
+//!
+//! # Which parser
+//! Picard picks the legacy parser iff some argument does not start with `-` and contains `=`,
+//! and no argument starts with `-`; a mixed line is Barclay syntax
+//! (`P/CommandLineSyntaxTranslater.java:23-40`, `P/CommandLineProgram.java:392-403`). GATK runs
+//! Picard tools through the same `instanceMain` (`P/CommandLineProgram.java:184-209`), so both
+//! invocations follow this rule.
+//!
+//! # Barclay (`B/CommandLineArgumentParser.java`, jopt-simple underneath)
+//! - Every alias (long or short name) is accepted after `-` or `--`: `--INPUT`, `-INPUT`, `-I`,
+//!   `--I`. No abbreviations, no clustering of short names
+//!   (`joptsimple/BarclayOptionParser.java:10-30`). Names are case sensitive (`--input` is
+//!   unknown).
+//! - `--X=v` / `-X=v`: GATK and Picard *reject* every token that starts with `-` and contains `=`
+//!   ("Can't parse option name containing an embedded '='", `B/TaggedArgumentParser.java:70-85`,
+//!   `:149-159`), and a `:` in such a token is tag syntax, which no MarkDuplicates option accepts
+//!   (`B/NamedArgumentDefinition.java:523-543`). rgatk accepts `--X=v` / `-X=v` (split at the
+//!   first `=`) as the spec and Phase 1 promise: an extension, since no working GATK command line
+//!   contains it. A name with a tag (`-I:tag`) is an unknown option.
+//! - A non-boolean option takes the next token as its value whatever it looks like
+//!   (`getOptionParser`, `:540-556`, `withRequiredArg`).
+//! - Booleans (`:544-546`, `withOptionalArg` + `B/StrictBooleanConverter.java:13-19`): the value
+//!   is optional and is `T`, `True`, `F` or `False` in any case. The next token is taken only if
+//!   it is one of those; otherwise the flag is `true` and the token is parsed on its own
+//!   (`--FLOW_MODE yes` → `yes` is a positional argument → error). A boolean cannot be `null`
+//!   (rgatk's `--X=v` extension takes the same four spellings).
+//! - `null` (`B/NamedArgumentDefinition.java:27`): for a scalar it sets null (an error for a
+//!   primitive type, `:361-365`); for a list it clears the values given before it
+//!   (`:306-318`). Picard parses with `APPEND_TO_COLLECTIONS` (`P/CommandLineProgram.java:407-416`),
+//!   so list defaults are appended to, never replaced.
+//! - A scalar given twice (including a boolean, and including once from an arguments file) is an
+//!   error (`:351-354`); a list may repeat.
+//! - Positional arguments (any token not starting with `-`, a lone `-`, everything after `--`)
+//!   are an error: MarkDuplicates defines none (`propagateParsedValues`, `:504-511`).
+//! - A list value ending in `.list` or `.args` is replaced by that file's lines, trimmed, without
+//!   blank lines and lines starting with `#` (`:53-56`, `expandFromExpansionFile` `:638-655`,
+//!   `loadCollectionListFile` `:664-682`).
+//! - `--help`/`-h` and `--version` (value-less or a true boolean) win once the line parses
+//!   (`parseArguments` `:139-170`, `isSpecialFlagSet` `:561-568`); `--showHidden` only changes
+//!   the help text.
+//! - `--arguments_file F` (repeatable, `B/SpecialArgumentsCollection.java:24`): each file is read
+//!   once (`expandFromArgumentFile` `:526-538`); lines starting with `#` (not trimmed first) and
+//!   blank lines are skipped, every other line is split on whitespace with no quoting
+//!   (`loadArgumentsFile` `:695-708`, `StringUtils.split`). The files' tokens are put *before* the
+//!   whole command line and the line is parsed again (`:159-168`), so nested files come first:
+//!   `--COMMENT A --arguments_file f --COMMENT E` with `f` = `--COMMENT B` gives `B A E`
+//!   (checked against GATK).
+//!
+//! # Legacy (`B/LegacyCommandLineArgumentParser.java`)
+//! - `NAME=value`, split at the first `=`; a token without `=` is a positional argument (an error
+//!   here). `NAME=` followed by another token takes that token as the value (`:388-392`).
+//! - Names are upper-cased, so any case works, for long and short names alike (`:522`,
+//!   `:994-995`, `:815-830`). Barclay's special arguments (`help`, `version`, `arguments_file`,
+//!   `showHidden`) do not exist (`P/CommandLineProgram.java:397`).
+//! - Values are built with the type's `String` constructor (`:940-965`): booleans are
+//!   `Boolean(String)`, so `true` in any case is true and *anything else* (`T`, `yes`) is false;
+//!   enums are case sensitive.
+//! - `null` (`:545-552`): scalar → null, list → cleared. On a primitive field (or a boolean, which
+//!   then fails when used) the run fails, so it is rejected here.
+//! - A scalar given twice is an error (`:538-541`), except that a value from an `OPTIONS_FILE`
+//!   may be overridden by a later one.
+//! - `OPTIONS_FILE=F` (any case) is read in place (`parseOptionsFile`, `:606-631`): lines
+//!   starting with `#` and blank lines are skipped; every other line must contain `=` and is
+//!   parsed as `NAME=value` (no trimming; nested `OPTIONS_FILE` allowed); unknown names in the
+//!   file are silently ignored (`:529-536`).
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+/// The name the binary was run under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Invocation {
+    Rgatk,
+    Gatk,
+    Picard,
+}
+
+/// `gatk`, `picard` (file name, `.exe` dropped, ASCII case-insensitive) or anything else.
+pub fn invocation(argv0: &OsStr) -> Invocation {
+    let name = Path::new(argv0)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "gatk" => Invocation::Gatk,
+        "picard" => Invocation::Picard,
+        _ => Invocation::Rgatk,
+    }
+}
+
+/// A command line split into invocation, tool name and the tool's arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub invocation: Invocation,
+    pub tool: String,
+    pub args: Vec<OsString>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliError {
+    /// A usage error (exit 2); the message names the offending argument.
+    Usage(String),
+    Help,
+    Version,
+}
+
+/// Splits `argv` (including argv\[0\]) into invocation, tool and arguments. For `gatk`,
+/// `--java-options <v>` / `--java-options=<v>` before the tool name are skipped; any other option
+/// before the tool is a usage error naming it. `-h`/`--help`/`--version` in place of the tool give
+/// `Help`/`Version`.
+pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
+    let mut argv = argv.into_iter();
+    let inv = argv.next().map_or(Invocation::Rgatk, |a| invocation(&a));
+    let mut rest: Vec<OsString> = argv.collect();
+    let mut i = 0;
+    loop {
+        let Some(a) = rest.get(i) else {
+            return Err(CliError::Usage(
+                "no tool name given (rgatk implements MarkDuplicates)".to_string(),
+            ));
+        };
+        let a = a.to_string_lossy();
+        match a.as_ref() {
+            "-h" | "--help" => return Err(CliError::Help),
+            "--version" => return Err(CliError::Version),
+            // The gatk wrapper script's JVM options: meaningless to rgatk.
+            "--java-options" if inv == Invocation::Gatk => {
+                if i + 1 >= rest.len() {
+                    return Err(CliError::Usage("--java-options needs a value".to_string()));
+                }
+                i += 2;
+            }
+            o if inv == Invocation::Gatk && o.starts_with("--java-options=") => i += 1,
+            o if o.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "{o} before the tool name is not supported"
+                )))
+            }
+            _ => break,
+        }
+    }
+    let args = rest.split_off(i + 1);
+    let tool = rest.pop().unwrap();
+    let tool = tool.into_string().map_err(|t| {
+        CliError::Usage(format!(
+            "tool name {} is not valid UTF-8",
+            t.to_string_lossy()
+        ))
+    })?;
+    Ok(ToolCall {
+        invocation: inv,
+        tool,
+        args,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    /// A boolean.
+    Flag,
+    /// A scalar with a value.
+    Value,
+    /// A repeatable value.
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionClass {
+    Implemented,
+    NoEffect,
+    Performance,
+    RejectedUnlessDefault,
+    Rgatk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionSpec {
+    pub long: &'static str,
+    pub short: &'static [&'static str],
+    pub kind: OptionKind,
+    pub class: OptionClass,
+}
+
+/// Normalises a tool's arguments (after the tool name) to `--LONG value` pairs in effective
+/// order: a `Flag` always with an explicit `true`/`false`, a `List` repeated once per value, a
+/// scalar `null` as `null`. Arguments files are expanded and the legacy or Barclay syntax is
+/// chosen by Picard's rule (module docs).
+pub fn normalize(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<OsString>, CliError> {
+    let entries = if is_legacy_style(args) {
+        let mut p = Legacy {
+            table,
+            entries: Vec::new(),
+            set_from_file: vec![None; table.len()],
+            depth: 0,
+        };
+        p.parse_line(args)?;
+        p.entries
+    } else {
+        barclay(args.to_vec(), table)?
+    };
+    let mut out = Vec::with_capacity(entries.len() * 2);
+    for e in entries {
+        out.push(OsString::from(format!("--{}", table[e.spec].long)));
+        out.push(e.value.unwrap_or_else(|| OsString::from(NULL)));
+    }
+    Ok(out)
+}
+
+/// The value that means null to both parsers (`B/NamedArgumentDefinition.java:27`).
+const NULL: &str = "null";
+
+/// Barclay's special arguments (`B/SpecialArgumentsCollection.java:12-28`): handled here, never
+/// passed on, and unknown to the legacy parser.
+const HELP: &str = "help";
+const VERSION: &str = "version";
+const ARGUMENTS_FILE: &str = "arguments_file";
+const SHOW_HIDDEN: &str = "showHidden";
+pub(crate) const BARCLAY_SPECIALS: [&str; 4] = [HELP, VERSION, ARGUMENTS_FILE, SHOW_HIDDEN];
+
+/// The legacy parser's options file (`B/LegacyCommandLineArgumentParser.java:87`).
+const OPTIONS_FILE: &str = "OPTIONS_FILE";
+
+/// One parsed option: index into the table and its value (`None` = null). A `Flag`'s value is
+/// already `true`/`false`.
+#[derive(Debug, Clone)]
+struct Entry {
+    spec: usize,
+    value: Option<OsString>,
+}
+
+/// Port of picard/src/main/java/picard/cmdline/CommandLineSyntaxTranslater.java:23-40
+fn is_legacy_style(args: &[OsString]) -> bool {
+    let dash = |a: &OsString| a.as_encoded_bytes().starts_with(b"-");
+    let any_legacy = args
+        .iter()
+        .any(|a| !dash(a) && a.as_encoded_bytes().contains(&b'='));
+    any_legacy && !args.iter().any(dash)
+}
+
+/// Splits at the first `=`: (name, value). None without `=` or when the name is not UTF-8.
+fn split_eq(a: &OsStr) -> Option<(&str, OsString)> {
+    let b = a.as_encoded_bytes();
+    let i = b.iter().position(|&c| c == b'=')?;
+    // SAFETY: both halves are split next to an ASCII byte of a valid encoded OsStr.
+    let (k, v) = unsafe {
+        (
+            OsStr::from_encoded_bytes_unchecked(&b[..i]),
+            OsStr::from_encoded_bytes_unchecked(&b[i + 1..]),
+        )
+    };
+    Some((k.to_str()?, v.to_owned()))
+}
+
+fn lossy(a: &OsStr) -> String {
+    a.to_string_lossy().into_owned()
+}
+
+fn read_text(what: &str, path: &OsStr) -> Result<String, CliError> {
+    std::fs::read_to_string(path)
+        .map_err(|e| CliError::Usage(format!("cannot read {what} {}: {e}", lossy(path))))
+}
+
+/// `T`, `True`, `F`, `False` in any case (port of `B/StrictBooleanConverter.java:13-19`).
+fn strict_bool(v: &OsStr) -> Option<&'static str> {
+    let v = v.to_str()?;
+    if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("t") {
+        Some("true")
+    } else if v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("f") {
+        Some("false")
+    } else {
+        None
+    }
+}
+
+/// Port of barclay/.../CommandLineArgumentParser.java:139-170 (parseArguments): parse, stop for
+/// help/version, put newly named arguments files' tokens in front and parse again.
+fn barclay(mut args: Vec<OsString>, table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
+    let mut loaded: Vec<OsString> = Vec::new();
+    let tokens = loop {
+        let tokens = barclay_tokens(&args, table)?;
+        let special_true = |name: &str| {
+            tokens.iter().any(|e| {
+                table[e.spec].long == name && e.value.as_deref() == Some(OsStr::new("true"))
+            })
+        };
+        if special_true(HELP) {
+            return Err(CliError::Help);
+        }
+        if special_true(VERSION) {
+            return Err(CliError::Version);
+        }
+        // Port of CommandLineArgumentParser.java:526-538 (expandFromArgumentFile)
+        let files: Vec<OsString> = tokens
+            .iter()
+            .filter(|e| table[e.spec].long == ARGUMENTS_FILE)
+            .filter_map(|e| e.value.clone())
+            .collect();
+        let mut new_args = Vec::new();
+        let mut fresh: Vec<&OsString> = Vec::new();
+        for f in &files {
+            if !loaded.contains(f) && !fresh.contains(&f) {
+                fresh.push(f);
+            }
+        }
+        for f in fresh {
+            new_args.extend(load_arguments_file(f)?);
+        }
+        loaded.extend(files);
+        if new_args.is_empty() {
+            break tokens;
+        }
+        new_args.append(&mut args);
+        args = new_args;
+    };
+    barclay_values(tokens, table)
+}
+
+/// Port of barclay/.../CommandLineArgumentParser.java:695-708 (loadArgumentsFile).
+fn load_arguments_file(path: &OsStr) -> Result<Vec<OsString>, CliError> {
+    let text = read_text("--arguments_file", path)?;
+    Ok(text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .flat_map(str::split_whitespace)
+        .map(OsString::from)
+        .collect())
+}
+
+/// Tokens → entries with raw values (jopt-simple's view), positional arguments refused.
+fn barclay_tokens(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        i += 1;
+        let b = a.as_encoded_bytes();
+        if b == b"--" {
+            // Option terminator: anything after it is positional.
+            if let Some(p) = args.get(i) {
+                return Err(positional(p));
+            }
+            break;
+        }
+        let body = if let Some(rest) = b.strip_prefix(b"--") {
+            rest
+        } else if b.len() > 1 && b[0] == b'-' {
+            &b[1..]
+        } else {
+            return Err(positional(a));
+        };
+        // SAFETY: split after an ASCII prefix of a valid encoded OsStr.
+        let body = unsafe { OsStr::from_encoded_bytes_unchecked(body) };
+        let (name, inline) = match split_eq(body) {
+            Some((n, v)) => (n.to_string(), Some(v)),
+            None => (lossy(body), None),
+        };
+        let spec = table
+            .iter()
+            .position(|o| o.long == name || o.short.contains(&name.as_str()))
+            .ok_or_else(|| CliError::Usage(format!("{} is not a recognized option", lossy(a))))?;
+        let value = match table[spec].kind {
+            OptionKind::Flag => match inline {
+                Some(v) => strict_bool(&v).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "{}: {} is not a boolean (T, True, F or False)",
+                        lossy(a),
+                        lossy(&v)
+                    ))
+                })?,
+                None => match args.get(i).and_then(|n| strict_bool(n)) {
+                    Some(v) => {
+                        i += 1;
+                        v
+                    }
+                    None => "true",
+                },
+            }
+            .into(),
+            OptionKind::Value | OptionKind::List => match inline {
+                Some(v) => v,
+                None => {
+                    let v = args
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| CliError::Usage(format!("{} needs a value", lossy(a))))?;
+                    i += 1;
+                    v
+                }
+            },
+        };
+        out.push(Entry {
+            spec,
+            value: Some(value),
+        });
+    }
+    Ok(out)
+}
+
+fn positional(a: &OsStr) -> CliError {
+    CliError::Usage(format!(
+        "unexpected argument \"{}\": MarkDuplicates takes no positional arguments \
+         (options are --NAME value or NAME=value)",
+        lossy(a)
+    ))
+}
+
+/// Applies Barclay's value rules: specials dropped, a scalar at most once, `null`, and
+/// collection list files (`.list`/`.args`).
+fn barclay_values(tokens: Vec<Entry>, table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut seen = vec![false; table.len()];
+    for e in tokens {
+        let o = &table[e.spec];
+        if BARCLAY_SPECIALS.contains(&o.long) {
+            continue;
+        }
+        let v = e.value.expect("tokens carry values");
+        let is_null = v == NULL;
+        if o.kind == OptionKind::List {
+            // Port of barclay/.../NamedArgumentDefinition.java:304-339 (setCollectionValues)
+            if is_null {
+                out.retain(|x| x.spec != e.spec);
+            } else if is_expansion_file(&v) {
+                for line in load_list_file(&v)? {
+                    out.push(Entry {
+                        spec: e.spec,
+                        value: Some(line),
+                    });
+                }
+            } else {
+                out.push(Entry {
+                    spec: e.spec,
+                    value: Some(v),
+                });
+            }
+            continue;
+        }
+        // Port of barclay/.../NamedArgumentDefinition.java:346-373 (setScalarValue)
+        if std::mem::replace(&mut seen[e.spec], true) {
+            return Err(CliError::Usage(format!(
+                "--{} cannot be given more than once",
+                o.long
+            )));
+        }
+        out.push(Entry {
+            spec: e.spec,
+            value: (!is_null).then_some(v),
+        });
+    }
+    Ok(out)
+}
+
+/// Port of barclay/.../CommandLineArgumentParser.java:53-56, 644
+fn is_expansion_file(v: &OsStr) -> bool {
+    let b = v.as_encoded_bytes();
+    b.ends_with(b".list") || b.ends_with(b".args")
+}
+
+/// Port of barclay/.../CommandLineArgumentParser.java:664-682 (loadCollectionListFile)
+fn load_list_file(path: &OsStr) -> Result<Vec<OsString>, CliError> {
+    let text = read_text("list file", path)?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(OsString::from)
+        .collect())
+}
+
+/// Port of barclay/.../LegacyCommandLineArgumentParser.java (parseArguments, parseOption,
+/// parseOptionsFile).
+struct Legacy<'a> {
+    table: &'a [OptionSpec],
+    entries: Vec<Entry>,
+    /// Per option: None = not set, Some(from_options_file).
+    set_from_file: Vec<Option<bool>>,
+    depth: usize,
+}
+
+impl Legacy<'_> {
+    /// Port of LegacyCommandLineArgumentParser.java:372-404
+    fn parse_line(&mut self, args: &[OsString]) -> Result<(), CliError> {
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            let Some((k, mut v)) = split_eq(a) else {
+                return Err(positional(a));
+            };
+            if v.is_empty() && i + 1 < args.len() {
+                i += 1;
+                v = args[i].clone();
+            }
+            self.parse_option(k, v, false)?;
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Port of LegacyCommandLineArgumentParser.java:521-590
+    fn parse_option(
+        &mut self,
+        key: &str,
+        value: OsString,
+        from_file: bool,
+    ) -> Result<(), CliError> {
+        let key = key.to_uppercase();
+        if key == OPTIONS_FILE {
+            return self.options_file(&value);
+        }
+        let Some(spec) = self.table.iter().position(|o| {
+            !BARCLAY_SPECIALS.contains(&o.long)
+                && (o.long.to_uppercase() == key || o.short.iter().any(|s| s.to_uppercase() == key))
+        }) else {
+            if from_file {
+                // An options file's unknown names are ignored (:529-532).
+                return Ok(());
+            }
+            return Err(CliError::Usage(format!("{key} is not a recognized option")));
+        };
+        let o = &self.table[spec];
+        let is_null = value == NULL;
+        if o.kind == OptionKind::List {
+            if is_null {
+                self.entries.retain(|e| e.spec != spec);
+            } else {
+                self.entries.push(Entry {
+                    spec,
+                    value: Some(value),
+                });
+            }
+            self.set_from_file[spec] = Some(from_file);
+            return Ok(());
+        }
+        if self.set_from_file[spec] == Some(false) {
+            return Err(CliError::Usage(format!(
+                "{key} (--{}) cannot be given more than once",
+                o.long
+            )));
+        }
+        let value = match (o.kind, is_null) {
+            (OptionKind::Flag, true) => {
+                // A null boolean makes the Java tool fail (a primitive field cannot hold it; a
+                // Boolean one is unboxed when used).
+                return Err(CliError::Usage(format!(
+                    "{key}=null: a boolean cannot be null"
+                )));
+            }
+            // Boolean(String): `true` in any case, anything else false (:940-965).
+            (OptionKind::Flag, false) => Some(OsString::from(
+                if value
+                    .to_str()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                {
+                    "true"
+                } else {
+                    "false"
+                },
+            )),
+            (_, true) => None,
+            (_, false) => Some(value),
+        };
+        match self.entries.iter_mut().find(|e| e.spec == spec) {
+            // A value from an options file, overridden.
+            Some(e) => e.value = value,
+            None => self.entries.push(Entry { spec, value }),
+        }
+        self.set_from_file[spec] = Some(from_file);
+        Ok(())
+    }
+
+    /// Port of LegacyCommandLineArgumentParser.java:606-631
+    fn options_file(&mut self, path: &OsStr) -> Result<(), CliError> {
+        self.depth += 1;
+        if self.depth > 64 {
+            return Err(CliError::Usage(format!(
+                "OPTIONS_FILE={} nests too deeply",
+                lossy(path)
+            )));
+        }
+        let text = read_text("OPTIONS_FILE", path)?;
+        for line in text.lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                return Err(CliError::Usage(format!(
+                    "strange line in OPTIONS_FILE {}: {line}",
+                    lossy(path)
+                )));
+            };
+            self.parse_option(k, OsString::from(v), true)?;
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdup_options::MARKDUP_OPTIONS;
+
+    fn os(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    fn norm(v: &[&str]) -> Result<Vec<String>, CliError> {
+        normalize(&os(v), MARKDUP_OPTIONS)
+            .map(|r| r.into_iter().map(|s| s.into_string().unwrap()).collect())
+    }
+
+    fn usage(v: &[&str]) -> String {
+        match norm(v) {
+            Err(CliError::Usage(m)) => m,
+            other => panic!("{v:?}: expected a usage error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invocation_from_argv0() {
+        for (a, i) in [
+            ("gatk", Invocation::Gatk),
+            ("/usr/local/bin/GATK", Invocation::Gatk),
+            ("gatk.exe", Invocation::Gatk),
+            ("C:\\tools\\Picard.EXE", Invocation::Picard),
+            ("picard", Invocation::Picard),
+            ("rgatk", Invocation::Rgatk),
+            ("./target/debug/rgatk", Invocation::Rgatk),
+            ("gatk.py", Invocation::Rgatk),
+            ("", Invocation::Rgatk),
+        ] {
+            let a = if cfg!(windows) {
+                a.to_string()
+            } else {
+                a.replace('\\', "/")
+            };
+            assert_eq!(invocation(OsStr::new(&a)), i, "{a}");
+        }
+    }
+
+    #[test]
+    fn split_tool_skips_java_options_for_gatk() {
+        let c = split_tool(os(&[
+            "gatk",
+            "--java-options",
+            "-Xmx4g -Dx=y",
+            "MarkDuplicates",
+            "-I",
+            "x",
+        ]))
+        .unwrap();
+        assert_eq!(c.invocation, Invocation::Gatk);
+        assert_eq!(c.tool, "MarkDuplicates");
+        assert_eq!(c.args, os(&["-I", "x"]));
+        let c = split_tool(os(&["gatk", "--java-options=-Xmx4g", "MarkDuplicates"])).unwrap();
+        assert_eq!((c.tool.as_str(), c.args.len()), ("MarkDuplicates", 0));
+        match split_tool(os(&["gatk", "--spark-runner", "LOCAL", "MarkDuplicates"])) {
+            Err(CliError::Usage(m)) => assert!(m.contains("--spark-runner"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        // Only gatk has --java-options.
+        match split_tool(os(&[
+            "picard",
+            "--java-options",
+            "-Xmx4g",
+            "MarkDuplicates",
+        ])) {
+            Err(CliError::Usage(m)) => assert!(m.contains("--java-options"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            split_tool(os(&["rgatk"])),
+            Err(CliError::Usage(_))
+        ));
+        for name in ["rgatk", "gatk", "picard"] {
+            assert_eq!(split_tool(os(&[name, "--help"])), Err(CliError::Help));
+            assert_eq!(split_tool(os(&[name, "-h"])), Err(CliError::Help));
+            assert_eq!(split_tool(os(&[name, "--version"])), Err(CliError::Version));
+        }
+    }
+
+    const WGSE_CANONICAL: &[&str] = &[
+        "--INPUT",
+        "in.bam",
+        "--OUTPUT",
+        "out.bam",
+        "--METRICS_FILE",
+        "m.txt",
+        "--TMP_DIR",
+        "t",
+        "--VALIDATION_STRINGENCY",
+        "SILENT",
+        "--FLOW_MODE",
+        "true",
+    ];
+
+    #[test]
+    fn legacy_detection_matches_picard() {
+        // All legacy: the legacy parser (names in any case, booleans by Boolean(String)).
+        assert_eq!(
+            norm(&[
+                "I=in.bam",
+                "o=out.bam",
+                "Metrics_File=m.txt",
+                "TMP_DIR=t",
+                "VALIDATION_STRINGENCY=SILENT",
+                "flow_mode=TRUE"
+            ])
+            .unwrap(),
+            WGSE_CANONICAL
+        );
+        // Any dash argument: Barclay, where `I=in.bam` is a positional argument.
+        let m = usage(&["I=in.bam", "-O", "out.bam"]);
+        assert!(m.contains("I=in.bam"), "{m}");
+        // A value containing `=` beside dash options stays Barclay.
+        assert_eq!(
+            norm(&[
+                "--INPUT",
+                "in.bam",
+                "--PROGRAM_GROUP_COMMAND_LINE",
+                "date=1/1"
+            ])
+            .unwrap(),
+            [
+                "--INPUT",
+                "in.bam",
+                "--PROGRAM_GROUP_COMMAND_LINE",
+                "date=1/1"
+            ]
+        );
+        // Legacy booleans: anything but `true` (any case) is false; Barclay's T is legacy false.
+        assert_eq!(norm(&["FLOW_MODE=T"]).unwrap(), ["--FLOW_MODE", "false"]);
+        assert_eq!(
+            norm(&["--FLOW_MODE", "T"]).unwrap(),
+            ["--FLOW_MODE", "true"]
+        );
+        // `NAME=` takes the next token.
+        assert_eq!(
+            norm(&["I=", "in.bam", "O=out.bam"]).unwrap(),
+            ["--INPUT", "in.bam", "--OUTPUT", "out.bam"]
+        );
+        // Legacy has no Barclay special arguments and no positional arguments.
+        assert!(usage(&["I=in.bam", "help=true"]).contains("HELP"));
+        assert!(usage(&["I=in.bam", "extra"]).contains("extra"));
+        // Legacy scalar twice.
+        assert!(usage(&["O=a.bam", "OUTPUT=b.bam"]).contains("OUTPUT"));
+    }
+
+    #[test]
+    fn multi_letter_short_names() {
+        assert_eq!(
+            norm(&["-PG_NAME", "x"]).unwrap(),
+            ["--PROGRAM_GROUP_NAME", "x"]
+        );
+        assert_eq!(
+            norm(&["-MAX_SEQS", "5"]).unwrap(),
+            ["--MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP", "5"]
+        );
+        assert_eq!(
+            norm(&["-use_jdk_deflater", "true"]).unwrap(),
+            ["--USE_JDK_DEFLATER", "true"]
+        );
+        assert_eq!(
+            norm(&[
+                "-MAX_FILE_HANDLES=7",
+                "-ASO",
+                "coordinate",
+                "--DS",
+                "RANDOM"
+            ])
+            .unwrap(),
+            [
+                "--MAX_FILE_HANDLES_FOR_READ_ENDS_MAP",
+                "7",
+                "--ASSUME_SORT_ORDER",
+                "coordinate",
+                "--DUPLICATE_SCORING_STRATEGY",
+                "RANDOM"
+            ]
+        );
+        // Legacy short names, any case.
+        assert_eq!(
+            norm(&["pg_name=x", "use_jdk_inflater=TRUE"]).unwrap(),
+            ["--PROGRAM_GROUP_NAME", "x", "--USE_JDK_INFLATER", "true"]
+        );
+        // Barclay names are case sensitive.
+        assert!(usage(&["-pg_name", "x"]).contains("pg_name"));
+        assert!(usage(&["--input", "x"]).contains("input"));
+    }
+
+    #[test]
+    fn equals_forms() {
+        for a in [
+            &["--INPUT=a=b.bam"][..],
+            &["-INPUT=a=b.bam"],
+            &["-I=a=b.bam"],
+            &["--I=a=b.bam"],
+            &["-I", "a=b.bam"],
+            &["INPUT=a=b.bam"],
+        ] {
+            assert_eq!(norm(a).unwrap(), ["--INPUT", "a=b.bam"], "{a:?}");
+        }
+        // Booleans: value-less, separate T/True/F/False (any case), or with `=`.
+        assert_eq!(norm(&["--FLOW_MODE"]).unwrap(), ["--FLOW_MODE", "true"]);
+        assert_eq!(
+            norm(&["--FLOW_MODE", "-I", "x"]).unwrap(),
+            ["--FLOW_MODE", "true", "--INPUT", "x"]
+        );
+        assert_eq!(
+            norm(&["--FLOW_MODE", "f"]).unwrap(),
+            ["--FLOW_MODE", "false"]
+        );
+        assert_eq!(
+            norm(&["--FLOW_MODE=tRuE"]).unwrap(),
+            ["--FLOW_MODE", "true"]
+        );
+        assert_eq!(
+            norm(&["-FLOW_MODE=False"]).unwrap(),
+            ["--FLOW_MODE", "false"]
+        );
+        assert!(usage(&["--FLOW_MODE=yes"]).contains("FLOW_MODE"));
+        assert!(usage(&["--FLOW_MODE", "yes"]).contains("yes"));
+        assert!(usage(&["--FLOW_MODE=null"]).contains("FLOW_MODE"));
+        // A value is required and taken verbatim, even if it looks like an option.
+        assert_eq!(
+            norm(&["--FLOW_SKIP_FIRST_N_FLOWS", "-1"]).unwrap(),
+            ["--FLOW_SKIP_FIRST_N_FLOWS", "-1"]
+        );
+        assert!(usage(&["-O"]).contains("-O"));
+        // null: scalar → null; list → clears the values before it.
+        assert_eq!(
+            norm(&["-R", "null"]).unwrap(),
+            ["--REFERENCE_SEQUENCE", "null"]
+        );
+        assert_eq!(
+            norm(&[
+                "--TMP_DIR",
+                "a",
+                "--COMMENT",
+                "c",
+                "--TMP_DIR",
+                "null",
+                "--TMP_DIR",
+                "b"
+            ])
+            .unwrap(),
+            ["--COMMENT", "c", "--TMP_DIR", "b"]
+        );
+        assert_eq!(
+            norm(&["TMP_DIR=a", "TMP_DIR=null", "TMP_DIR=b"]).unwrap(),
+            ["--TMP_DIR", "b"]
+        );
+        assert!(usage(&["QUIET=null"]).contains("QUIET"));
+        // Scalars given twice (any spelling) are errors; lists repeat.
+        assert!(usage(&["-O", "a", "--OUTPUT", "b"]).contains("OUTPUT"));
+        assert!(usage(&["--FLOW_MODE", "--FLOW_MODE", "true"]).contains("FLOW_MODE"));
+        assert_eq!(
+            norm(&["-I", "a", "--INPUT", "b"]).unwrap(),
+            ["--INPUT", "a", "--INPUT", "b"]
+        );
+        // Positional arguments, `--` and a lone `-`.
+        assert_eq!(norm(&["-I", "a", "--"]).unwrap(), ["--INPUT", "a"]);
+        assert!(usage(&["-I", "a", "--", "-O", "b"]).contains("-O"));
+        assert!(usage(&["-I", "a", "-"]).contains('-'));
+    }
+
+    struct Dir(tempfile::TempDir);
+    impl Dir {
+        fn new() -> Self {
+            Dir(tempfile::tempdir().unwrap())
+        }
+        fn file(&self, name: &str, text: &str) -> String {
+            let p = self.0.path().join(name);
+            std::fs::write(&p, text).unwrap();
+            p.to_str().unwrap().to_string()
+        }
+    }
+
+    #[test]
+    fn arguments_file_expanded_in_place() {
+        let d = Dir::new();
+        let n = d.file("n.args", "--COMMENT C\n");
+        let f = d.file(
+            "f.txt",
+            "# a comment\n\n-O out.bam   --COMMENT\tB\n#-M never.txt\n",
+        );
+        let g = d.file("g.txt", &format!("--COMMENT D\n--arguments_file {n}\n"));
+        // Barclay puts the files' tokens before the command line (nested files first): the
+        // order GATK gives the COMMENT list.
+        assert_eq!(
+            norm(&[
+                "--COMMENT",
+                "A",
+                "--arguments_file",
+                &f,
+                "--COMMENT",
+                "E",
+                "--arguments_file",
+                &g,
+                "--arguments_file",
+                &f
+            ])
+            .unwrap(),
+            [
+                "--COMMENT",
+                "C",
+                "--OUTPUT",
+                "out.bam",
+                "--COMMENT",
+                "B",
+                "--COMMENT",
+                "D",
+                "--COMMENT",
+                "A",
+                "--COMMENT",
+                "E"
+            ]
+        );
+        // A scalar in a file and on the line is given twice.
+        assert!(usage(&["-O", "x.bam", "--arguments_file", &f]).contains("OUTPUT"));
+        // No quoting; a `#` that is not the first character is a token.
+        let q = d.file("q.txt", "--COMMENT \"a b\"\n");
+        assert!(usage(&["--arguments_file", &q]).contains("b\""));
+        let c = d.file("c.txt", "-O x.bam\n  # not a comment\n");
+        assert!(usage(&["--arguments_file", &c]).contains('#'));
+        // --help inside a file.
+        let h = d.file("h.txt", "--help\n");
+        assert_eq!(norm(&["--arguments_file", &h]), Err(CliError::Help));
+        let missing = d.0.path().join("missing.txt");
+        assert!(usage(&["--arguments_file", missing.to_str().unwrap()]).contains("missing.txt"));
+        // Collection list files: a list value ending in .list/.args is the file's lines.
+        let l = d.file("in.list", "  a.bam \n# no\n\nb.bam\n");
+        assert_eq!(
+            norm(&["-I", &l, "-O", "o.bam"]).unwrap(),
+            ["--INPUT", "a.bam", "--INPUT", "b.bam", "--OUTPUT", "o.bam"]
+        );
+        // Legacy OPTIONS_FILE: in place, unknown names ignored, its scalars overridable.
+        let o = d.file(
+            "o.txt",
+            "# legacy\nO=from_file.bam\nBOGUS=1\nTMP_DIR=t1\n\nopTIONS_file=NESTED\n",
+        );
+        let nested = d.file("nested.txt", "COMMENT=nested\n");
+        let o = {
+            let text = std::fs::read_to_string(&o)
+                .unwrap()
+                .replace("NESTED", &nested);
+            d.file("o.txt", &text)
+        };
+        assert_eq!(
+            norm(&["TMP_DIR=t0", &format!("OPTIONS_FILE={o}"), "O=line.bam"]).unwrap(),
+            [
+                "--TMP_DIR",
+                "t0",
+                "--OUTPUT",
+                "line.bam",
+                "--TMP_DIR",
+                "t1",
+                "--COMMENT",
+                "nested"
+            ]
+        );
+        // ...but not a scalar already set on the line.
+        assert!(usage(&["O=line.bam", &format!("OPTIONS_FILE={o}")]).contains("O"));
+        let s = d.file("s.txt", "FLOW_MODE true\n");
+        assert!(usage(&[&format!("OPTIONS_FILE={s}")]).contains("FLOW_MODE true"));
+    }
+
+    #[test]
+    fn unknown_option_named_in_error() {
+        assert!(usage(&["-I", "a", "--NOT_AN_OPTION", "x"]).contains("NOT_AN_OPTION"));
+        assert!(usage(&["-I", "a", "-NOPE=1"]).contains("NOPE"));
+        assert!(usage(&["I=a", "NOT_AN_OPTION=x"]).contains("NOT_AN_OPTION"));
+        // Barclay has no OPTIONS_FILE; legacy has no arguments_file.
+        assert!(usage(&["--OPTIONS_FILE", "x"]).contains("OPTIONS_FILE"));
+        assert!(usage(&["I=a", "arguments_file=x"]).contains("ARGUMENTS_FILE"));
+    }
+
+    #[test]
+    fn help_and_version() {
+        assert_eq!(norm(&["-h"]), Err(CliError::Help));
+        assert_eq!(norm(&["-I", "x", "--help"]), Err(CliError::Help));
+        assert_eq!(norm(&["--help", "true", "--version"]), Err(CliError::Help));
+        assert_eq!(norm(&["--version"]), Err(CliError::Version));
+        assert_eq!(
+            norm(&["--help", "false", "-I", "x"]).unwrap(),
+            ["--INPUT", "x"]
+        );
+        assert_eq!(
+            norm(&["--showHidden", "-I", "x"]).unwrap(),
+            ["--INPUT", "x"]
+        );
+        // Unknown options are reported first, as Barclay parses the whole line before --help.
+        assert!(usage(&["--help", "--bogus"]).contains("bogus"));
+    }
+
+    #[test]
+    fn rgatk_options_in_legacy_syntax() {
+        assert_eq!(
+            norm(&["I=in.bam", "RGATK_READ_ENDS_IN_RAM=3"]).unwrap(),
+            ["--INPUT", "in.bam", "--RGATK_READ_ENDS_IN_RAM", "3"]
+        );
+    }
+
+    /// Long and short names of tests/fixtures/cli/markdup-help.txt (`--LONG,-SHORT <Type>` lines)
+    /// equal MARKDUP_OPTIONS minus the rgatk extensions.
+    #[test]
+    fn table_covers_gatk_help() {
+        let help = include_str!("../../../tests/fixtures/cli/markdup-help.txt");
+        let mut from_help: Vec<(String, Vec<String>)> = help
+            .lines()
+            .filter(|l| l.starts_with("--"))
+            .map(|l| {
+                let names = l.split([' ', '<']).next().unwrap();
+                let mut it = names.split(',');
+                let long = it.next().unwrap().trim_start_matches("--").to_string();
+                let short = it.map(|s| s.trim_start_matches('-').to_string()).collect();
+                (long, short)
+            })
+            .collect();
+        from_help.sort();
+        from_help.dedup();
+        let mut from_table: Vec<(String, Vec<String>)> = MARKDUP_OPTIONS
+            .iter()
+            .filter(|o| o.class != OptionClass::Rgatk)
+            .map(|o| {
+                (
+                    o.long.to_string(),
+                    o.short.iter().map(|s| s.to_string()).collect(),
+                )
+            })
+            .collect();
+        from_table.sort();
+        assert_eq!(from_help.len(), 52);
+        assert_eq!(from_help, from_table);
+        for o in MARKDUP_OPTIONS
+            .iter()
+            .filter(|o| o.class == OptionClass::Rgatk)
+        {
+            assert!(o.long.starts_with("RGATK_"), "{}", o.long);
+        }
+    }
+}

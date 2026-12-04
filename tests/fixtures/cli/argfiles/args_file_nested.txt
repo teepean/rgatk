@@ -1,0 +1,2 @@
+-O {OUT}
+--arguments_file {ARGS_FILE2}
