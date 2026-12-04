@@ -12,6 +12,12 @@ use rgatk_compare::{diff_bams_with, BamDiffOptions};
 mod common;
 use common::first_block_difference;
 
+/// Rows with CRAM input (`cram`, `cram-lossy`, `cram31`) are skipped (and counted) until rgatk
+/// reads CRAM (Task 6 of docs/superpowers/plans/2026-12-04-markdup-cram-cli-compat.md).
+const SKIP_CRAM_INPUT: bool = true;
+/// Rows with CRAM output are skipped (and counted) until rgatk writes CRAM (Task 7).
+const SKIP_CRAM_OUTPUT: bool = true;
+
 /// The time zone the goldens were made in (scripts/oracle/make-markdup-cases.sh).
 const GOLDEN_TZ: &str = "America/St_Johns";
 
@@ -115,15 +121,29 @@ fn fixtures(case: &Case) -> Vec<String> {
     out
 }
 
-/// The input the oracle got: inputs/<fixture>.<ext> when present, else <fixture>.sorted.bam.
+/// The input the oracle got: inputs/<fixture>.<ext> when present, else <fixture>.sorted.bam
+/// (scripts/oracle/make-markdup-cases.sh makes the CRAM inputs).
 fn input_path(fixture: &str, kind: &str) -> PathBuf {
-    assert_eq!(kind, "bam", "input kind {kind:?} is not supported yet");
-    let built = golden_dir().join("inputs").join(format!("{fixture}.bam"));
-    if built.exists() {
-        built
-    } else {
-        golden_dir().join(format!("{fixture}.sorted.bam"))
+    let inputs = golden_dir().join("inputs");
+    match kind {
+        "bam" => {
+            let built = inputs.join(format!("{fixture}.bam"));
+            if built.exists() {
+                built
+            } else {
+                golden_dir().join(format!("{fixture}.sorted.bam"))
+            }
+        }
+        "cram" => inputs.join(format!("{fixture}.cram")),
+        "cram-lossy" => inputs.join(format!("{fixture}.lossy.cram")),
+        "cram31" => inputs.join(format!("{fixture}.v31.cram")),
+        other => panic!("unknown input kind {other:?}"),
     }
+}
+
+/// Whether a row is skipped by SKIP_CRAM_INPUT / SKIP_CRAM_OUTPUT.
+fn skipped(case: &Case) -> bool {
+    (SKIP_CRAM_INPUT && case.input != "bam") || (SKIP_CRAM_OUTPUT && case.output == "cram")
 }
 
 /// `--NAME value` (gatk rows) or `NAME=value` (picard rows).
@@ -135,9 +155,17 @@ fn spell(case: &Case, name: &str, value: &str) -> Vec<String> {
     }
 }
 
-/// The long name of the first option in a row's own args.
+/// The long name of the first option in a row's own args; a row whose args are only `@noref` is
+/// rejected for the missing REFERENCE_SEQUENCE.
 fn first_option(case: &Case) -> &'static str {
-    let tok = case.args.first().expect("a reject row has args");
+    let Some(tok) = case.args.first() else {
+        assert!(
+            !case.reference && (case.input != "bam" || case.output != "bam"),
+            "{}: a reject row needs args, or @noref on a CRAM row",
+            case.name
+        );
+        return "REFERENCE_SEQUENCE";
+    };
     let name = if case.invocation == "picard" {
         tok.split_once('=').expect("NAME=value").0
     } else {
@@ -295,12 +323,26 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
 fn run_all(extra: &[(&str, &str)]) {
     let cases = table();
     let mut failures = Vec::new();
-    let mut runs = 0;
+    let (mut runs, mut skips) = (0, 0);
     for case in &cases {
         for fixture in fixtures(case) {
+            if skipped(case) {
+                skips += 1;
+                continue;
+            }
             runs += 1;
             failures.extend(check(case, &fixture, extra));
         }
+    }
+    if skips > 0 {
+        // Written to the stderr handle, not with eprintln!, so libtest does not capture it.
+        use std::io::Write;
+        #[allow(clippy::explicit_write)]
+        writeln!(
+            std::io::stderr(),
+            "{runs} cases run, {skips} CRAM cases skipped (SKIP_CRAM_INPUT / SKIP_CRAM_OUTPUT)"
+        )
+        .unwrap();
     }
     assert!(
         failures.is_empty(),

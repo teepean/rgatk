@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Deterministically emit tests/fixtures/markdup/*.sam (committed; this script is
-only a convenience for editing them).  Usage: scripts/gen-markdup-fixtures.py [outdir]
+"""Deterministically emit tests/fixtures/markdup/*.sam and the CRAM test reference
+tests/fixtures/markdup/ref.fa (+ .fai) (committed; this script is only a convenience for editing
+them).  Usage: scripts/gen-markdup-fixtures.py [outdir]
 """
 import os
+import random
 import sys
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
@@ -49,18 +51,19 @@ def qual_str(q, n):
 
 def read(name, flag, ref, pos, cigar, q=30, s=None, rg="rg1", tags=(), mapq=60,
          rnext="*", pnext=0, tlen=0, n=None, norg=False):
+    """q=None writes QUAL `*`; s="*" writes SEQ `*` (and needs q=None)."""
     if cigar == "*":
         assert n
     else:
         n = qlen(cigar)
     assert 30 <= n <= 80, (name, n)
     s = s if s is not None else seq(n)
-    assert len(s) == n
+    assert len(s) == n or (s == "*" and q is None)
     t = list(tags)
     if not norg and rg is not None:
         t.insert(0, "RG:Z:" + rg)
     f = [name, str(flag), ref, str(pos), str(mapq), cigar, rnext, str(pnext), str(tlen),
-         s, qual_str(q, n)] + t
+         s, "*" if q is None else qual_str(q, n)] + t
     return "\t".join(f)
 
 
@@ -74,7 +77,48 @@ RG1 = "@RG\tID:rg1\tSM:s1\tLB:lib1\tPL:ULTIMA\tFO:TGCA"
 RGNOFO = "@RG\tID:rg1\tSM:s1\tLB:lib1\tPL:ULTIMA"
 
 
+# ---------------------------------------------------------------- ref.fa (CRAM test reference)
+# Every @SQ of every fixture (checked in write()). chr1 has a lowercase stretch and an N run, which
+# CRAM decoders treat differently (htsjdk upper-cases the reference; noodles copies it verbatim).
+REF_RNG = random.Random(20261204)
+REF = {}
+for _name, _len in [("chr1", 100000), ("chr2", 100000)] + [("ctg%02d" % i, 2000) for i in range(1, 31)]:
+    REF[_name] = "".join(REF_RNG.choice("ACGT") for _ in range(_len))
+REF_LOWER = (20000, 20050)   # 0-based half-open: chr1:20001-20050 lowercase
+REF_NRUN = (21000, 21020)    # chr1:21001-21020 N
+_c = REF["chr1"]
+REF["chr1"] = (_c[:REF_LOWER[0]] + _c[REF_LOWER[0]:REF_LOWER[1]].lower() + _c[REF_LOWER[1]:REF_NRUN[0]]
+               + "N" * (REF_NRUN[1] - REF_NRUN[0]) + _c[REF_NRUN[1]:])
+assert len(REF["chr1"]) == 100000
+
+
+def write_ref():
+    """ref.fa with 60-base lines and its samtools-style .fai."""
+    width = 60
+    fa, fai, off = [], [], 0
+    for name, s in REF.items():
+        head = ">" + name + "\n"
+        off += len(head)
+        fai.append("%s\t%d\t%d\t%d\t%d" % (name, len(s), off, width, width + 1))
+        body = "".join(s[i:i + width] + "\n" for i in range(0, len(s), width))
+        off += len(body)
+        fa.append(head + body)
+    with open(os.path.join(OUT, "ref.fa"), "w") as fh:
+        fh.write("".join(fa))
+    with open(os.path.join(OUT, "ref.fa.fai"), "w") as fh:
+        fh.write("\n".join(fai) + "\n")
+
+
+def ref_bases(contig, pos, n):
+    """n reference bases from 1-based pos, upper-cased (what a read matching the reference holds)."""
+    return REF[contig][pos - 1:pos - 1 + n].upper()
+
+
 def write(name, hdr, reads):
+    for line in hdr:
+        if line.startswith("@SQ\t"):
+            f = dict(x.split(":", 1) for x in line.split("\t")[1:])
+            assert f["SN"] in REF and len(REF[f["SN"]]) == int(f["LN"]), (name, line)
     path = os.path.join(OUT, name + ".sam")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -94,6 +138,7 @@ def runq(s, first, inner, rev=False):
 
 
 os.makedirs(OUT, exist_ok=True)
+write_ref()
 
 # ---------------------------------------------------------------- basic
 BASIC = [
@@ -465,6 +510,77 @@ write("paired_error", header([RG1]), [
 
 # ---------------------------------------------------------------- empty
 write("empty", header([RG1]), [])
+
+# ---------------------------------------------------------------- cram_edges
+# Records whose CRAM round trip is not trivial (docs/superpowers/results/2026-12-markdup-cram.md,
+# "CRAM decode/encode facts"); also a Phase 1 BAM fixture.
+def sub(s, i, base=None):
+    """s with position i replaced by `base` (default: a different ACGT base)."""
+    if base is None:
+        base = "ACGT"[("ACGT".index(s[i].upper()) + 1) % 4] if s[i].upper() in "ACGT" else "A"
+    return s[:i] + base + s[i + 1:]
+
+
+MD_OK_POS = 10001
+md_ok_ref = ref_bases("chr1", MD_OK_POS, 40)
+LC_POS = REF_LOWER[0] + 11       # 40 bases inside the lowercase stretch
+NRUN_POS = REF_NRUN[0] - 9       # bases 10..29 of the read face the N run
+n_read = ref_bases("chr1", NRUN_POS, 40)
+n_read = n_read[:20] + "ACGTACGTAC" + n_read[30:]   # read N over the first half of the run, ACGT over the rest
+iupac = ref_bases("chr1", 30001, 40)
+for _i, _b in ((3, "R"), (10, "Y"), (20, "K"), (30, "M"), (35, "N")):
+    iupac = sub(iupac, _i, _b)
+ALL_TAGS = [  # SAM `i` values chosen so samtools stores each BAM integer type
+    "XM:Z:hello world", "XA:A:x", "Bg:B:f,1.5,-2", "XC:i:-5", "XD:i:200", "XE:i:-300",
+    "XF:i:300", "XG:i:-70000", "XH:i:3000000000", "XJ:i:100", "XK:i:70000", "XL:f:1.5",
+    "XN:H:1AE3", "Ba:B:c,-1,2", "Bb:B:C,1,255", "Bc:B:s,-300,2", "Bd:B:S,1,60000",
+    "Be:B:i,-70000,1", "Bf:B:I,1,3000000000",
+]
+write("cram_edges", header([RG1]), [
+    # htslib elides MD/NM equal to what it would compute (and regenerates them on decode)
+    read("md_ok", 0, "chr1", MD_OK_POS, "40M", 30, s=sub(md_ok_ref, 10),
+         tags=["MD:Z:10%s29" % md_ok_ref[10], "NM:i:1"]),
+    read("md_wrong", 0, "chr1", 11001, "40M", 30, s=ref_bases("chr1", 11001, 40),
+         tags=["MD:Z:20A19", "NM:i:3"]),
+    # lowercase reference: matching bases and one substitution
+    read("lc_read", 0, "chr1", LC_POS, "40M", 30, s=sub(ref_bases("chr1", LC_POS, 40), 5)),
+    read("n_read", 0, "chr1", NRUN_POS, "40M", 30, s=n_read),
+    read("iupac", 0, "chr1", 30001, "40M", 30, s=iupac),
+    # unmapped but placed, no QUAL, MAPQ != 0 (CRAM stores no MAPQ for unmapped reads)
+    read("unmapped_noqual", 4, "chr1", 40001, "*", None, n=40, mapq=7),
+    read("sec_noseq", 256, "chr1", 40001, "40M", None, s="*"),
+    # mapped read and its unmapped mate placed beside it (htslib attaches them)
+    read("pair_mu", 1 + 8 + 64, "chr1", 50001, "40M", 25, rnext="=", pnext=50001),
+    read("pair_mu", 1 + 4 + 128, "chr1", 50001, "*", 30, n=40, mapq=0, rnext="=", pnext=50001),
+    # unpaired read with mate fields set
+    read("mate_fields", 0, "chr1", 55001, "40M", 30, rnext="chr2", pnext=500, tlen=77),
+    read("tags_all", 0, "chr1", 61001, "40M", 30, tags=ALL_TAGS),
+    read("no_rg", 0, "chr1", 62001, "40M", 30, norg=True),
+    read("rg_missing", 0, "chr1", 63001, "40M", 30, rg="missing"),
+    read("supp_sa", 2048, "chr1", 64001, "20M20S", 30, tags=["SA:Z:chr2,501,+,20S20M,60,0;"]),
+    read("dup_a", 0, "chr1", 80001, "40M", 30),
+    read("dup_b", 0, "chr1", 80001, "40M", 35),
+    # unplaced unmapped tail; `*` is a missing read name
+    read("tail_u", 4, "*", 0, "*", 30, n=40, mapq=0),
+    read("*", 4, "*", 0, "*", 30, n=40, mapq=0),
+])
+
+# ---------------------------------------------------------------- cram_multiref
+# Two reads on each of 30 short contigs: htslib puts several references in one slice.
+CTGS = ["ctg%02d" % i for i in range(1, 31)]
+mr = []
+for c in CTGS:
+    if c == "ctg05":
+        mr += [read("mr_%s_dup" % c, 0, c, 501, "40M", 30), read("mr_%s_keep" % c, 0, c, 501, "40M", 35)]
+    else:
+        mr += [read("mr_%s_a" % c, 0, c, 101, "40M", 30), read("mr_%s_b" % c, 16, c, 1001, "40M", 30)]
+write("cram_multiref", ["@HD\tVN:1.6\tSO:coordinate"] + ["@SQ\tSN:%s\tLN:2000" % c for c in CTGS] + [RG1], mr)
+
+# ---------------------------------------------------------------- cram_noqual
+# A primary mapped read without QUAL: GATK fails (expected failure, like paired_error).
+write("cram_noqual", header([RG1]), [
+    read("nq_1", 0, "chr1", 1000, "40M", None),
+])
 
 # ---------------------------------------------------------------- nosort (case harness only)
 # basic's reads, in coordinate order, under a header that does not say so: `SO:unsorted`, and no
