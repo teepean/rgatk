@@ -1,6 +1,6 @@
-rgatk is licensed under the Apache License 2.0 (see LICENSE) and contains code ported from the MIT-licensed projects below.
+Copyright 2026 rgatk contributors
 
-rgatk contains code ported from the following MIT-licensed projects.
+rgatk is licensed under the Apache License 2.0 (see LICENSE) and contains code ported from the MIT-licensed projects below.
 
 Picard (https://github.com/broadinstitute/picard), tag 3.4.0
 Copyright (c) The Broad Institute
