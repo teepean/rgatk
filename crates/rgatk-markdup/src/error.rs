@@ -36,6 +36,10 @@ pub enum MarkDupError {
     /// A tag Java reads with getStringAttribute / a `(String)` cast has another type.
     #[error("read {read}: value for tag {tag} is not a String")]
     NonStringTag { read: String, tag: String },
+    /// An `@RG DT` value htsjdk would re-parse with a parser rgatk does not port
+    /// (see `run_date`).
+    #[error("unsupported @RG DT value {value:?}: {reason}")]
+    UnsupportedRunDate { value: String, reason: String },
     /// Output that Java would produce but this port cannot reproduce faithfully.
     #[error("{0}")]
     Unsupported(String),

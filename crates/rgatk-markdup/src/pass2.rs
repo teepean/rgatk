@@ -60,6 +60,22 @@ fn latin1_bytes(s: &str) -> Vec<u8> {
     s.chars().map(|c| c as u32 as u8).collect()
 }
 
+/// Every `@RG DT` as htsjdk writes it back after parsing the header
+/// (htsjdk/src/main/java/htsjdk/samtools/SAMTextHeaderCodec.java:186; see `run_date`).
+fn rewrite_read_group_run_dates(header: &mut sam::Header) -> Result<(), MarkDupError> {
+    use noodles::sam::header::record::value::map::read_group::tag::PRODUCED_AT;
+    for rg in header.read_groups_mut().values_mut() {
+        if let Some(value) = rg.other_fields_mut().get_mut(&PRODUCED_AT) {
+            let text = record::latin1(value.as_ref());
+            let rewritten = crate::run_date::rewrite_run_date(&text)?;
+            if rewritten != text {
+                *value = rewritten.into_bytes().into();
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Port of picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:132
 /// (`getChainedPgIds`): appends one `@PG` per `PG` value seen in pass 1 to `header` and returns
 /// the record-level mapping.
@@ -149,7 +165,7 @@ where
         path: input.to_path_buf(),
         source,
     })?;
-    let mut reader = bam::io::Reader::new(file);
+    let mut reader = crate::bam_io::reader(file);
     let header = reader.read_header()?;
     let info = HeaderInfo::new(&header);
     let reference_lengths: Vec<usize> = header
@@ -159,6 +175,7 @@ where
         .collect();
 
     let mut out_header = header.clone();
+    rewrite_read_group_run_dates(&mut out_header)?;
     let chained = add_chained_program_records(&mut out_header, pg_ids_seen, program)?;
 
     let out_file = File::create(output).map_err(|source| MarkDupError::PathIo {
@@ -166,7 +183,7 @@ where
         path: output.to_path_buf(),
         source,
     })?;
-    let mut writer = bam::io::Writer::new(out_file);
+    let mut writer = crate::bam_io::writer(out_file);
     writer.write_header(&out_header)?;
 
     let mut duplicate_indexes = duplicate_indexes.into_iter();
@@ -280,7 +297,7 @@ where
         record_in_file_index += 1;
         summary.records_written += 1;
     }
-    writer.try_finish()?;
+    crate::bam_io::finish(writer)?;
     Ok(summary)
 }
 

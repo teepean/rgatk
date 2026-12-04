@@ -1,5 +1,6 @@
 //! rgatk-markdup: Picard 3.4.0 MarkDuplicates, flow mode, coordinate-sorted BAM input.
 pub mod args;
+pub mod bam_io;
 pub mod dupsets;
 pub mod error;
 pub mod flow;
@@ -12,6 +13,7 @@ pub mod pg;
 pub mod read_ends;
 pub mod read_name;
 pub mod record;
+pub mod run_date;
 pub mod sorting;
 pub mod tags;
 
