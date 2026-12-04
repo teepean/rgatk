@@ -69,6 +69,46 @@ is fixed toward htsjdk's behaviour with a minimal fixture, as in Phase 1.
   (extended to read CRAM via `-R`), `metricsdiff`; for BAM output from CRAM input also report
   `--bytes`. Zero differences required. Also time and peak RSS vs GATK, as in Phase 1.
 
+## Command-line compatibility with GATK and Picard (user request)
+
+Goal: any MarkDuplicates command line that works with `gatk MarkDuplicates …` (4.6.2.0) or
+`java -jar picard.jar MarkDuplicates …` (3.4.0) either works unchanged with rgatk and gives the
+same result, or is rejected with a message naming the unsupported option. Never silently ignored
+if it would change the output.
+
+Syntax (one shared argument normaliser in the `rgatk` crate, reused by later tools):
+- GATK/Barclay style: `--INPUT x`, `--INPUT=x`, and GATK's short names with one dash, including
+  multi-letter ones: `-I -O -M -R -AS -ASO -DS -CO -PG -PG_NAME -PG_VERSION -PG_COMMAND
+  -MAX_FILE_HANDLES -MAX_SEQS -use_jdk_deflater -use_jdk_inflater -h`.
+- Picard legacy style: `NAME=value` with long or short names (`I=in.bam O=out.bam M=m.txt
+  R=ref.fa TMP_DIR=/tmp`), as Picard 3.4.0's default parser accepts.
+- `--arguments_file <file>` (GATK), repeated options for list arguments (`-I`, `TMP_DIR`,
+  `COMMENT`), boolean spellings exactly as each parser accepts them (builder checks the parsers'
+  source: Barclay and Picard `LegacyCommandLineArgumentParser`).
+- Invocation: `rgatk MarkDuplicates …`; and when the binary is run under the name `gatk` or
+  `picard` (symlink/copy), it accepts that tool's command line directly. `gatk --java-options "…"`
+  is accepted and ignored. Tools not yet ported → clear error.
+
+Options, by the full list from `gatk MarkDuplicates --help`:
+- **Implemented (affect output):** INPUT, OUTPUT, METRICS_FILE, REFERENCE_SEQUENCE, TMP_DIR, all
+  FLOW_* options, VALIDATION_STRINGENCY (SILENT, LENIENT; STRICT rejected because rgatk doesn't
+  reproduce htsjdk's record validation), CLEAR_DT, ADD_PG_TAG_TO_READS, PROGRAM_RECORD_ID,
+  PROGRAM_GROUP_NAME/VERSION/COMMAND_LINE, COMMENT, ASSUME_SORTED / ASSUME_SORT_ORDER=coordinate,
+  REMOVE_DUPLICATES, TAGGING_POLICY, CREATE_INDEX (.bai/.crai), CREATE_MD5_FILE,
+  COMPRESSION_LEVEL. Each one gets GATK-generated golden cases.
+- **Accepted, no effect on output in flow mode (builder confirms each from source + a golden):**
+  DUPLICATE_SCORING_STRATEGY, OPTICAL_DUPLICATE_PIXEL_DISTANCE, MAX_OPTICAL_DUPLICATE_SET_SIZE,
+  REMOVE_SEQUENCING_DUPLICATES. If the source shows an effect, it moves to Implemented or Rejected.
+- **Accepted, performance knobs only:** MAX_RECORDS_IN_RAM, SORTING_COLLECTION_SIZE_RATIO,
+  MAX_FILE_HANDLES_FOR_READ_ENDS_MAP, MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP, USE_JDK_DEFLATER/INFLATER,
+  VERBOSITY, QUIET. (SORTING_COLLECTION_SIZE_RATIO does not reproduce GATK's spill difference —
+  the accepted Phase 1 decision.)
+- **Still rejected (would change results, not implemented):** FLOW_MODE false, more than one
+  INPUT, non-default READ_NAME_REGEX, TAG_DUPLICATE_SET_MEMBERS true, DUPLEX_UMI, BARCODE_TAG,
+  READ_ONE/TWO_BARCODE_TAG, MOLECULAR_IDENTIFIER_TAG, SAM output, ASSUME_SORT_ORDER other than
+  coordinate.
+- `--help`, `--version` print rgatk's own text; exit codes stay 0/1/2/130.
+
 ## Left to the builder
 
 Module layout (likely an `input.rs`/`output.rs` record source/sink enum), how pass 2 iterates CRAM
