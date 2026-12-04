@@ -252,7 +252,8 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
         RejectedUnlessDefault,
         Null,
     ),
-    // Decodes CRAM input (required then); with BAM input and output it is not read, as in GATK.
+    // Decodes CRAM input (required then). Checked for any input, as GATK opens it whatever the
+    // format (rgatk_markdup::reference::check_path); its bases are used only for CRAM.
     opt("REFERENCE_SEQUENCE", &["R"], Value, Implemented, Null),
     opt("REMOVE_DUPLICATES", &[], Flag, Implemented, Is("false")),
     // No effect in flow mode: it skips records with isOpticalDuplicate

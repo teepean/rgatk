@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 use noodles::sam::alignment::io::Write as _;
 use noodles::{bam, sam};
 
+mod common;
+
 const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions::STRICT;
 
 fn golden(name: &str) -> PathBuf {
@@ -517,10 +519,12 @@ fn paired_input_fails_without_outputs() {
     assert_no_outputs(&p);
 }
 
-/// `-R` is accepted with BAM input and output and changes nothing (GATK uses the reference only
-/// for CRAM); the file is not even read.
+/// GATK opens `-R` whatever the input format (htsjdk `ReferenceSource`, see
+/// rgatk_markdup::reference::check_path): with BAM input a missing file or a name without a FASTA
+/// extension is a runtime error before any output (GATK exits 3 for both, checked with
+/// scripts/oracle/gatk), and a valid `-R` leaves the BAM output byte-identical to GATK's.
 #[test]
-fn reference_is_ignored_for_bam_to_bam() {
+fn reference_is_checked_for_bam_input() {
     let input = golden("basic.sorted.bam");
     let p = paths();
     let o = rgatk(&wgsextract_args(
@@ -528,7 +532,34 @@ fn reference_is_ignored_for_bam_to_bam() {
         &p,
         &["-R", "/nonexistent/ref.fa"],
     ));
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(stderr(&o).contains("/nonexistent/ref.fa"), "{}", stderr(&o));
+    assert_no_outputs(&p);
+
+    let p = paths();
+    let bad = p.root.join("ref.fasta2");
+    std::fs::copy(reference_fasta(), &bad).unwrap();
+    let o = rgatk(&wgsextract_args(s(&input), &p, &["-R", s(&bad)]));
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("not a supported reference file type"),
+        "{}",
+        stderr(&o)
+    );
+    assert_no_outputs(&p);
+
+    let p = paths();
+    let reference = reference_fasta();
+    let o = rgatk(&wgsextract_args(s(&input), &p, &["-R", s(&reference)]));
     assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        common::first_block_difference(&golden("basic.wgse.bam"), &p.out),
+        None
+    );
+}
+
+fn reference_fasta() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/markdup/ref.fa")
 }
 
 #[test]

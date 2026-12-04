@@ -43,8 +43,9 @@ pub struct MarkDupArgs {
     /// BAM output.
     pub output: PathBuf,
     pub metrics: PathBuf,
-    /// `REFERENCE_SEQUENCE`: the FASTA a CRAM input is decoded with (required then, and its
-    /// `@SQ M5` checksums are checked against it); not read for BAM input.
+    /// `REFERENCE_SEQUENCE`: the FASTA a CRAM input is decoded with (required then, and the
+    /// header's `@SQ` lines are checked against it). With BAM input only its name and
+    /// readability are checked, as GATK does (`reference::check_path`).
     pub reference: Option<PathBuf>,
     /// Spill directories (system temp dir when empty).
     pub tmp_dirs: Vec<PathBuf>,
@@ -185,9 +186,12 @@ fn started_on() -> String {
 /// with `Interrupted`.
 pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     args.flow.validate()?;
+    // GATK opens REFERENCE_SEQUENCE before the input, whatever the input format
+    // (`reference::check_path`); its bases are used only to decode CRAM.
+    if let Some(path) = &args.reference {
+        reference::check_path(path)?;
+    }
     let format = input::detect_input_format(&args.input)?;
-    // The reference is used only to decode CRAM; with BAM input it is accepted and not read, as
-    // GATK does.
     let reference = match format {
         InputFormat::Bam => None,
         InputFormat::Cram => {

@@ -24,8 +24,15 @@ pub enum MarkDupError {
     /// A CRAM file is read or written without `REFERENCE_SEQUENCE` (a usage error, exit 2).
     #[error("{what} needs a reference: give --REFERENCE_SEQUENCE (-R) <fasta>")]
     ReferenceRequired { what: String },
-    /// The FASTA does not match an `@SQ M5` of the header (missing contig, other length or other
-    /// MD5); `contig` is the first such `@SQ` in header order.
+    /// `REFERENCE_SEQUENCE` does not end in one of htsjdk's FASTA extensions.
+    #[error(
+        "{}: not a supported reference file type (the name must end in .fasta, .fa, .fas, .fna \
+         or .txt, optionally followed by .gz)",
+        path.display()
+    )]
+    UnsupportedReference { path: std::path::PathBuf },
+    /// The FASTA does not match an `@SQ` of the header (a contig with `M5` missing, another
+    /// length or another MD5); `contig` is the first such `@SQ` in header order.
     #[error("reference does not match the header's @SQ {contig}: {detail}")]
     ReferenceMismatch { contig: String, detail: String },
     /// Reading the CRAM or the FASTA failed.
