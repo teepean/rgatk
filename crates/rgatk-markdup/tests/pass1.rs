@@ -6,7 +6,8 @@ use noodles::{bam, sam};
 use rgatk_markdup::args::{FlowArgs, FlowDupStrategy};
 use rgatk_markdup::dupsets::generate_duplicate_indexes;
 use rgatk_markdup::error::MarkDupError;
-use rgatk_markdup::pass1::{build_read_ends, Pass1};
+use rgatk_markdup::input::{open_input, InputFormat};
+use rgatk_markdup::pass1::{self, Pass1};
 use rgatk_markdup::read_ends::ReadEnds;
 use rgatk_markdup::sorting::ExternalSorter;
 use rgatk_markdup::MarkDupArgs;
@@ -35,6 +36,11 @@ fn pass1_args(input: &Path, flow: &FlowArgs, max_in_ram: usize) -> MarkDupArgs {
         max_read_ends_in_ram: max_in_ram,
         ..MarkDupArgs::new(input.to_path_buf(), PathBuf::new(), PathBuf::new())
     }
+}
+
+/// Pass 1 over `args.input` (a BAM).
+fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
+    pass1::build_read_ends(open_input(&args.input, InputFormat::Bam, None)?, args)
 }
 
 fn run(input: &Path, flow: &FlowArgs) -> Result<Pass1, MarkDupError> {

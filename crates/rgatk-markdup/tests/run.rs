@@ -372,7 +372,7 @@ fn entries(dir: &Path) -> Vec<String> {
     v
 }
 
-/// SAM, CRAM and BGZF-compressed SAM inputs are rejected up front with a clear message, not a
+/// SAM, CRAM 2.x and BGZF-compressed SAM inputs are rejected up front with a clear message, not a
 /// BGZF/BAM decode error, and leave nothing behind.
 #[test]
 fn non_bam_input_is_rejected_clearly() {
@@ -384,7 +384,8 @@ fn non_bam_input_is_rejected_clearly() {
     let sam = inputs.join("in.sam");
     std::fs::write(&sam, sam_text).unwrap();
     let cram = inputs.join("in.cram");
-    let mut cram_bytes = b"CRAM\x03\x00".to_vec();
+    // CRAM 2.1: only CRAM 3.x is read.
+    let mut cram_bytes = b"CRAM\x02\x01".to_vec();
     cram_bytes.extend_from_slice(&[0u8; 40]);
     std::fs::write(&cram, cram_bytes).unwrap();
     let sam_gz = inputs.join("in.sam.gz");
@@ -397,18 +398,25 @@ fn non_bam_input_is_rejected_clearly() {
     let empty = inputs.join("empty.bam");
     std::fs::write(&empty, b"").unwrap();
 
-    for input in [&sam, &cram, &sam_gz, &empty] {
+    for (input, what) in [
+        (&sam, "SAM"),
+        (&cram, "CRAM 2.x"),
+        (&sam_gz, "gzip"),
+        (&empty, "unknown"),
+    ] {
         let work = dir.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let a = args(&work, input, 2);
         let err = run(&a).expect_err("must fail");
         assert!(
-            matches!(err, MarkDupError::NotBam { .. }),
+            matches!(err, MarkDupError::UnsupportedInput { detected, .. } if detected == what),
             "{input:?}: {err}"
         );
         let msg = err.to_string();
         assert!(
-            msg.contains("input must be a BAM file; SAM/CRAM are not supported"),
+            msg.contains(&format!(
+                "{what} is not supported; the input must be BAM or CRAM 3"
+            )),
             "{msg}"
         );
         assert!(msg.contains(input.to_str().unwrap()), "{msg}");
