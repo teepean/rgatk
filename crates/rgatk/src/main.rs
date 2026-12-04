@@ -2,16 +2,15 @@
 //!
 //! Run as `rgatk MarkDuplicates …`, or under the name `gatk` or `picard` (a symlink or copy) with
 //! that tool's command line unchanged (`cli_compat`).
-mod cli_compat;
 mod markdup_cmd;
-mod markdup_options;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use cli_compat::{CliError, Invocation};
+use rgatk::cli_compat::{self, CliError, Invocation};
+use rgatk::markdup_options;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -92,6 +91,19 @@ fn main() -> ExitCode {
         Err(CliError::Version) => return print_version(),
         Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
     };
+    let pairs = cli_compat::check_mutex(&pairs, markdup_options::MARKDUP_MUTEX).and_then(|()| {
+        cli_compat::reject_non_defaults(
+            &pairs,
+            markdup_options::MARKDUP_OPTIONS,
+            call.invocation,
+            &call.tool,
+        )
+    });
+    let pairs = match pairs {
+        Ok(p) => p,
+        Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
+        Err(e) => unreachable!("{e:?}"),
+    };
     // `--NAME=value`, so clap takes every value verbatim (even one starting with `-`).
     let mut clap_args: Vec<OsString> = vec!["rgatk".into(), call.tool.clone().into()];
     for p in pairs.chunks(2) {
@@ -108,6 +120,6 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
-        Command::MarkDuplicates(args) => markdup_cmd::main(args, call.invocation, command_line),
+        Command::MarkDuplicates(args) => markdup_cmd::main(args, command_line),
     }
 }

@@ -14,7 +14,13 @@
 #               does not exist, <case without a _gatk/_picard suffix>.txt) with these placeholders
 #               expanded; {ARGS_FILE2} likewise from <name>.2.txt (nested files)
 #   {IN_LIST}   <dir>/in.list, a Barclay collection list file holding {IN}
-# Output `case<TAB>exit<TAB>matches_golden` (matches_golden: true/false; false when exit != 0).
+# Output `case<TAB>exit<TAB>matches_golden` (matches_golden: true/false; false when exit != 0) in
+# tests/golden/cli/spellings.exit.tsv, and `case<TAB>resolved` in spellings.resolved.tsv: the
+# command line with every option's parsed value that Picard prints at startup
+# (`[date] MarkDuplicates --NAME value ...` for Barclay syntax, `NAME=value ... LIST=[a, b]` for
+# legacy syntax; picard/.../cmdline/CommandLineProgram.java:252-253), without the date and tool
+# name, the case directory written {DIR} and tests/golden/markdup written {GOLD}. Cases whose run
+# prints no such line (a parse error, or QUIET=true) have no row.
 # Oracle logs go to data/cli-spellings-logs/<case>.log (git-ignored).
 set -uo pipefail
 export TZ=America/St_Johns
@@ -22,6 +28,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/fixtures/cli"
 GOLD="$ROOT/tests/golden/markdup"
 OUT_TSV="$ROOT/tests/golden/cli/spellings.exit.tsv"
+RESOLVED_TSV="$ROOT/tests/golden/cli/spellings.resolved.tsv"
 LOGS="$ROOT/data/cli-spellings-logs"
 mkdir -p "$(dirname "$OUT_TSV")" "$LOGS"
 
@@ -55,6 +62,9 @@ expand() { # text dir -> text with placeholders expanded
 }
 
 : >"$OUT_TSV.new"
+: >"$RESOLVED_TSV.new"
+DIR_PH='{DIR}'
+GOLD_PH='{GOLD}'
 while IFS=$'\t' read -r -a fields; do
   [ "${#fields[@]}" -eq 0 ] && continue
   case "${fields[0]}" in '#'*) continue ;; esac
@@ -78,6 +88,13 @@ while IFS=$'\t' read -r -a fields; do
     match=true
   fi
   printf '%s\t%s\t%s\n' "$name" "$rc" "$match" | tee -a "$OUT_TSV.new"
+  line="$(grep -m1 -E '^\[[^]]*\] MarkDuplicates ' "$LOGS/$name.log" | sed -E 's/^\[[^]]*\] MarkDuplicates //')"
+  if [ -n "$line" ]; then
+    line="${line//"$dir"/$DIR_PH}"
+    line="${line//"$GOLD"/$GOLD_PH}"
+    printf '%s\t%s\n' "$name" "$line" >>"$RESOLVED_TSV.new"
+  fi
   rm -rf "$dir"
 done <"$FIX/spellings.tsv"
 mv "$OUT_TSV.new" "$OUT_TSV"
+mv "$RESOLVED_TSV.new" "$RESOLVED_TSV"

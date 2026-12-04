@@ -2,10 +2,13 @@
 //! (a symlink, a copy on Windows) against the oracle's verdicts in
 //! tests/golden/cli/spellings.exit.tsv (scripts/oracle/make-cli-spellings.sh) and the Phase 1
 //! goldens.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use rgatk::cli_compat::{normalize, resolve, same_value, Invocation, OptionClass};
+use rgatk::markdup_options::MARKDUP_OPTIONS;
 use rgatk_compare::metrics::diff_metrics;
 use rgatk_compare::{diff_bams_with, BamDiffOptions};
 
@@ -218,6 +221,174 @@ fn spellings_match_gatk() {
     );
 }
 
+/// case → the oracle's resolved command line (spellings.resolved.tsv).
+fn oracle_resolved() -> HashMap<String, String> {
+    let text =
+        std::fs::read_to_string(root().join("tests/golden/cli/spellings.resolved.tsv")).unwrap();
+    text.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(c, r)| (c.to_string(), r.to_string()))
+        .collect()
+}
+
+/// Option → values from a resolved command line Picard printed: Barclay's `--NAME value ...`
+/// (a list repeated, a null value empty) or the legacy parser's `NAME=value ... LIST=[a, b]`
+/// (a null value `null`). Barclay's special arguments, `OPTIONS_FILE` and nulls are left out.
+fn parse_resolved(line: &str) -> BTreeMap<String, Vec<String>> {
+    let barclay = line.trim_start().starts_with("--");
+    let mut names: Vec<&str> = MARKDUP_OPTIONS.iter().map(|o| o.long).collect();
+    names.push("OPTIONS_FILE");
+    // (start of the name token, name, start of its value)
+    let mut marks: Vec<(usize, &str, usize)> = Vec::new();
+    for (i, _) in line.match_indices(if barclay { "--" } else { "" }) {
+        if i > 0 && line.as_bytes()[i - 1] != b' ' {
+            continue;
+        }
+        let rest = &line[i + if barclay { 2 } else { 0 }..];
+        for n in &names {
+            let Some(after) = rest.strip_prefix(n) else {
+                continue;
+            };
+            let sep = if barclay { " " } else { "=" };
+            if after.starts_with(sep) || (barclay && after.is_empty()) {
+                let value_start = line.len() - after.len() + sep.len().min(after.len());
+                marks.push((i, n, value_start));
+            }
+        }
+    }
+    marks.sort();
+    marks.dedup_by_key(|m| m.0);
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (k, &(_, name, vs)) in marks.iter().enumerate() {
+        let end = marks.get(k + 1).map_or(line.len(), |m| m.0);
+        let value = line[vs.min(end)..end].trim_end_matches(' ');
+        let Some(o) = MARKDUP_OPTIONS.iter().find(|o| o.long == name) else {
+            continue; // OPTIONS_FILE
+        };
+        if o.is_barclay_special() || o.class == OptionClass::Rgatk {
+            continue;
+        }
+        let values: Vec<String> = if barclay {
+            vec![value.to_string()]
+        } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            inner
+                .split(", ")
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+                .collect()
+        } else {
+            vec![value.to_string()]
+        };
+        let values = values.into_iter().filter(|v| !v.is_empty() && v != "null");
+        out.entry(name.to_string()).or_default().extend(values);
+    }
+    out.retain(|_, v| !v.is_empty());
+    out
+}
+
+/// Every spelling the oracle parsed resolves, in rgatk's normaliser plus the table's defaults, to
+/// the same value for every option as GATK / Picard printed: booleans, numbers, lists in order,
+/// nulls. (The golden outputs alone cannot tell most values apart on this fixture.)
+#[test]
+fn spellings_resolve_like_gatk() {
+    let resolved = oracle_resolved();
+    assert!(resolved.len() >= 55, "{} resolved lines", resolved.len());
+    let gold_dir = golden("");
+    let gold_dir = gold_dir.to_str().unwrap().trim_end_matches('/');
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    for c in spellings() {
+        let Some(line) = resolved.get(&c.name) else {
+            continue;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        prepare_case_dir(&c.name, dir.path());
+        let d = dir.path().to_str().unwrap();
+        let placeholders = |v: &str| v.replace(d, "{DIR}").replace(gold_dir, "{GOLD}");
+        let args: Vec<OsString> = c
+            .tokens
+            .iter()
+            .map(|t| OsString::from(expand(t, dir.path())))
+            .collect();
+        let invocation = match c.invocation.as_str() {
+            "gatk" => Invocation::Gatk,
+            "picard" => Invocation::Picard,
+            other => panic!("{other}"),
+        };
+        let pairs = match normalize(&args, MARKDUP_OPTIONS) {
+            Ok(p) => p,
+            Err(e) => {
+                failures.push(format!("{}: GATK parsed it, rgatk: {e:?}", c.name));
+                continue;
+            }
+        };
+        let mut ours: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, values) in resolve(&pairs, MARKDUP_OPTIONS, invocation) {
+            let o = MARKDUP_OPTIONS.iter().find(|o| o.long == name).unwrap();
+            if o.class == OptionClass::Rgatk || values.is_empty() {
+                continue;
+            }
+            ours.insert(
+                name.to_string(),
+                values
+                    .iter()
+                    .map(|v| placeholders(&v.to_string_lossy()))
+                    .collect(),
+            );
+        }
+        let mut theirs = parse_resolved(line);
+        // Picard prints every non-null option: a short map means the line was misread.
+        assert!(
+            theirs.len() >= 35,
+            "{}: {} options in {line}",
+            c.name,
+            theirs.len()
+        );
+        // Barclay prints a `.list` collection value as given, not expanded.
+        for values in theirs.values_mut() {
+            if values
+                .iter()
+                .any(|v| v.ends_with(".list") || v.ends_with(".args"))
+            {
+                *values = values
+                    .iter()
+                    .flat_map(|v| {
+                        let path = v.replace("{DIR}", d);
+                        std::fs::read_to_string(path)
+                            .unwrap()
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                            .map(&placeholders)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+            }
+        }
+        let names: std::collections::BTreeSet<&String> = ours.keys().chain(theirs.keys()).collect();
+        for n in names {
+            let (a, b) = (ours.get(n), theirs.get(n));
+            let same = match (a, b) {
+                (Some(a), Some(b)) => {
+                    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_value(OsStr::new(x), y))
+                }
+                _ => false,
+            };
+            if !same {
+                failures.push(format!("{}: {n}: rgatk {a:?}, oracle {b:?}", c.name));
+            }
+        }
+        compared += 1;
+    }
+    assert!(compared >= 55, "compared {compared}");
+    assert!(
+        failures.is_empty(),
+        "{} differences:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 /// (name, `--NAME value` args) from tests/fixtures/markdup/argsets.tsv.
 fn argsets() -> HashMap<String, Vec<String>> {
     let text = std::fs::read_to_string(root().join("tests/fixtures/markdup/argsets.tsv")).unwrap();
@@ -363,45 +534,58 @@ fn rgatk_options_in_legacy_syntax() {
     }
 }
 
+/// Runs `gatk <before> MarkDuplicates <wgsextract arguments> <after>`.
+fn run_gatk_with(bins: &Path, before: &[&str], after: &[&str]) -> (Output, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args: Vec<String> = before.iter().map(|s| s.to_string()).collect();
+    args.push("MarkDuplicates".into());
+    args.extend(wgse(dir.path()));
+    args.extend(after.iter().map(|s| s.to_string()));
+    let o = run_in(dir.path(), &bin_as(bins, "gatk"), &args);
+    (o, dir)
+}
+
+/// The first `--java-options <v>` anywhere is dropped, as the gatk wrapper script does
+/// (oracle/gatk-4.6.2.0/gatk:150-154); what the wrapper would pass on is refused by name.
 #[test]
 fn gatk_java_options_ignored() {
     let bins = tempfile::tempdir().unwrap();
-    let gatk = bin_as(bins.path(), "gatk");
-    for java in [
-        &["--java-options", "-Xmx4g -XX:+UseSerialGC"][..],
-        &["--java-options=-Xmx4g"],
-        &[
-            "--java-options",
-            "-Xmx4g",
-            "--java-options",
-            "-Dsamjdk.compression_level=5",
-        ],
+    for (before, after) in [
+        (&["--java-options", "-Xmx4g -XX:+UseSerialGC"][..], &[][..]),
+        (&[], &["--java-options", "-Xmx4g"]),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut args: Vec<String> = java.iter().map(|s| s.to_string()).collect();
-        args.push("MarkDuplicates".into());
-        args.extend(wgse(dir.path()));
-        let o = run_in(dir.path(), &gatk, &args);
-        assert!(o.status.success(), "{java:?}: {}", stderr(&o));
+        let (o, dir) = run_gatk_with(bins.path(), before, after);
+        assert!(o.status.success(), "{before:?} {after:?}: {}", stderr(&o));
         let d = diff_golden(
             "basic.wgse",
             &dir.path().join("out.bam"),
             &dir.path().join("out.metrics.txt"),
         );
-        assert!(d.is_empty(), "{java:?}: {d:?}");
+        assert!(d.is_empty(), "{before:?} {after:?}: {d:?}");
     }
-    // Other gatk wrapper options are refused, by name.
-    let dir = tempfile::tempdir().unwrap();
-    let mut args: Vec<String> = vec![
-        "--spark-runner".into(),
-        "LOCAL".into(),
-        "MarkDuplicates".into(),
-    ];
-    args.extend(wgse(dir.path()));
-    let o = run_in(dir.path(), &gatk, &args);
-    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
-    assert!(stderr(&o).contains("--spark-runner"), "{}", stderr(&o));
-    assert!(!dir.path().join("out.bam").exists());
+    for (before, after, named) in [
+        (
+            &["--java-options=-Xmx4g"][..],
+            &[][..],
+            "--java-options=-Xmx4g",
+        ),
+        (
+            &["--java-options", "-Xmx4g"],
+            &["--java-options", "-Xmx2g"],
+            "--java-options",
+        ),
+        (&["--spark-runner", "LOCAL"], &[], "--spark-runner"),
+    ] {
+        let (o, dir) = run_gatk_with(bins.path(), before, after);
+        assert_eq!(
+            o.status.code(),
+            Some(2),
+            "{before:?} {after:?}: {}",
+            stderr(&o)
+        );
+        assert!(stderr(&o).contains(named), "{}", stderr(&o));
+        assert!(!dir.path().join("out.bam").exists());
+    }
 }
 
 #[test]
