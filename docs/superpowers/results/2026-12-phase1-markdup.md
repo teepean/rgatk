@@ -4,10 +4,15 @@ Date: 2026-12-04. rgatk at the commit that adds this file; GATK 4.6.2.0 (Picard 
 
 ## Verdict
 
-- **Accuracy gate: PASS.** On chr20 of an Ultima HG002 genome (10,093,550 records), rgatk's output
-  BAM equals GATK's with zero differences: `bamdiff --strict` (header, every field, ordered typed
-  tags), `bamdiff --bytes` (every record's raw decompressed bytes) and `metricsdiff` all exit 0, for
-  both the default run and a forced-spill run. Same on a 10 Mb subset (1,425,579 records).
+- **Accuracy gate: PASS**, for GATK runs whose read-end sort fits in memory (chr20 at `-Xmx8g`:
+  9.7M read ends vs a limit of ~31M). On chr20 of an Ultima HG002 genome (10,093,550 records),
+  rgatk's output BAM equals GATK's with zero differences: `bamdiff --strict` (header, every field,
+  ordered typed tags), `bamdiff --bytes` (every record's raw decompressed bytes) and `metricsdiff`
+  all exit 0, for both the default run and an rgatk forced-spill run. Same on a 10 Mb subset
+  (1,425,579 records).
+- **Known, accepted difference:** when GATK's own read-end sort spills to disk (whole genomes at
+  the JVM's default heap), GATK ignores the end coordinate of every read and flags different (more)
+  duplicates; rgatk does not follow it there. See "Known difference: GATK spilling" below.
 - **Speed gate: PASS.** Full chr20: rgatk median 37.3 s wall vs GATK 118.3 s
   (3.2x faster), peak RSS 533 MiB vs 3651 MiB (71 MiB with forced spilling). Table below.
 - One real difference was found on the way (the `@RG DT` header field) and fixed; see below.
@@ -89,6 +94,49 @@ parse them either) and are a clear error otherwise (the `java.text`/`java.util` 
 are not ported). New fixture `run_dates` (13 DT forms incl. DST, half-hour offsets, lenient
 overflow, pre-epoch truncation); its golden output is generated with `TZ=America/St_Johns`.
 
+## Known difference: GATK spilling
+
+**Facts** (Picard 3.4.0 / htsjdk 4.2.0 source, GATK 4.6.2.0 runs):
+
+- `MarkDuplicates` keeps read ends in an htsjdk `SortingCollection`, which spills to TMP_DIR above
+  `(int)(maxMemory * SORTING_COLLECTION_SIZE_RATIO / 69)` read ends (`MarkDuplicates.java:483`;
+  default ratio 0.25; 69 bytes is `ReadEndsForMarkDuplicates.SIZE_OF`).
+- Once it spills, every read end is written and read back through
+  `ReadEndsForMarkDuplicatesCodec`, which stores `read2Coordinate` only when
+  `orientation > ReadEnds.R` (`ReadEndsForMarkDuplicatesCodec.java:57-64, 89-98`), i.e. only for
+  pairs. In flow mode `read2Coordinate` holds a fragment's end coordinate (`ReadEnds.java:38`), so
+  every fragment comes back with `read2Coordinate = -1`: `--FLOW_USE_END_IN_UNPAIRED_READS true` is
+  effectively ignored, and tie-breaks also depend on where the spill files were cut (i.e. on the
+  JVM heap size).
+- wgsextract-cli passes no `-Xmx`, so the JVM default heap (1/4 of RAM) applies and whole genomes
+  spill (a 32 GB machine gives an 8 GB heap, ~31M read ends).
+- wgsextract-cli's own comment (`src/wgsextract_cli/commands/alignment/backends.py:98-100`):
+  "single-end reads are duplicates only when both ends match", i.e. the non-spilling behaviour is
+  the intended one.
+
+**Measurement** (`data/ug_chr20_10mb.sorted.bam`, wgsextract arguments as in "Commands"):
+
+| Run | Command | Read ends kept in memory | Duplicates | PERCENT_DUPLICATION |
+|---|---|---:|---:|---:|
+| GATK 4.6.2.0, no spill | `scripts/oracle/gatk MarkDuplicates <wgsextract args>` (`-Xmx8g`) | ~31M (all 1.4M fit) | 26,831 | 0.019186 |
+| GATK 4.6.2.0, forced spill | same + `--SORTING_COLLECTION_SIZE_RATIO 0.001` | 124,491 ("Will retain up to 124491 data points") | 98,334 | 0.070315 |
+| rgatk, any `--RGATK_READ_ENDS_IN_RAM` | `rgatk MarkDuplicates <wgsextract args>` | any | 26,831 | 0.019186 |
+
+rgatk's spill format keeps every field, so its result does not depend on memory.
+
+**Decision (user):** rgatk keeps always using the end coordinate: it is deterministic, equals
+non-spilling GATK (verified above, zero differences) and matches what wgsextract-cli intends. On
+inputs where GATK spills, rgatk's duplicates differ from GATK's by design.
+
+**GATK-side mitigation** (to make GATK match rgatk, e.g. for a comparison): give GATK enough heap
+that it does not spill. It keeps up to floor(maxHeap x `SORTING_COLLECTION_SIZE_RATIO` / 69) read
+ends in memory, so `--java-options -Xmx<N>g` (and/or a higher `--SORTING_COLLECTION_SIZE_RATIO`)
+raises the limit. At `-Xmx8g` that is ~31M read ends, which covers chr20 (9.7M). A ~450M-read whole
+genome would need roughly 124 GB of heap at the default ratio, so on typical machines GATK will
+still spill on WGS. Caution (not measured): a higher ratio risks running out of memory, because the
+in-heap read-end objects are larger than the 69-byte codec size the limit is computed from. rgatk
+needs no such tuning. (`scripts/oracle/gatk` keeps `-Xmx8g`; chr20 did not spill.)
+
 ## Performance
 
 Machine: Apple M5 (10 cores: 4 performance + 6 efficiency), 32 GB RAM, internal SSD, macOS 27.0.1;
@@ -135,4 +183,6 @@ per-record library `String`, linear PG dedupe) did not show up as significant an
 `rustup target add` + `cargo check --release -p rgatk --target <t>` (rustc 1.99.1, after adding the
 `jiff` dependency): all succeed — x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu,
 x86_64-pc-windows-msvc, aarch64-pc-windows-msvc, x86_64-apple-darwin (host aarch64-apple-darwin is
-built and tested natively). No C toolchain was needed.
+built and tested natively). No C toolchain was needed. Re-checked for the same 5 targets after the
+final review added the `ctrlc` dependency (signal handling; pure Rust over the OS APIs via `nix`,
+`windows-sys`, `dispatch2`): all succeed.

@@ -65,6 +65,14 @@ Reference versions: GATK 4.6.2.0, Picard 3.4.0, htsjdk 4.2.0, GKL 0.8.11.
 - A port that only matches on the happy path because tie-breaks, iteration
   order or edge cases (unmapped mates, supplementary/secondary reads,
   missing tags) were reimplemented by intuition.
+- *Accepted difference (phase 1, user decision):* when GATK's read-end sort
+  spills to disk (whole genomes at the JVM's default heap), Picard's codec
+  drops every fragment's end coordinate, so `--FLOW_USE_END_IN_UNPAIRED_READS
+  true` is silently ignored and the duplicates depend on the heap size.
+  rgatk always uses the end coordinate (deterministic, equal to non-spilling
+  GATK and to wgsextract-cli's intent); see
+  `docs/superpowers/results/2026-12-phase1-markdup.md`, "Known difference:
+  GATK spilling".
 
 ## Approaches considered
 
