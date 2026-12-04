@@ -17,6 +17,7 @@ bool_yes	4	false
 bool_equals_yes	4	false
 bool_one	4	false
 bool_null	4	false
+quiet_true	0	true
 bool_equals_null	4	false
 repeated_tmp_dir_gatk	0	true
 repeated_tmp_dir_picard	0	true
@@ -73,6 +74,7 @@ legacy_bool_t	0	false
 legacy_bool_yes	0	false
 legacy_bool_false_spellings	0	true
 legacy_bool_null	1	false
+legacy_quiet_true	0	true
 legacy_primitive_bool_null	1	false
 legacy_repeated_tmp_dir_gatk	0	true
 legacy_repeated_tmp_dir_picard	0	true

@@ -112,42 +112,41 @@ pub enum CliError {
     Version,
 }
 
-/// Splits `argv` (including argv\[0\]) into invocation, tool and arguments. For `gatk`,
-/// `--java-options <v>` / `--java-options=<v>` before the tool name are skipped; any other option
-/// before the tool is a usage error naming it. `-h`/`--help`/`--version` in place of the tool give
+/// Splits `argv` (including argv\[0\]) into invocation, tool and arguments. For `gatk`, the
+/// first `--java-options <v>` anywhere on the line is removed, as the gatk wrapper script does
+/// (gatk-4.6.2.0/gatk:150-154, `getValueForArgument` :440-446); any other option before the tool
+/// is a usage error naming it. `-h`/`--help`/`--version` in place of the tool give
 /// `Help`/`Version`.
 pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
     let mut argv = argv.into_iter();
     let inv = argv.next().map_or(Invocation::Rgatk, |a| invocation(&a));
     let mut rest: Vec<OsString> = argv.collect();
-    let mut i = 0;
-    loop {
-        let Some(a) = rest.get(i) else {
-            return Err(CliError::Usage(
-                "no tool name given (rgatk implements MarkDuplicates)".to_string(),
-            ));
-        };
-        let a = a.to_string_lossy();
-        match a.as_ref() {
-            "-h" | "--help" => return Err(CliError::Help),
-            "--version" => return Err(CliError::Version),
-            // The gatk wrapper script's JVM options: meaningless to rgatk.
-            "--java-options" if inv == Invocation::Gatk => {
-                if i + 1 >= rest.len() {
-                    return Err(CliError::Usage("--java-options needs a value".to_string()));
-                }
-                i += 2;
+    if inv == Invocation::Gatk {
+        if let Some(i) = rest.iter().position(|a| a == "--java-options") {
+            if i + 1 >= rest.len() {
+                return Err(CliError::Usage(
+                    "--java-options requires a parameter".to_string(),
+                ));
             }
-            o if inv == Invocation::Gatk && o.starts_with("--java-options=") => i += 1,
-            o if o.starts_with('-') => {
-                return Err(CliError::Usage(format!(
-                    "{o} before the tool name is not supported"
-                )))
-            }
-            _ => break,
+            rest.drain(i..i + 2);
         }
     }
-    let args = rest.split_off(i + 1);
+    let Some(first) = rest.first() else {
+        return Err(CliError::Usage(
+            "no tool name given (rgatk implements MarkDuplicates)".to_string(),
+        ));
+    };
+    match first.to_string_lossy().as_ref() {
+        "-h" | "--help" => return Err(CliError::Help),
+        "--version" => return Err(CliError::Version),
+        o if o.starts_with('-') => {
+            return Err(CliError::Usage(format!(
+                "{o} before the tool name is not supported"
+            )))
+        }
+        _ => {}
+    }
+    let args = rest.split_off(1);
     let tool = rest.pop().unwrap();
     let tool = tool.into_string().map_err(|t| {
         CliError::Usage(format!(
@@ -181,12 +180,152 @@ pub enum OptionClass {
     Rgatk,
 }
 
+/// What an option is without a value on the command line, as GATK / Picard print it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionDefault {
+    /// null; for a list, empty.
+    Null,
+    Is(&'static str),
+    /// Different under `gatk` (also used for `rgatk`) and `picard`.
+    ByInvocation {
+        gatk: &'static str,
+        picard: &'static str,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OptionSpec {
     pub long: &'static str,
     pub short: &'static [&'static str],
     pub kind: OptionKind,
     pub class: OptionClass,
+    pub default: OptionDefault,
+}
+
+impl OptionSpec {
+    /// The default value under `invocation`; None = null / empty list.
+    pub fn default_value(&self, invocation: Invocation) -> Option<&'static str> {
+        match self.default {
+            OptionDefault::Null => None,
+            OptionDefault::Is(v) => Some(v),
+            OptionDefault::ByInvocation { gatk, picard } => Some(match invocation {
+                Invocation::Picard => picard,
+                Invocation::Gatk | Invocation::Rgatk => gatk,
+            }),
+        }
+    }
+
+    /// Barclay's special arguments, consumed by `normalize`.
+    pub fn is_barclay_special(&self) -> bool {
+        BARCLAY_SPECIALS.contains(&self.long)
+    }
+}
+
+/// Two values of one option are the same to Java: equal text, or numbers equal once parsed
+/// (`+100` is the `Integer` 100; GATK prints parsed numbers).
+pub fn same_value(a: &OsStr, b: &str) -> bool {
+    let Some(a) = a.to_str() else {
+        return false;
+    };
+    if a == b {
+        return true;
+    }
+    match (a.parse::<i64>(), b.parse::<i64>()) {
+        (Ok(x), Ok(y)) => return x == y,
+        (Ok(_), _) | (_, Ok(_)) => return false,
+        _ => {}
+    }
+    matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Every option's effective value after `normalize`: the given values, else the default
+/// (`invocation`'s), in table order, Barclay's special arguments left out. An empty Vec is
+/// null / an empty list.
+pub fn resolve(
+    pairs: &[OsString],
+    table: &[OptionSpec],
+    invocation: Invocation,
+) -> Vec<(&'static str, Vec<OsString>)> {
+    table
+        .iter()
+        .filter(|o| !o.is_barclay_special())
+        .map(|o| {
+            let flag = OsString::from(format!("--{}", o.long));
+            let given: Vec<&OsString> = pairs
+                .chunks(2)
+                .filter(|p| p[0] == flag)
+                .map(|p| &p[1])
+                .collect();
+            let values = if given.is_empty() {
+                o.default_value(invocation)
+                    .map(OsString::from)
+                    .into_iter()
+                    .collect()
+            } else {
+                given
+                    .into_iter()
+                    .filter(|v| v.as_os_str() != NULL)
+                    .cloned()
+                    .collect()
+            };
+            (o.long, values)
+        })
+        .collect()
+}
+
+/// Enforces `OptionClass::RejectedUnlessDefault`: such an option given at a value other than its
+/// default (a list: given at all) is a usage error naming it; at the default it changes nothing
+/// and is dropped. Returns the remaining pairs.
+pub fn reject_non_defaults(
+    pairs: &[OsString],
+    table: &[OptionSpec],
+    invocation: Invocation,
+    tool: &str,
+) -> Result<Vec<OsString>, CliError> {
+    let mut out = Vec::with_capacity(pairs.len());
+    for p in pairs.chunks(2) {
+        let long = p[0]
+            .to_str()
+            .and_then(|f| f.strip_prefix("--"))
+            .unwrap_or("");
+        let Some(o) = table.iter().find(|o| o.long == long) else {
+            out.extend_from_slice(p);
+            continue;
+        };
+        if o.class != OptionClass::RejectedUnlessDefault {
+            out.extend_from_slice(p);
+            continue;
+        }
+        let default = o.default_value(invocation);
+        if o.kind == OptionKind::List {
+            return Err(CliError::Usage(format!(
+                "rgatk {tool} supports only runs without --{long}"
+            )));
+        }
+        if !same_value(&p[1], default.unwrap_or(NULL)) {
+            return Err(CliError::Usage(format!(
+                "rgatk {tool} supports only the default --{long} ({}) (got {})",
+                default.unwrap_or(NULL),
+                lossy(&p[1])
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// Barclay's / Picard's `mutex`: both options given (at any value) is an error
+/// (barclay/.../NamedArgumentDefinition.java:389-404, LegacyCommandLineArgumentParser.java:424-436).
+pub fn check_mutex(pairs: &[OsString], mutex: &[(&str, &str)]) -> Result<(), CliError> {
+    let given = |long: &str| {
+        let flag = OsString::from(format!("--{long}"));
+        pairs.chunks(2).any(|p| p[0] == flag)
+    };
+    match mutex.iter().find(|(a, b)| given(a) && given(b)) {
+        Some((a, b)) => Err(CliError::Usage(format!(
+            "--{a} cannot be used in conjunction with --{b}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Normalises a tool's arguments (after the tool name) to `--LONG value` pairs in effective
@@ -223,7 +362,7 @@ const HELP: &str = "help";
 const VERSION: &str = "version";
 const ARGUMENTS_FILE: &str = "arguments_file";
 const SHOW_HIDDEN: &str = "showHidden";
-pub(crate) const BARCLAY_SPECIALS: [&str; 4] = [HELP, VERSION, ARGUMENTS_FILE, SHOW_HIDDEN];
+const BARCLAY_SPECIALS: [&str; 4] = [HELP, VERSION, ARGUMENTS_FILE, SHOW_HIDDEN];
 
 /// The legacy parser's options file (`B/LegacyCommandLineArgumentParser.java:87`).
 const OPTIONS_FILE: &str = "OPTIONS_FILE";
@@ -516,7 +655,7 @@ impl Legacy<'_> {
             return self.options_file(&value);
         }
         let Some(spec) = self.table.iter().position(|o| {
-            !BARCLAY_SPECIALS.contains(&o.long)
+            !o.is_barclay_special()
                 && (o.long.to_uppercase() == key || o.short.iter().any(|s| s.to_uppercase() == key))
         }) else {
             if from_file {
@@ -648,20 +787,58 @@ mod tests {
 
     #[test]
     fn split_tool_skips_java_options_for_gatk() {
+        // The first `--java-options <v>` goes, wherever it is (the gatk wrapper's rule).
+        for argv in [
+            &[
+                "gatk",
+                "--java-options",
+                "-Xmx4g -Dx=y",
+                "MarkDuplicates",
+                "-I",
+                "x",
+            ][..],
+            &[
+                "gatk",
+                "MarkDuplicates",
+                "-I",
+                "x",
+                "--java-options",
+                "-Xmx4g",
+            ],
+            &[
+                "gatk",
+                "MarkDuplicates",
+                "--java-options",
+                "-Xmx4g",
+                "-I",
+                "x",
+            ],
+        ] {
+            let c = split_tool(os(argv)).unwrap();
+            assert_eq!(c.invocation, Invocation::Gatk);
+            assert_eq!(c.tool, "MarkDuplicates");
+            assert_eq!(c.args, os(&["-I", "x"]), "{argv:?}");
+        }
+        // Only the first: a second one reaches the tool, which does not know it.
         let c = split_tool(os(&[
             "gatk",
-            "--java-options",
-            "-Xmx4g -Dx=y",
             "MarkDuplicates",
-            "-I",
-            "x",
+            "--java-options",
+            "a",
+            "--java-options",
+            "b",
         ]))
         .unwrap();
-        assert_eq!(c.invocation, Invocation::Gatk);
-        assert_eq!(c.tool, "MarkDuplicates");
-        assert_eq!(c.args, os(&["-I", "x"]));
-        let c = split_tool(os(&["gatk", "--java-options=-Xmx4g", "MarkDuplicates"])).unwrap();
-        assert_eq!((c.tool.as_str(), c.args.len()), ("MarkDuplicates", 0));
+        assert_eq!(c.args, os(&["--java-options", "b"]));
+        // The wrapper has no `=` form.
+        match split_tool(os(&["gatk", "--java-options=-Xmx4g", "MarkDuplicates"])) {
+            Err(CliError::Usage(m)) => assert!(m.contains("--java-options=-Xmx4g"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        match split_tool(os(&["gatk", "MarkDuplicates", "--java-options"])) {
+            Err(CliError::Usage(m)) => assert!(m.contains("--java-options"), "{m}"),
+            other => panic!("{other:?}"),
+        }
         match split_tool(os(&["gatk", "--spark-runner", "LOCAL", "MarkDuplicates"])) {
             Err(CliError::Usage(m)) => assert!(m.contains("--spark-runner"), "{m}"),
             other => panic!("{other:?}"),
@@ -676,6 +853,8 @@ mod tests {
             Err(CliError::Usage(m)) => assert!(m.contains("--java-options"), "{m}"),
             other => panic!("{other:?}"),
         }
+        let c = split_tool(os(&["picard", "MarkDuplicates", "--java-options", "x"])).unwrap();
+        assert_eq!(c.args, os(&["--java-options", "x"]));
         assert!(matches!(
             split_tool(os(&["rgatk"])),
             Err(CliError::Usage(_))
@@ -685,6 +864,87 @@ mod tests {
             assert_eq!(split_tool(os(&[name, "-h"])), Err(CliError::Help));
             assert_eq!(split_tool(os(&[name, "--version"])), Err(CliError::Version));
         }
+    }
+
+    #[test]
+    fn class_drives_default_only_options() {
+        let tbl = MARKDUP_OPTIONS;
+        let ok = |v: &[&str], inv| reject_non_defaults(&os(v), tbl, inv, "MarkDuplicates");
+        // At the default (any spelling Java reads as equal): accepted and dropped.
+        assert_eq!(
+            ok(
+                &[
+                    "--INPUT",
+                    "a",
+                    "--OPTICAL_DUPLICATE_PIXEL_DISTANCE",
+                    "+100",
+                    "--CLEAR_DT",
+                    "true",
+                    "--REFERENCE_SEQUENCE",
+                    "null"
+                ],
+                Invocation::Gatk
+            ),
+            Ok(os(&["--INPUT", "a"]))
+        );
+        assert!(ok(&["--COMPRESSION_LEVEL", "2"], Invocation::Gatk).is_ok());
+        assert!(ok(&["--COMPRESSION_LEVEL", "5"], Invocation::Picard).is_ok());
+        assert!(ok(&["--COMPRESSION_LEVEL", "5"], Invocation::Rgatk).is_err());
+        // Every RejectedUnlessDefault option refuses a value other than its default, naming it;
+        // no other class is touched by the check.
+        for o in tbl.iter().filter(|o| !o.is_barclay_special()) {
+            let flag = format!("--{}", o.long);
+            let other = match o.kind {
+                OptionKind::Flag if o.default_value(Invocation::Gatk) == Some("true") => "false",
+                OptionKind::Flag => "true",
+                _ => "12345",
+            };
+            let r = ok(&[&flag, other], Invocation::Gatk);
+            if o.class == OptionClass::RejectedUnlessDefault {
+                match r {
+                    Err(CliError::Usage(m)) => assert!(m.contains(&flag), "{m}"),
+                    other => panic!("{flag}: {other:?}"),
+                }
+            } else {
+                assert_eq!(r, Ok(os(&[&flag, other])), "{flag}");
+            }
+        }
+        assert_eq!(
+            check_mutex(
+                &os(&["--ASSUME_SORTED", "false", "--ASSUME_SORT_ORDER", "null"]),
+                crate::markdup_options::MARKDUP_MUTEX
+            ),
+            Err(CliError::Usage(
+                "--ASSUME_SORTED cannot be used in conjunction with --ASSUME_SORT_ORDER".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn resolve_fills_defaults() {
+        let r = resolve(
+            &os(&[
+                "--INPUT",
+                "a",
+                "--INPUT",
+                "b",
+                "--FLOW_MODE",
+                "true",
+                "--BARCODE_TAG",
+                "null",
+            ]),
+            MARKDUP_OPTIONS,
+            Invocation::Picard,
+        );
+        let get = |n: &str| r.iter().find(|(l, _)| *l == n).unwrap().1.clone();
+        assert_eq!(get("INPUT"), os(&["a", "b"]));
+        assert_eq!(get("FLOW_MODE"), os(&["true"]));
+        assert_eq!(get("BARCODE_TAG"), os(&[]));
+        assert_eq!(get("COMPRESSION_LEVEL"), os(&["5"]));
+        assert_eq!(get("TMP_DIR"), os(&[]));
+        assert!(r
+            .iter()
+            .all(|(l, _)| *l != "help" && *l != "arguments_file"));
     }
 
     const WGSE_CANONICAL: &[&str] = &[
@@ -885,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn arguments_file_expanded_in_place() {
+    fn arguments_file_tokens_prepended_like_barclay() {
         let d = Dir::new();
         let n = d.file("n.args", "--COMMENT C\n");
         let f = d.file(
@@ -1040,6 +1300,29 @@ mod tests {
         from_table.sort();
         assert_eq!(from_help.len(), 52);
         assert_eq!(from_help, from_table);
+        // Defaults: `Default value: X.` in each option's (wrapped) help block, GATK's view.
+        let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for o in MARKDUP_OPTIONS
+            .iter()
+            .filter(|o| o.class != OptionClass::Rgatk)
+        {
+            let start = text
+                .find(&format!("--{}", o.long))
+                .unwrap_or_else(|| panic!("{}", o.long));
+            let block = &text[start + 2..];
+            let block = &block[..block.find(" --").unwrap_or(block.len())];
+            let gatk_default = block.split_once("Default value: ").map(|(_, rest)| {
+                let end = rest.find(". ").unwrap_or(rest.trim_end_matches('.').len());
+                &rest[..end]
+            });
+            let gatk_default = gatk_default.filter(|d| *d != "null");
+            assert_eq!(
+                o.default_value(Invocation::Gatk),
+                gatk_default,
+                "{}: {block}",
+                o.long
+            );
+        }
         for o in MARKDUP_OPTIONS
             .iter()
             .filter(|o| o.class == OptionClass::Rgatk)
