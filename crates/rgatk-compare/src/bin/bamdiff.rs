@@ -2,12 +2,20 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn run() -> anyhow::Result<ExitCode> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 {
-        eprintln!("usage: bamdiff EXPECTED ACTUAL");
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let strict = args.first().map(String::as_str) == Some("--strict");
+    if strict {
+        args.remove(0);
+    }
+    if args.len() != 2 {
+        eprintln!("usage: bamdiff [--strict] EXPECTED ACTUAL");
+        eprintln!("  --strict  compare aux fields as an ordered list including BAM type codes");
         return Ok(ExitCode::from(2));
     }
-    let d = rgatk_compare::diff_bams(Path::new(&args[1]), Path::new(&args[2]))?;
+    let opts = rgatk_compare::BamDiffOptions {
+        strict_tags: strict,
+    };
+    let d = rgatk_compare::diff_bams_with(Path::new(&args[0]), Path::new(&args[1]), &opts)?;
     for l in &d.header_diffs {
         println!("{l}");
     }

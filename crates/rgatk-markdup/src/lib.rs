@@ -13,11 +13,13 @@ pub mod read_ends;
 pub mod read_name;
 pub mod record;
 pub mod sorting;
+pub mod tags;
 
 use std::cmp::Ordering;
-use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+
+use tempfile::NamedTempFile;
 
 use crate::args::FlowArgs;
 use crate::error::MarkDupError;
@@ -52,28 +54,29 @@ pub fn program_version() -> String {
     format!("rgatk {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// `path` with `suffix` appended to its file name.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s: OsString = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
-}
-
-/// Removes the listed files on drop unless disarmed.
-struct RemoveOnDrop(Vec<PathBuf>);
-
-impl RemoveOnDrop {
-    fn disarm(mut self) {
-        self.0.clear();
+/// A new, uniquely named temporary file in `path`'s directory (`.<name>.XXXXXX.tmp`), removed
+/// when dropped unless persisted. A user's existing files are never touched. On Unix it gets
+/// the permissions a plain new file would (0o666 minus the umask), not tempfile's 0o600.
+fn temp_beside(path: &Path) -> Result<NamedTempFile, MarkDupError> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prefix = format!(".{name}.");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
     }
-}
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        for p in &self.0 {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+    builder
+        .tempfile_in(dir)
+        .map_err(path_io("cannot create a temporary file for", path))
 }
 
 fn path_io(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> MarkDupError {
@@ -123,20 +126,18 @@ fn started_on() -> String {
 /// Runs MarkDuplicates (flow mode): pass 1, duplicate sets, pass 2, metrics.
 ///
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:256 (`doWork`).
-/// The BAM is written to `<output>.tmp` and the metrics to `<metrics>.tmp`; both are renamed
-/// into place only after everything succeeded (output first, then metrics). On error the temp
-/// files are removed and neither final file is created.
+/// The BAM and the metrics are written to uniquely named temporary files beside their targets
+/// and renamed into place only after everything succeeded (output first, then metrics; if the
+/// metrics rename fails the output is removed again). On error the temporary files are removed
+/// and neither final file is left.
 pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     args.flow.validate()?;
     File::open(&args.input).map_err(path_io("cannot open input", &args.input))?;
     prepare_tmp_dirs(&args.tmp_dirs)?;
 
-    let output_tmp = with_suffix(&args.output, ".tmp");
-    let metrics_tmp = with_suffix(&args.metrics, ".tmp");
-    let cleanup = RemoveOnDrop(vec![output_tmp.clone(), metrics_tmp.clone()]);
     // IOUtil.assertFileIsWritable(OUTPUT / METRICS_FILE): fail before the long passes.
-    File::create(&output_tmp).map_err(path_io("cannot create output", &output_tmp))?;
-    File::create(&metrics_tmp).map_err(path_io("cannot create metrics file", &metrics_tmp))?;
+    let output_tmp = temp_beside(&args.output)?;
+    let metrics_tmp = temp_beside(&args.metrics)?;
     let started_on = started_on();
 
     let Pass1 {
@@ -162,7 +163,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     let version = program_version();
     let summary = pass2::write_marked(
         &args.input,
-        &output_tmp,
+        output_tmp.path(),
         duplicate_indexes,
         &pg_ids_seen,
         &mut libraries,
@@ -174,17 +175,28 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
 
     // AbstractMarkDuplicatesCommandLineProgram.finalizeAndWriteMetrics (line 170).
     metrics::write_metrics_file(
-        &metrics_tmp,
+        metrics_tmp.path(),
         &args.command_line,
         &started_on,
         libraries.into_metrics(),
     )?;
 
-    std::fs::rename(&output_tmp, &args.output)
-        .map_err(path_io("cannot rename output to", &args.output))?;
-    std::fs::rename(&metrics_tmp, &args.metrics)
-        .map_err(path_io("cannot rename metrics file to", &args.metrics))?;
-    cleanup.disarm();
+    output_tmp
+        .persist(&args.output)
+        .map_err(|e| MarkDupError::PathIo {
+            action: "cannot move the finished output to",
+            path: args.output.clone(),
+            source: e.error,
+        })?;
+    if let Err(e) = metrics_tmp.persist(&args.metrics) {
+        // No output that looks complete without its metrics.
+        let _ = std::fs::remove_file(&args.output);
+        return Err(MarkDupError::PathIo {
+            action: "cannot move the finished metrics file to",
+            path: args.metrics.clone(),
+            source: e.error,
+        });
+    }
     Ok(RunSummary {
         records_written: summary.records_written,
         duplicates: summary.duplicates,
@@ -203,10 +215,26 @@ mod tests {
     }
 
     #[test]
-    fn suffix_appends_to_file_name() {
-        assert_eq!(
-            with_suffix(Path::new("/a/b.bam"), ".tmp"),
-            PathBuf::from("/a/b.bam.tmp")
+    fn temp_beside_is_unique_and_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.bam");
+        let t1 = temp_beside(&out).unwrap();
+        let t2 = temp_beside(&out).unwrap();
+        assert_ne!(t1.path(), t2.path());
+        assert_eq!(t1.path().parent(), Some(dir.path()));
+        let name = t1
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            name.starts_with(".out.bam.") && name.ends_with(".tmp"),
+            "{name}"
         );
+        let p = t1.path().to_path_buf();
+        drop(t1);
+        assert!(!p.exists());
+        assert!(temp_beside(&dir.path().join("missing/out.bam")).is_err());
     }
 }

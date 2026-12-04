@@ -1,4 +1,5 @@
 //! Pass 2: copy the input to the output, marking duplicates, clearing `DT` and chaining `PG`.
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -15,6 +16,7 @@ use crate::error::MarkDupError;
 use crate::library::LibraryIdGenerator;
 use crate::pg::chain_pg_ids;
 use crate::record::{self, BamRecord, HeaderInfo, RecordScratch};
+use crate::tags::{Attributes, TagValue};
 
 /// Picard's `PROGRAM_RECORD_ID` and `PROGRAM_GROUP_NAME` defaults
 /// (picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:102, :116).
@@ -225,11 +227,41 @@ where
 
         // CLEAR_DT, then rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
         let new_pg = chained.get(record::pg_tag_bytes(&rec)?);
+        let tag_error = |e: String| {
+            MarkDupError::Bam(format!(
+                "record {}: {e}",
+                String::from_utf8_lossy(record::read_name(&rec))
+            ))
+        };
+        // htsjdk decodes the attributes (BAMRecord.decodeAttributes, resolving a long CIGAR from
+        // CG), CLEAR_DT removes DT, setAttribute(PG, ..) sets or removes PG, and
+        // BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
+        let mut attrs = Attributes::parse(&block[data_start..]).map_err(tag_error)?;
+        let long_cigar = take_long_cigar(&block, &mut attrs).map_err(tag_error)?;
+        attrs.remove(*b"DT");
+        match new_pg {
+            Some(v) => attrs.insert(*b"PG", TagValue::Str(v)),
+            None => {
+                attrs.remove(*b"PG");
+            }
+        }
+        if let Some((count, payload)) = long_cigar {
+            // BinaryCigarCodec.encode gives an int[]: written as a signed array (B:i).
+            attrs.insert(
+                *b"CG",
+                TagValue::Array {
+                    width: 4,
+                    float: false,
+                    unsigned: false,
+                    count,
+                    payload,
+                },
+            );
+        }
         out_block.clear();
         out_block.extend_from_slice(&block[..data_start]);
         out_block[FLAG_OFFSET..FLAG_OFFSET + 2].copy_from_slice(&new_flags.bits().to_le_bytes());
-        rewrite_data(&block[data_start..], new_pg, &mut out_block)
-            .ok_or_else(|| malformed_data(&rec))?;
+        attrs.write(&mut out_block);
 
         let block_size = u32::try_from(out_block.len())
             .map_err(|_| MarkDupError::Bam("record too large for BAM".to_string()))?;
@@ -247,6 +279,9 @@ where
 /// Offset of FLAG in a BAM record block (after `block_size`).
 const FLAG_OFFSET: usize = 14;
 
+/// Largest record block accepted (256 MiB): bounds the allocation for a corrupt `block_size`.
+const MAX_BLOCK_SIZE: usize = 256 << 20;
+
 /// Reads one record block (without `block_size`) into `buf`; false at end of file.
 fn read_block(r: &mut impl Read, buf: &mut Vec<u8>) -> Result<bool, MarkDupError> {
     let mut len = [0u8; 4];
@@ -260,7 +295,13 @@ fn read_block(r: &mut impl Read, buf: &mut Vec<u8>) -> Result<bool, MarkDupError
             Err(e) => return Err(e.into()),
         }
     }
-    buf.resize(u32::from_le_bytes(len) as usize, 0);
+    let block_size = u32::from_le_bytes(len) as usize;
+    if block_size > MAX_BLOCK_SIZE {
+        return Err(MarkDupError::Bam(format!(
+            "BAM record block of {block_size} bytes exceeds the {MAX_BLOCK_SIZE}-byte limit (corrupt input?)"
+        )));
+    }
+    buf.resize(block_size, 0);
     r.read_exact(buf).map_err(|e| match e.kind() {
         io::ErrorKind::UnexpectedEof => MarkDupError::Bam("truncated BAM record".to_string()),
         _ => e.into(),
@@ -329,101 +370,144 @@ impl CoordinateOrder {
     }
 }
 
-fn malformed_data(rec: &impl BamRecord) -> MarkDupError {
-    MarkDupError::Bam(format!(
-        "record {}: malformed auxiliary data",
-        String::from_utf8_lossy(record::read_name(rec))
-    ))
-}
+/// Port of htsjdk/src/main/java/htsjdk/samtools/BAMRecord.java:270 (`getCigar`), :295
+/// (`isSentinelCigar`) and :309 (`extractCigarFromCGAttribute`): when the stored CIGAR is the
+/// long-CIGAR sentinel `<l_seq>S<m>N` (or any `S` length when l_seq is 0) and a `CG` tag exists,
+/// the real CIGAR is taken from `CG` and `CG` is removed. Returns the CG ops (count, bytes) for
+/// BAMRecordCodec.encode to put back, since such a CIGAR always has more than 65535 operations.
+/// The CIGAR bytes in the block stay the sentinel, which is what htsjdk's `makeSentinelCigar`
+/// writes again. Err where Java throws.
+/// The CG operations of a long CIGAR: (count, little-endian bytes).
+type LongCigar<'a> = (u32, Cow<'a, [u8]>);
 
-/// Byte length of the BAM auxiliary field starting at `src[0]`.
-fn field_len(src: &[u8]) -> Option<usize> {
-    let ty = *src.get(2)?;
-    let n = match ty {
-        b'A' | b'c' | b'C' => 3 + 1,
-        b's' | b'S' => 3 + 2,
-        b'i' | b'I' | b'f' => 3 + 4,
-        b'Z' | b'H' => 3 + src.get(3..)?.iter().position(|&b| b == 0)? + 1,
-        b'B' => {
-            let width = match *src.get(3)? {
-                b'c' | b'C' => 1,
-                b's' | b'S' => 2,
-                b'i' | b'I' | b'f' => 4,
-                _ => return None,
-            };
-            let count = u32::from_le_bytes(src.get(4..8)?.try_into().ok()?) as usize;
-            8usize.checked_add(count.checked_mul(width)?)?
-        }
-        _ => return None,
+fn take_long_cigar<'a>(
+    block: &[u8],
+    attrs: &mut Attributes<'a>,
+) -> Result<Option<LongCigar<'a>>, String> {
+    const OP_N: u32 = 3;
+    const OP_S: u32 = 4;
+    let n_cigar_op = u16::from_le_bytes([block[12], block[13]]);
+    if n_cigar_op != 2 {
+        return Ok(None);
+    }
+    let l_seq = u32::from_le_bytes([block[16], block[17], block[18], block[19]]);
+    let at = 32 + usize::from(block[8]);
+    let op = |i: usize| u32::from_le_bytes(block[at + 4 * i..at + 4 * i + 4].try_into().unwrap());
+    let (op0, op1) = (op(0), op(1));
+    let sentinel = op1 & 0xf == OP_N && op0 & 0xf == OP_S && (op0 >> 4 == l_seq || l_seq == 0);
+    if !sentinel || attrs.get(*b"CG").is_none() {
+        return Ok(None);
+    }
+    let (count, payload) = match attrs.get(*b"CG") {
+        Some(TagValue::Array {
+            width: 4,
+            float: false,
+            count,
+            payload,
+            ..
+        }) => (*count, payload.clone()),
+        _ => return Err("CG tag is not an integer array".to_string()),
     };
-    (n <= src.len()).then_some(n)
-}
-
-/// Appends the auxiliary fields `src` to `dst`, in order, with `DT` dropped and `PG` replaced in
-/// place by `new_pg` (dropped when None, appended when absent). None if `src` is malformed.
-fn rewrite_data(src: &[u8], new_pg: Option<&[u8]>, dst: &mut Vec<u8>) -> Option<()> {
-    let write_pg = |dst: &mut Vec<u8>, v: &[u8]| {
-        dst.extend_from_slice(b"PGZ");
-        dst.extend_from_slice(v);
-        dst.push(0);
-    };
-    let mut pg_written = false;
-    let mut pos = 0;
-    while pos < src.len() {
-        let n = field_len(&src[pos..])?;
-        let field = &src[pos..pos + n];
-        match &field[..2] {
-            b"DT" => {}
-            b"PG" => {
-                if let (Some(v), false) = (new_pg, pg_written) {
-                    write_pg(dst, v);
-                    pg_written = true;
-                }
+    let (mut read_len, mut ref_len) = (0u64, 0u64);
+    for chunk in payload.as_chunks::<4>().0 {
+        let v = u32::from_le_bytes(*chunk);
+        let len = u64::from(v >> 4);
+        match v & 0xf {
+            0 | 7 | 8 => {
+                read_len += len;
+                ref_len += len;
             }
-            _ => dst.extend_from_slice(field),
+            1 | 4 => read_len += len,
+            2 | 3 => ref_len += len,
+            5 | 6 => {}
+            o => return Err(format!("invalid CIGAR operator {o} in CG tag")),
         }
-        pos += n;
     }
-    if let (Some(v), false) = (new_pg, pg_written) {
-        write_pg(dst, v);
+    if count <= MAX_CIGAR_OPERATORS {
+        return Err(format!(
+            "Only Cigar with > {MAX_CIGAR_OPERATORS} operators should be placed in CG tag. Found {count} operators."
+        ));
     }
-    Some(())
+    if ref_len != u64::from(op1 >> 4) {
+        return Err(
+            "Sentinel cigar and CG cigar should have the same reference length".to_string(),
+        );
+    }
+    if read_len != u64::from(op0 >> 4) {
+        return Err("Sentinel cigar and CG cigar should have the same read length".to_string());
+    }
+    attrs.remove(*b"CG");
+    Ok(Some((count, payload)))
 }
+
+/// Port of htsjdk/src/main/java/htsjdk/samtools/BAMRecord.java:57 (`MAX_CIGAR_OPERATORS`).
+const MAX_CIGAR_OPERATORS: u32 = 0xffff;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn field_lengths() {
-        assert_eq!(field_len(b"XAAc"), Some(4));
-        assert_eq!(field_len(b"XAs\x01\x02"), Some(5));
-        assert_eq!(field_len(b"XAi\x01\x02\x03\x04rest"), Some(7));
-        assert_eq!(field_len(b"XZZabc\0next"), Some(7));
-        assert_eq!(field_len(b"XZZabc"), None);
-        assert_eq!(field_len(b"XBBs\x02\0\0\0\x01\0\x02\0"), Some(12));
-        assert_eq!(field_len(b"XBBs\x02\0\0\0\x01\0"), None);
-        assert_eq!(field_len(b"XBBq\x02\0\0\0"), None);
-        assert_eq!(field_len(b"XAq\0"), None);
+    fn oversized_block_is_rejected_before_allocating() {
+        let mut buf = Vec::new();
+        let src = (MAX_BLOCK_SIZE as u32 + 1).to_le_bytes();
+        let err = read_block(&mut &src[..], &mut buf).unwrap_err();
+        assert!(err.to_string().contains("exceeds"), "{err}");
+        assert!(buf.capacity() < 1024);
+        assert!(!read_block(&mut &b""[..], &mut buf).unwrap());
+        assert!(read_block(&mut &b"\x01\0"[..], &mut buf).is_err());
     }
 
-    fn rewrite(src: &[u8], pg: Option<&[u8]>) -> Option<Vec<u8>> {
-        let mut out = b"head".to_vec();
-        rewrite_data(src, pg, &mut out)?;
-        Some(out[4..].to_vec())
+    /// Builds a block with the given CIGAR ops (op, len) and l_seq, no name/seq data checks.
+    fn block(ops: &[(u32, u32)], l_seq: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 32];
+        b[8] = 2;
+        b[12..14].copy_from_slice(&(ops.len() as u16).to_le_bytes());
+        b[16..20].copy_from_slice(&l_seq.to_le_bytes());
+        b.extend_from_slice(b"*\0");
+        for (op, len) in ops {
+            b.extend_from_slice(&(len << 4 | op).to_le_bytes());
+        }
+        b
+    }
+
+    fn cg(ops: &[(u32, u32)], unsigned: bool) -> Vec<u8> {
+        let mut v = b"CGB".to_vec();
+        v.push(if unsigned { b'I' } else { b'i' });
+        v.extend_from_slice(&(ops.len() as u32).to_le_bytes());
+        for (op, len) in ops {
+            v.extend_from_slice(&(len << 4 | op).to_le_bytes());
+        }
+        v
     }
 
     #[test]
-    fn data_rewrite_drops_dt_and_chains_pg() {
-        let src = b"DTZLB\0XAc\x01PGZold\0RGZrg\0";
-        assert_eq!(
-            rewrite(src, Some(b"MD.1")).unwrap(),
-            b"XAc\x01PGZMD.1\0RGZrg\0"
-        );
-        assert_eq!(rewrite(src, None).unwrap(), b"XAc\x01RGZrg\0");
-        assert_eq!(rewrite(b"XAc\x01", Some(b"MD")).unwrap(), b"XAc\x01PGZMD\0");
-        assert_eq!(rewrite(b"", None).unwrap(), b"");
-        assert!(rewrite(b"XAc", None).is_none());
+    fn long_cigar_is_taken_from_cg() {
+        // 70000 x (1M 1I): read length 140000, reference length 70000.
+        let ops: Vec<(u32, u32)> = (0..140_000)
+            .map(|i| (if i % 2 == 0 { 0 } else { 1 }, 1))
+            .collect();
+        let b = block(&[(4, 140_000), (3, 70_000)], 140_000);
+        let data = cg(&ops, true);
+        let mut attrs = Attributes::parse(&data).unwrap();
+        let (count, payload) = take_long_cigar(&b, &mut attrs).unwrap().unwrap();
+        assert_eq!(count, 140_000);
+        assert_eq!(payload.len(), 4 * 140_000);
+        assert!(attrs.get(*b"CG").is_none());
+        // Not a sentinel: CG stays an ordinary tag.
+        let mut attrs = Attributes::parse(&data).unwrap();
+        assert!(take_long_cigar(&block(&[(0, 10)], 10), &mut attrs)
+            .unwrap()
+            .is_none());
+        assert!(attrs.get(*b"CG").is_some());
+        // Reference length mismatch, too few ops, non-integer CG: Java throws.
+        let mut attrs = Attributes::parse(&data).unwrap();
+        assert!(take_long_cigar(&block(&[(4, 140_000), (3, 5)], 140_000), &mut attrs).is_err());
+        let short = cg(&[(0, 10)], false);
+        let mut attrs = Attributes::parse(&short).unwrap();
+        assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
+        let mut attrs = Attributes::parse(b"CGZx\0").unwrap();
+        assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
     }
 
     #[test]

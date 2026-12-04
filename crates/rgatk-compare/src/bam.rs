@@ -230,32 +230,109 @@ fn open(
     Ok((r, h))
 }
 
-/// Compare two BAMs: header, then records in file order.
+/// Comparison options.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BamDiffOptions {
+    /// Compare each record's auxiliary fields as an ordered list including their BAM type codes
+    /// (`XA:c:5` differs from `XA:i:5`, and order matters). Default: compare tag values only.
+    pub strict_tags: bool,
+}
+
+/// Compare two BAMs (lenient tags): header, then records in file order.
 pub fn diff_bams(expected: &Path, actual: &Path) -> Result<BamDiff> {
+    diff_bams_with(expected, actual, &BamDiffOptions::default())
+}
+
+/// The auxiliary fields of a raw record as `TAG:type:value` strings, in stored order, with the
+/// exact BAM type code (`B` arrays as `B:<subtype>,v1,v2`).
+fn strict_tags(r: &bam::Record) -> Result<Vec<String>> {
+    use noodles::sam::alignment::record::data::field::value::Array as A;
+    use noodles::sam::alignment::record::data::field::Value as V;
+    fn arr<T: std::fmt::Display>(
+        sub: char,
+        it: impl Iterator<Item = std::io::Result<T>>,
+    ) -> Result<String> {
+        let mut s = format!("B:{sub}");
+        for v in it {
+            s.push_str(&format!(",{}", v?));
+        }
+        Ok(s)
+    }
+    let mut out = Vec::new();
+    for f in r.data().iter() {
+        let (tag, v) = f?;
+        let tv = match v {
+            V::Character(c) => format!("A:{}", c as char),
+            V::Int8(n) => format!("c:{n}"),
+            V::UInt8(n) => format!("C:{n}"),
+            V::Int16(n) => format!("s:{n}"),
+            V::UInt16(n) => format!("S:{n}"),
+            V::Int32(n) => format!("i:{n}"),
+            V::UInt32(n) => format!("I:{n}"),
+            V::Float(x) => format!("f:{:#010x}", x.to_bits()),
+            V::String(s) => format!("Z:{}", String::from_utf8_lossy(s)),
+            V::Hex(s) => format!("H:{}", String::from_utf8_lossy(s.as_ref())),
+            V::Array(a) => match a {
+                A::Int8(x) => arr('c', x.iter())?,
+                A::UInt8(x) => arr('C', x.iter())?,
+                A::Int16(x) => arr('s', x.iter())?,
+                A::UInt16(x) => arr('S', x.iter())?,
+                A::Int32(x) => arr('i', x.iter())?,
+                A::UInt32(x) => arr('I', x.iter())?,
+                A::Float(x) => arr(
+                    'f',
+                    x.iter()
+                        .map(|f| f.map(|v| format!("{:#010x}", v.to_bits()))),
+                )?,
+            },
+        };
+        out.push(format!("{}:{tv}", String::from_utf8_lossy(tag.as_ref())));
+    }
+    Ok(out)
+}
+
+/// Compare two BAMs: header, then records in file order.
+pub fn diff_bams_with(expected: &Path, actual: &Path, opts: &BamDiffOptions) -> Result<BamDiff> {
     let (mut re, he) = open(expected)?;
     let (mut ra, ha) = open(actual)?;
     let mut out = BamDiff {
         header_diffs: diff_headers(&he, &ha)?,
         ..Default::default()
     };
-    let mut ie = re.record_bufs(&he);
-    let mut ia = ra.record_bufs(&ha);
+    let (mut xe, mut xa) = (bam::Record::default(), bam::Record::default());
     let mut idx = 0u64;
     loop {
-        match (ie.next().transpose()?, ia.next().transpose()?) {
-            (None, None) => break,
-            (Some(e), Some(a)) => {
+        let ge = re.read_record(&mut xe)? != 0;
+        let ga = ra.read_record(&mut xa)? != 0;
+        match (ge, ga) {
+            (false, false) => break,
+            (true, true) => {
+                let e = RecordBuf::try_from_alignment_record(&he, &xe)?;
+                let a = RecordBuf::try_from_alignment_record(&ha, &xa)?;
                 diff_record(idx, &e, &a, &mut out);
+                if opts.strict_tags {
+                    let (te, ta) = (strict_tags(&xe)?, strict_tags(&xa)?);
+                    if te != ta {
+                        out.record(format!(
+                            "record {idx} ({}): aux fields (strict) expected [{}], actual [{}]",
+                            name(&e),
+                            te.join(" "),
+                            ta.join(" ")
+                        ));
+                    }
+                }
                 out.records_compared += 1;
             }
-            (Some(e), None) => {
+            (true, false) => {
+                let e = RecordBuf::try_from_alignment_record(&he, &xe)?;
                 out.record(format!(
                     "record count mismatch: actual ended at record {idx}; expected has more (next {})",
                     name(&e)
                 ));
                 break;
             }
-            (None, Some(a)) => {
+            (false, true) => {
+                let a = RecordBuf::try_from_alignment_record(&ha, &xa)?;
                 out.record(format!(
                     "record count mismatch: expected ended at record {idx}; actual has more (next {})",
                     name(&a)
