@@ -407,3 +407,23 @@ fn paired_input_fails_without_outputs() {
     );
     assert_no_outputs(&p);
 }
+
+#[test]
+fn rejects_sam_input_clearly() {
+    let p = paths();
+    let input = p.root.join("in.sam");
+    std::fs::write(
+        &input,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+         r1\t0\tchr1\t100\t60\t4M\t*\t0\t0\tACGT\tIIII\n",
+    )
+    .unwrap();
+    let o = rgatk(&wgsextract_args(s(&input), &p, &[]));
+    assert_eq!(o.status.code(), Some(1), "stderr: {}", stderr(&o));
+    assert!(
+        stderr(&o).contains("input must be a BAM file; SAM/CRAM are not supported"),
+        "{}",
+        stderr(&o)
+    );
+    assert_no_outputs(&p);
+}

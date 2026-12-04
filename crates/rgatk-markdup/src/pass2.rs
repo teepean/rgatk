@@ -16,6 +16,7 @@ use crate::error::MarkDupError;
 use crate::library::LibraryIdGenerator;
 use crate::pg::chain_pg_ids;
 use crate::record::{self, BamRecord, HeaderInfo, RecordScratch};
+use crate::run_date::ReadGroupRunDates;
 use crate::tags::{Attributes, TagValue};
 
 /// Picard's `PROGRAM_RECORD_ID` and `PROGRAM_GROUP_NAME` defaults
@@ -58,22 +59,6 @@ impl ChainedPgIds {
 /// htsjdk keeps BAM strings as ISO-8859-1 Java strings (see `record::latin1`); invert it.
 fn latin1_bytes(s: &str) -> Vec<u8> {
     s.chars().map(|c| c as u32 as u8).collect()
-}
-
-/// Every `@RG DT` as htsjdk writes it back after parsing the header
-/// (htsjdk/src/main/java/htsjdk/samtools/SAMTextHeaderCodec.java:186; see `run_date`).
-fn rewrite_read_group_run_dates(header: &mut sam::Header) -> Result<(), MarkDupError> {
-    use noodles::sam::header::record::value::map::read_group::tag::PRODUCED_AT;
-    for rg in header.read_groups_mut().values_mut() {
-        if let Some(value) = rg.other_fields_mut().get_mut(&PRODUCED_AT) {
-            let text = record::latin1(value.as_ref());
-            let rewritten = crate::run_date::rewrite_run_date(&text)?;
-            if rewritten != text {
-                *value = rewritten.into_bytes().into();
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Port of picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:132
@@ -137,7 +122,8 @@ fn add_chained_program_records(
 /// (no barcodes, `TAGGING_POLICY=DontTag`, `CLEAR_DT=true`, `REMOVE_*=false`,
 /// `TAG_DUPLICATE_SET_MEMBERS=false`, `ADD_PG_TAG_TO_READS=true`).
 ///
-/// Reads `input` again and writes every record to `output` (a BAM) with:
+/// Reads `input` again and writes it to `output` (a BAM): the header with `run_dates` applied
+/// and the chained `@PG` records added, and every record with:
 /// - metrics: `add_read` for its library, `add_duplicate` when flagged;
 /// - 0x400 set for record indexes in `duplicate_indexes` (ascending) and cleared otherwise;
 /// - `DT` removed;
@@ -156,6 +142,7 @@ pub fn write_marked<I>(
     pg_ids_seen: &[Option<String>],
     libraries: &mut LibraryIdGenerator,
     program: &ProgramInfo,
+    run_dates: &ReadGroupRunDates,
 ) -> Result<Pass2Summary, MarkDupError>
 where
     I: IntoIterator<Item = Result<i64, MarkDupError>>,
@@ -175,7 +162,7 @@ where
         .collect();
 
     let mut out_header = header.clone();
-    rewrite_read_group_run_dates(&mut out_header)?;
+    run_dates.apply(&mut out_header);
     let chained = add_chained_program_records(&mut out_header, pg_ids_seen, program)?;
 
     let out_file = File::create(output).map_err(|source| MarkDupError::PathIo {

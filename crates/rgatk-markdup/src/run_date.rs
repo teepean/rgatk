@@ -18,6 +18,10 @@
 
 use std::fmt::Write as _;
 
+use bstr::BString;
+use noodles::sam;
+use noodles::sam::header::record::value::map::read_group::tag::PRODUCED_AT;
+
 use crate::error::MarkDupError;
 
 const MS_PER_SECOND: i64 = 1000;
@@ -323,6 +327,43 @@ pub fn rewrite_run_date(value: &str) -> Result<String, MarkDupError> {
             .map(|t| tz.to_offset(t).seconds())
             .unwrap_or(0)
     })
+}
+
+/// Every `@RG DT` value of an input header as htsjdk writes it back after parsing the header
+/// (htsjdk/src/main/java/htsjdk/samtools/SAMTextHeaderCodec.java:186), by read group ID.
+///
+/// GATK parses the header when it opens the input, so an unsupported value fails the run before
+/// any record is read; `run` computes this before pass 1 for the same reason and pass 2 applies it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadGroupRunDates {
+    /// (read group ID, rewritten `DT`) for each read group whose `DT` changes.
+    changed: Vec<(BString, BString)>,
+}
+
+impl ReadGroupRunDates {
+    /// Rewrites every read group's `DT` in the process's default time zone (`rewrite_run_date`).
+    pub fn from_header(header: &sam::Header) -> Result<Self, MarkDupError> {
+        let mut changed = Vec::new();
+        for (id, rg) in header.read_groups() {
+            if let Some(value) = rg.other_fields().get(&PRODUCED_AT) {
+                let text = crate::record::latin1(value.as_ref());
+                let rewritten = rewrite_run_date(&text)?;
+                if rewritten != text {
+                    changed.push((id.clone(), BString::from(rewritten.into_bytes())));
+                }
+            }
+        }
+        Ok(ReadGroupRunDates { changed })
+    }
+
+    /// Puts the rewritten values into `header` (the input header pass 2 copies).
+    pub fn apply(&self, header: &mut sam::Header) {
+        for (id, value) in &self.changed {
+            if let Some(rg) = header.read_groups_mut().get_mut(id) {
+                rg.other_fields_mut().insert(PRODUCED_AT, value.clone());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
