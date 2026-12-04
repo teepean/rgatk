@@ -18,4 +18,7 @@ pub enum MarkDupError {
     /// (record conversion) reports this when it meets a non-string `tm`.
     #[error("read {read} has a non-string tm tag")]
     NonStringClippingTag { read: String },
+    /// Output that Java would produce but this port cannot reproduce faithfully.
+    #[error("{0}")]
+    Unsupported(String),
 }

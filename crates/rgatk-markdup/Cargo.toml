@@ -8,3 +8,7 @@ license.workspace = true
 noodles.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
+rgatk-java = { path = "../rgatk-java" }
+
+[dev-dependencies]
+rgatk-compare = { path = "../rgatk-compare" }
