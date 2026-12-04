@@ -5,6 +5,8 @@
 
 pub mod bam;
 pub mod metrics;
+pub mod raw;
 
 pub use bam::{diff_bams, diff_bams_with, BamDiff, BamDiffOptions};
 pub use metrics::diff_metrics;
+pub use raw::{diff_raw_records, RawDiff};
