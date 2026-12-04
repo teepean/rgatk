@@ -4,6 +4,9 @@
 # Per fixture: <f>.sorted.bam (samtools sort of the SAM, the actual GATK input) and, per argset
 # in argsets.tsv: <f>.<argset>.{bam,metrics.txt,exit}.  On non-zero exit only .exit is kept.
 # GATK stderr goes to data/golden-logs/<f>.<argset>.log (git-ignored).
+# With no arguments every stale file in tests/golden/markdup (except README.md) is removed first;
+# with arguments the named fixtures' old outputs are removed before regeneration.
+# Exits non-zero if GATK is unusable, any fixture other than paired_error fails, or paired_error succeeds.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/fixtures/markdup"
@@ -11,25 +14,41 @@ GOLD="$ROOT/tests/golden/markdup"
 LOGS="$ROOT/data/golden-logs"
 mkdir -p "$GOLD" "$LOGS"
 
-if [ $# -gt 0 ]; then fixtures=("$@"); else
-  fixtures=(); for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done
+if ! "$ROOT/scripts/oracle/gatk" --version </dev/null >/dev/null 2>&1; then
+  echo "GATK oracle is not usable (scripts/oracle/gatk --version failed)" >&2
+  exit 1
 fi
 
+if [ $# -gt 0 ]; then
+  fixtures=("$@")
+  for fx in "${fixtures[@]}"; do rm -f "$GOLD/$fx".*; done
+else
+  fixtures=()
+  for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done
+  find "$GOLD" -type f ! -name README.md -delete
+fi
+
+bad=0
 for fx in "${fixtures[@]}"; do
   (cd "$GOLD" && samtools sort -o "$fx.sorted.bam" "../../fixtures/markdup/$fx.sam") || { echo "sort failed: $fx" >&2; exit 1; }
   while IFS=$'\t' read -r name args; do
     [ -z "$name" ] && continue
     out="$GOLD/$fx.$name"
-    rm -f "$out.bam" "$out.metrics.txt" "$out.exit"
     tmp="$(mktemp -d)"
     # shellcheck disable=SC2086
     "$ROOT/scripts/oracle/gatk" MarkDuplicates -I "$GOLD/$fx.sorted.bam" -O "$out.bam" \
       -M "$out.metrics.txt" --TMP_DIR "$tmp" --VALIDATION_STRINGENCY SILENT \
-      --FLOW_MODE true $args >"$LOGS/$fx.$name.log" 2>&1
+      --FLOW_MODE true $args >"$LOGS/$fx.$name.log" 2>&1 </dev/null
     rc=$?
     rm -rf "$tmp"
     echo "$rc" >"$out.exit"
     if [ "$rc" -ne 0 ]; then rm -f "$out.bam" "$out.metrics.txt"; fi
     echo "$fx.$name exit=$rc"
+    if [ "$fx" = paired_error ]; then
+      [ "$rc" -eq 0 ] && { echo "UNEXPECTED: paired_error.$name succeeded" >&2; bad=1; }
+    else
+      [ "$rc" -ne 0 ] && { echo "UNEXPECTED: $fx.$name failed (see $LOGS/$fx.$name.log)" >&2; bad=1; }
+    fi
   done <"$FIX/argsets.tsv"
 done
+exit $bad
