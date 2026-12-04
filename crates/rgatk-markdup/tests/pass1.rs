@@ -403,7 +403,7 @@ fn duplicate_indexes_match_gatk_flags() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 14 * 4);
+    assert_eq!(checked, 15 * 4);
     // guard against a vacuous comparison (307 flagged x 2 RAM settings at the time of writing)
     assert!(
         flagged_total > 100,

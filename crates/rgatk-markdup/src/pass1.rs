@@ -39,7 +39,7 @@ pub fn build_read_ends(
     max_in_ram: usize,
     tmp_dirs: &[PathBuf],
 ) -> Result<Pass1, MarkDupError> {
-    let mut reader = bam::io::Reader::new(File::open(input)?);
+    let mut reader = crate::bam_io::reader(File::open(input)?);
     let header = reader.read_header()?;
     let info = HeaderInfo::new(&header);
     if info.sort_order() != Some(b"coordinate".as_slice()) {

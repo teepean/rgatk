@@ -10,6 +10,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The time zone scripts/oracle/make-markdup-golden.sh runs GATK in (htsjdk writes `@RG DT` in
+/// the JVM's default zone, which Java takes from `TZ`).
+const GOLDEN_TZ: &str = "America/St_Johns";
+
 fn golden_dir() -> PathBuf {
     root().join("tests/golden/markdup")
 }
@@ -74,6 +78,7 @@ fn check(fixture: &str, argset: &str, expected_exit: i32, extra: &[&str]) -> Opt
         .args(["--VALIDATION_STRINGENCY", "SILENT", "--FLOW_MODE", "true"])
         .args(&args)
         .args(extra)
+        .env("TZ", GOLDEN_TZ)
         .output()
         .unwrap();
     let id = format!("{fixture}.{argset}");

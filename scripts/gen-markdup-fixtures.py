@@ -426,6 +426,34 @@ write("existing_pg", header([RG1], EPG), [
     read("p_d", 0, "chr1", 2000, "40M", 30, tags=["PG:Z:MarkDuplicates"]),
 ])
 
+# ---------------------------------------------------------------- run_dates
+# htsjdk re-parses every @RG DT (SAMTextHeaderCodec.parseRGLine, htsjdk DateParser, lenient UTC
+# GregorianCalendar) and writes it back as yyyy-MM-dd'T'HH:mm:ssZ in the JVM's default time zone
+# (golden is generated with TZ=America/St_Johns: -0330 / -0230 DST). Found on real Ultima data:
+# DT:2024-01-11T14:03:56-0800 came out as 2024-01-12T00:03:56+0200 on a machine in EET.
+DTS = [
+    "2024-01-11T14:03:56-0800",        # Ultima form: offset without colon
+    "2024-07-01T12:00:00Z",            # summer: DST offset
+    "2019-03-14",                      # date only: midnight UTC
+    "2024-01-11T14:03:56.789+05:30",   # fraction (dropped), offset with colon
+    "2024-01-11T14:03",                # no seconds, no zone: UTC
+    "2024-01-11T14:03:56+08",          # offset hours only
+    "2024-13-40T25:61:61Z",            # lenient overflow of every field
+    "2024",                            # year only
+    "2024-01-11T14:03:56.5-1",         # one-digit fraction and offset
+    "2024-01-11T14:03Z",               # minutes then Z
+    "1969-12-31T23:59:59.999Z",        # before the epoch: millisecond truncation toward zero
+    "2024-03-10T05:30:00Zjunk",        # anything after Z is ignored
+    "Unknown run date",                # unparseable (no digits): kept verbatim
+]
+RGDT = ["@RG\tID:dt%d\tSM:s1\tLB:lib1\tPL:ULTIMA\tFO:TGCA\tDT:%s" % (i, d)
+        for i, d in enumerate(DTS)]
+write("run_dates", header(RGDT), [
+    read("dt_a", 0, "chr1", 1000, "40M", 30, rg="dt0"),
+    read("dt_b", 0, "chr1", 1000, "40M", 20, rg="dt1"),
+    read("dt_c", 16, "chr1", 3000, "40M", 30, rg="dt2"),
+])
+
 # ---------------------------------------------------------------- paired_error
 write("paired_error", header([RG1]), [
     read("pe_1", 99, "chr1", 1000, "40M", 30, rnext="=", pnext=1100, tlen=140),

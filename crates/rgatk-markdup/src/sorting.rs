@@ -48,20 +48,26 @@ const READ_ENDS_BYTES: usize = 2 + 1 + 4 * 4 + 2 + 2 + 4 + 4 + 2 + 8 + 8;
 
 impl SpillCodec for ReadEnds {
     fn encode(&self, w: &mut impl Write) -> std::io::Result<()> {
-        let mut b = Vec::with_capacity(READ_ENDS_BYTES);
-        b.extend_from_slice(&self.library_id.to_le_bytes());
-        b.push(self.orientation as u8);
-        b.extend_from_slice(&self.read1_reference_index.to_le_bytes());
-        b.extend_from_slice(&self.read1_coordinate.to_le_bytes());
-        b.extend_from_slice(&self.read2_reference_index.to_le_bytes());
-        b.extend_from_slice(&self.read2_coordinate.to_le_bytes());
-        b.extend_from_slice(&self.read_group.to_le_bytes());
-        b.extend_from_slice(&self.tile.to_le_bytes());
-        b.extend_from_slice(&self.x.to_le_bytes());
-        b.extend_from_slice(&self.y.to_le_bytes());
-        b.extend_from_slice(&self.score.to_le_bytes());
-        b.extend_from_slice(&self.read1_index_in_file.to_le_bytes());
-        b.extend_from_slice(&self.read2_index_in_file.to_le_bytes());
+        let mut b = [0u8; READ_ENDS_BYTES];
+        let mut pos = 0;
+        let mut put = |bytes: &[u8]| {
+            b[pos..pos + bytes.len()].copy_from_slice(bytes);
+            pos += bytes.len();
+        };
+        put(&self.library_id.to_le_bytes());
+        put(&[self.orientation as u8]);
+        put(&self.read1_reference_index.to_le_bytes());
+        put(&self.read1_coordinate.to_le_bytes());
+        put(&self.read2_reference_index.to_le_bytes());
+        put(&self.read2_coordinate.to_le_bytes());
+        put(&self.read_group.to_le_bytes());
+        put(&self.tile.to_le_bytes());
+        put(&self.x.to_le_bytes());
+        put(&self.y.to_le_bytes());
+        put(&self.score.to_le_bytes());
+        put(&self.read1_index_in_file.to_le_bytes());
+        put(&self.read2_index_in_file.to_le_bytes());
+        debug_assert_eq!(pos, READ_ENDS_BYTES);
         w.write_all(&b)
     }
 
@@ -100,6 +106,10 @@ impl SpillCodec for ReadEnds {
 type FnCmp<T> = fn(&T, &T) -> Ordering;
 
 /// Sorts items with at most `max_in_ram` held in memory; excess spills to disk.
+///
+/// The comparator must be a total order on distinct items (no two different items compare
+/// equal): runs are sorted with an unstable sort, so ties would come out in arbitrary order.
+/// `compare_md` ends on `read1IndexInFile`, unique per record, and `i64::cmp` is total.
 pub struct ExternalSorter<T: SpillCodec, C: Fn(&T, &T) -> Ordering = FnCmp<T>> {
     max_in_ram: usize,
     tmp_dirs: Vec<PathBuf>,
@@ -162,7 +172,7 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
         let n = self.runs.len();
         let path = self.ensure_dir()?.join(format!("run-{n}.bin"));
         let cmp = &self.cmp;
-        self.buf.sort_by(|a, b| cmp(a, b));
+        self.buf.sort_unstable_by(|a, b| cmp(a, b));
         let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
         // Register before writing so a failed write is still cleaned by the dir drop.
         for item in &self.buf {
@@ -177,7 +187,7 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
     pub fn finish(mut self) -> Result<SortedIter<T, C>, MarkDupError> {
         if self.runs.is_empty() {
             let cmp = &self.cmp;
-            self.buf.sort_by(|a, b| cmp(a, b));
+            self.buf.sort_unstable_by(|a, b| cmp(a, b));
             let items = std::mem::take(&mut self.buf).into_iter();
             return Ok(SortedIter {
                 cmp: self.cmp,

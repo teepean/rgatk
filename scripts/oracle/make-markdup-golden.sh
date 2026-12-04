@@ -8,6 +8,9 @@
 # with arguments the named fixtures' old outputs are removed before regeneration.
 # Exits non-zero if GATK is unusable, any fixture other than paired_error fails, or paired_error succeeds.
 set -uo pipefail
+# htsjdk rewrites @RG DT in the JVM's default time zone (Java reads TZ); the golden test runs
+# rgatk with the same TZ (crates/rgatk/tests/golden.rs GOLDEN_TZ).
+export TZ=America/St_Johns
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/fixtures/markdup"
 GOLD="$ROOT/tests/golden/markdup"

@@ -8,6 +8,8 @@ Regenerate (needs `samtools` on PATH and the GATK oracle from `scripts/oracle/in
     scripts/oracle/make-markdup-golden.sh            # all fixtures
     scripts/oracle/make-markdup-golden.sh basic      # one fixture
 
+The script exports `TZ=America/St_Johns` (only `run_dates` depends on it).
+
 Per fixture: `<f>.sorted.bam` (plain `samtools sort`, the exact GATK input) and per argset
 `<f>.<argset>.{bam,metrics.txt,exit}`. Non-zero `.exit` means no `.bam`/`.metrics.txt`
 (`paired_error`: exit 3, "FLOW_MODE does not support paired reads"). GATK stderr logs go to
@@ -60,6 +62,11 @@ Reads flagged 0x400 by GATK under `wgse` (all other reads are not duplicates). P
   location). Field counts 3/4/6 mean no location: V:1:FC:1:0:0:0, V:...:0x, V:...:0y (tile 0, first in file) are
   flagged and `1:2:3`, `n:1:2:3`, `n:m:1:2:3:4` (-1) are kept.
 - `existing_pg`: p_a, p_c (p_b kept); the new PG ID is allocated around existing `MarkDuplicates`, `MarkDuplicates.1`.
+- `run_dates`: dt_b (dt_a kept). The point is the header: htsjdk re-parses every `@RG DT` and writes it as
+  `yyyy-MM-dd'T'HH:mm:ssZ` in the JVM's default zone, so the golden set is generated with
+  `TZ=America/St_Johns` (set by `make-markdup-golden.sh`; the golden test runs rgatk with the same `TZ`).
+  Covers offsets with/without colon, date-only, year-only, fractions, lenient overflow, pre-epoch truncation,
+  DST, trailing junk after `Z`, and an unparseable value kept verbatim.
 - `paired_error`: no output, exit 3.
 - `empty`: no records; metrics has the header row and a lib1 row of zeros (pre-filled from the @RG).
 
