@@ -22,15 +22,36 @@ pub struct FlowRead<'a> {
     pub alignment_end: i32,
     pub unclipped_start: i32,
     pub unclipped_end: i32,
-    /// Value of the string `tm` tag, if present.
-    pub tm: Option<&'a [u8]>,
+    /// The `tm` tag: absent, a `Z` string, or some other type. A non-string value is only an
+    /// error where Java reads it (`getStringAttribute` throws), see [`FlowRead::tm_value`].
+    pub tm: TmTag<'a>,
     /// Resolved flow order (read group FO, else first @RG with FO).
     pub flow_order: Option<&'a [u8]>,
 }
 
-impl FlowRead<'_> {
+/// Raw state of a record's `tm` tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TmTag<'a> {
+    Absent,
+    String(&'a [u8]),
+    /// Present with a type other than `Z` (including `A`).
+    NonString,
+}
+
+impl<'a> FlowRead<'a> {
     fn name_str(&self) -> String {
         String::from_utf8_lossy(self.name).into_owned()
+    }
+
+    /// htsjdk SAMRecord.getStringAttribute("tm"): throws SAMException for a non-string value.
+    pub fn tm_value(&self) -> Result<Option<&'a [u8]>, MarkDupError> {
+        match self.tm {
+            TmTag::Absent => Ok(None),
+            TmTag::String(v) => Ok(Some(v)),
+            TmTag::NonString => Err(MarkDupError::NonStringClippingTag {
+                read: self.name_str(),
+            }),
+        }
     }
 }
 
@@ -58,16 +79,17 @@ pub fn is_quality_clipped(tm: Option<&[u8]>) -> bool {
 }
 
 // Port of picard/src/main/java/picard/sam/markduplicates/util/ReadEndsForMarkDuplicates.java:97
-pub fn is_single_end_read_known_fragment(r: &FlowRead) -> bool {
-    if r.unmapped || r.paired {
+// Errors (NonStringClippingTag) only for mapped unpaired reads, where Java reads `tm`.
+pub fn is_single_end_read_known_fragment(r: &FlowRead) -> Result<bool, MarkDupError> {
+    Ok(if r.unmapped || r.paired {
         false
-    } else if is_adapter_clipped(r.tm) {
+    } else if is_adapter_clipped(r.tm_value()?) {
         true
     } else if !r.reverse {
         r.alignment_end != r.unclipped_end
     } else {
         r.alignment_start != r.unclipped_start
-    }
+    })
 }
 
 // Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicatesForFlowHelper.java:268
@@ -284,16 +306,18 @@ pub fn read_end_coordinate(
             });
         }
 
+        // First read of `tm` (getStringAttribute): a non-string value throws here in Java.
+        let tm = r.tm_value()?;
         let known_end = if a.q_is_known_end {
-            is_adapter_clipped(r.tm)
+            is_adapter_clipped(tm)
         } else {
-            is_adapter_clipped_with_q(r.tm)
+            is_adapter_clipped_with_q(tm)
         };
         if known_end {
             return Ok(unclipped_coor);
         }
 
-        if !certain && is_quality_clipped(r.tm) {
+        if !certain && is_quality_clipped(tm) {
             return Ok(END_INSIGNIFICANT_VALUE);
         }
     }
@@ -317,7 +341,7 @@ mod tests {
             alignment_end: 149,
             unclipped_start: 95,
             unclipped_end: 154,
-            tm: None,
+            tm: TmTag::Absent,
             flow_order: Some(b"TGCA"),
         }
     }
@@ -350,7 +374,7 @@ mod tests {
     fn no_flow_order_falls_back_to_unclipped() {
         let mut r = read(b"ACGT", b"IIII");
         r.flow_order = None;
-        r.tm = Some(b"Z");
+        r.tm = TmTag::String(b"Z");
         assert_eq!(read_end_coordinate(&r, true, true, &wgse()).unwrap(), 95);
         assert_eq!(read_end_coordinate(&r, false, false, &wgse()).unwrap(), 154);
     }
@@ -359,9 +383,9 @@ mod tests {
     fn known_end_via_tm_a_or_q() {
         let a = FlowArgs::default();
         let mut r = read(b"ACGT", b"IIII");
-        r.tm = Some(b"A");
+        r.tm = TmTag::String(b"A");
         assert_eq!(read_end_coordinate(&r, false, false, &a).unwrap(), 154);
-        r.tm = Some(b"Q");
+        r.tm = TmTag::String(b"Q");
         assert_eq!(read_end_coordinate(&r, false, false, &a).unwrap(), 154);
     }
 
@@ -369,7 +393,7 @@ mod tests {
     fn quality_clipped_end_is_insignificant() {
         let a = FlowArgs::default();
         let mut r = read(b"ACGT", b"IIII");
-        r.tm = Some(b"Z");
+        r.tm = TmTag::String(b"Z");
         assert_eq!(
             read_end_coordinate(&r, false, false, &a).unwrap(),
             END_INSIGNIFICANT_VALUE
@@ -385,13 +409,13 @@ mod tests {
             ..Default::default()
         };
         let mut r = read(b"ACGT", b"IIII");
-        r.tm = Some(b"Q");
+        r.tm = TmTag::String(b"Q");
         // Q alone is not a known end now; Q counts as quality clipped.
         assert_eq!(
             read_end_coordinate(&r, false, false, &a).unwrap(),
             END_INSIGNIFICANT_VALUE
         );
-        r.tm = Some(b"A");
+        r.tm = TmTag::String(b"A");
         assert_eq!(read_end_coordinate(&r, false, false, &a).unwrap(), 154);
     }
 
@@ -530,21 +554,63 @@ mod tests {
     fn known_fragment_rules() {
         let mut r = read(b"ACGT", b"IIII");
         r.unmapped = true;
-        assert!(!is_single_end_read_known_fragment(&r));
+        assert!(!is_single_end_read_known_fragment(&r).unwrap());
         r.unmapped = false;
         r.paired = true;
-        assert!(!is_single_end_read_known_fragment(&r));
+        assert!(!is_single_end_read_known_fragment(&r).unwrap());
         r.paired = false;
-        r.tm = Some(b"A");
-        assert!(is_single_end_read_known_fragment(&r));
-        r.tm = None;
-        assert!(is_single_end_read_known_fragment(&r)); // forward, trailing clip (149 != 154)
+        r.tm = TmTag::String(b"A");
+        assert!(is_single_end_read_known_fragment(&r).unwrap());
+        r.tm = TmTag::Absent;
+        assert!(is_single_end_read_known_fragment(&r).unwrap()); // forward, trailing clip (149 != 154)
         r.alignment_end = 154;
-        assert!(!is_single_end_read_known_fragment(&r));
+        assert!(!is_single_end_read_known_fragment(&r).unwrap());
         r.reverse = true;
-        assert!(is_single_end_read_known_fragment(&r)); // leading clip (100 != 95)
+        assert!(is_single_end_read_known_fragment(&r).unwrap()); // leading clip (100 != 95)
         r.alignment_start = 95;
-        assert!(!is_single_end_read_known_fragment(&r));
+        assert!(!is_single_end_read_known_fragment(&r).unwrap());
+    }
+
+    #[test]
+    fn non_string_tm_errors_only_where_java_reads_it() {
+        let mut r = read(b"ACGT", b"IIII");
+        r.tm = TmTag::NonString;
+        // CLIPPED_END returns before tm is read
+        assert_eq!(read_end_coordinate(&r, true, true, &wgse()).unwrap(), 100);
+        // skip-flows branch (certain) returns before tm is read
+        let skip = FlowArgs {
+            skip_first_n_flows: 2,
+            ..Default::default()
+        };
+        assert!(read_end_coordinate(&r, true, true, &skip).is_ok());
+        // ... but the uncertain end with skip-flows reads tm
+        assert!(matches!(
+            read_end_coordinate(&r, false, false, &skip),
+            Err(MarkDupError::NonStringClippingTag { .. })
+        ));
+        // no flow order: tm never read
+        let mut nofo = r.clone();
+        nofo.flow_order = None;
+        assert_eq!(
+            read_end_coordinate(&nofo, true, true, &FlowArgs::default()).unwrap(),
+            95
+        );
+        // default args with a flow order: tm read
+        assert!(matches!(
+            read_end_coordinate(&r, true, true, &FlowArgs::default()),
+            Err(MarkDupError::NonStringClippingTag { .. })
+        ));
+        // known fragment: unmapped / paired short-circuit before tm
+        r.unmapped = true;
+        assert!(!is_single_end_read_known_fragment(&r).unwrap());
+        r.unmapped = false;
+        r.paired = true;
+        assert!(!is_single_end_read_known_fragment(&r).unwrap());
+        r.paired = false;
+        assert!(matches!(
+            is_single_end_read_known_fragment(&r),
+            Err(MarkDupError::NonStringClippingTag { .. })
+        ));
     }
 
     #[test]
