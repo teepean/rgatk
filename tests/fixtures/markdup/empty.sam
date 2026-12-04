@@ -1,0 +1,4 @@
+@HD	VN:1.6	SO:coordinate
+@SQ	SN:chr1	LN:100000
+@SQ	SN:chr2	LN:100000
+@RG	ID:rg1	SM:s1	LB:lib1	PL:ULTIMA	FO:TGCA
