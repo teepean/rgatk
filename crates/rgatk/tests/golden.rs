@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rgatk_compare::bam::diff_bams;
 use rgatk_compare::metrics::diff_metrics;
+use rgatk_compare::{diff_bams_with, BamDiffOptions};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -97,7 +97,12 @@ fn check(fixture: &str, argset: &str, expected_exit: i32, extra: &[&str]) -> Opt
         return Some(format!("{id}: TMP_DIR not cleaned: {leftovers:?}"));
     }
     let mut problems = Vec::new();
-    let bd = diff_bams(&golden_dir().join(format!("{id}.bam")), &out).unwrap();
+    let bd = diff_bams_with(
+        &golden_dir().join(format!("{id}.bam")),
+        &out,
+        &BamDiffOptions { strict_tags: true },
+    )
+    .unwrap();
     if !bd.is_empty() {
         problems.push(format!(
             "BAM: {} header diffs {:?}; {} record diffs, first: {:?}",

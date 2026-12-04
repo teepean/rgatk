@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 
 use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::record::cigar::op::{Kind, Op};
-use noodles::sam::alignment::record::data::field::Tag;
 use noodles::sam::alignment::record_buf::{Cigar, QualityScores, Sequence};
 use noodles::sam::alignment::RecordBuf;
 use noodles::{bam, sam};
 use rgatk_markdup::args::FlowArgs;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::{run, MarkDupArgs};
+
+const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions { strict_tags: true };
 
 fn golden(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -63,13 +64,35 @@ fn mixed_fixture_matches_gatk_and_reports_counts() {
         let summary = run(&a).unwrap();
         assert_eq!(summary.records_written, 19);
         assert_eq!(summary.duplicates, 5);
-        let d = rgatk_compare::diff_bams(&golden("mixed.wgse.bam"), &a.output).unwrap();
+        let d =
+            rgatk_compare::diff_bams_with(&golden("mixed.wgse.bam"), &a.output, &STRICT).unwrap();
         assert!(d.is_empty(), "{d:?}");
         let m = rgatk_compare::diff_metrics(&golden("mixed.wgse.metrics.txt"), &a.metrics).unwrap();
         assert!(m.is_empty(), "{m:?}");
         assert!(!with_tmp(&a.output).exists());
         assert!(!with_tmp(&a.metrics).exists());
     }
+}
+
+/// If the metrics file cannot be put in place after the BAM was, the BAM is removed again: no
+/// output that looks complete is left on failure.
+#[test]
+fn metrics_rename_failure_removes_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = args(dir.path(), &golden("basic.sorted.bam"), 1000);
+    // A non-empty directory where the metrics file should go: the final rename fails.
+    a.metrics = dir.path().join("metrics_dir");
+    std::fs::create_dir(&a.metrics).unwrap();
+    std::fs::write(a.metrics.join("x"), b"x").unwrap();
+    let err = run(&a).expect_err("must fail");
+    assert!(err.to_string().contains("metrics_dir"), "{err}");
+    assert!(!a.output.exists());
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "metrics_dir")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Controller ruling: an out-of-order mapped pair before the unmapped tail is rejected in
@@ -134,16 +157,17 @@ fn equal_positions_and_unmapped_placed_reads_are_sorted() {
     assert_eq!(run(&a).unwrap().records_written, 4);
 }
 
-/// Pass 2 copies records as raw blocks: missing QUAL, sequence, CIGAR and other tags (with
-/// their BAM types) come through unchanged; only FLAG, DT and PG change.
+/// Pass 2 writes each record as htsjdk does: fixed fields, name, CIGAR, sequence and QUAL
+/// (including missing QUAL) unchanged; FLAG 0x400 per the duplicate set; tags re-encoded by
+/// `BinaryTagCodec` in binary tag-code order, with DT removed and PG chained.
 #[test]
-fn records_pass_through_except_flag_dt_pg() {
+fn records_are_written_as_htsjdk_writes_them() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in.bam");
     write_bam(
         &input,
         "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
-         a\t1280\tchr1\t100\t60\t2S2M\t*\t0\t0\tACGT\t*\tXs:B:s,-1,2\tDT:Z:SQ\tXf:f:1.5\tXh:H:CAFE\n\
+         a\t1280\tchr1\t100\t60\t2S2M\t*\t0\t0\tACGT\t*\tXs:B:s,-1,2\tDT:Z:SQ\tXf:f:1.5\tXh:H:CAFE\tXi:i:300\n\
          u1\t4\t*\t0\t0\t*\t*\t0\t0\tAC\t*\n\
          u2\t4\t*\t0\t0\t*\t*\t0\t0\tAC\t*\tPG:Z:nowhere\n",
     );
@@ -156,32 +180,136 @@ fn records_pass_through_except_flag_dt_pg() {
     };
     let (inp, out) = (read(&input), read(&a.output));
     assert_eq!(out.len(), 3);
-    // a (secondary, so its missing QUAL is never scored): 0x400 cleared, DT gone, PG appended
-    // (a record without PG was seen in pass 1).
+    // a (secondary, so its missing QUAL is never scored): 0x400 cleared.
     assert_eq!(out[0].flags().bits(), 256);
     assert!(out[0].quality_scores().as_ref().is_empty());
     assert_eq!(out[0].sequence(), inp[0].sequence());
     assert_eq!(out[0].cigar(), inp[0].cigar());
-    let tags: Vec<_> = out[0].data().iter().map(|(t, v)| (t, v.clone())).collect();
-    let want: Vec<_> = inp[0]
-        .data()
-        .iter()
-        .filter(|(t, _)| *t != Tag::new(b'D', b'T'))
-        .map(|(t, v)| (t, v.clone()))
-        .chain([(
-            Tag::PROGRAM,
-            noodles::sam::alignment::record_buf::data::field::Value::from("MarkDuplicates"),
-        )])
-        .collect();
-    assert_eq!(tags, want);
+    // Tag-code order PG(0x4750) Xf(0x6658) Xh(0x6858) Xi(0x6958) Xs(0x7358); DT gone; PG added
+    // (a record without PG was seen in pass 1); H -> B:c; i:300 -> s:300.
+    assert_eq!(
+        raw_tags(&a.output)[0],
+        vec![
+            "PG:Z:MarkDuplicates",
+            "Xf:f:1.5",
+            "Xh:B:c[-54, -2]",
+            "Xi:s:300",
+            "Xs:B:s[-1, 2]"
+        ]
+    );
     // u2: pass 1 stops at u1 (the first unplaced record), so u2's PG was never seen and is
     // removed.
-    assert!(out[2].data().get(&Tag::PROGRAM).is_none());
+    assert!(raw_tags(&a.output)[2].is_empty());
     assert!(out[2].quality_scores().as_ref().is_empty());
 }
 
-/// A record whose CIGAR has more than 65535 operations is stored with a `CG` tag; it must come
-/// through pass 2 with the same CIGAR and a single `CG` tag.
+/// Each record's tags as `TAG:type:value`, in stored order, from the raw BAM records.
+fn raw_tags(p: &Path) -> Vec<Vec<String>> {
+    use noodles::sam::alignment::record::data::field::value::Array as A;
+    use noodles::sam::alignment::record::data::field::Value as V;
+    let mut r = bam::io::Reader::new(std::fs::File::open(p).unwrap());
+    r.read_header().unwrap();
+    let mut rec = bam::Record::default();
+    let mut out = Vec::new();
+    while r.read_record(&mut rec).unwrap() != 0 {
+        let mut tags = Vec::new();
+        for f in rec.data().iter() {
+            let (t, v) = f.unwrap();
+            let tv = match v {
+                V::Character(c) => format!("A:{}", c as char),
+                V::Int8(n) => format!("c:{n}"),
+                V::UInt8(n) => format!("C:{n}"),
+                V::Int16(n) => format!("s:{n}"),
+                V::UInt16(n) => format!("S:{n}"),
+                V::Int32(n) => format!("i:{n}"),
+                V::UInt32(n) => format!("I:{n}"),
+                V::Float(x) => format!("f:{x}"),
+                V::String(s) => format!("Z:{s}"),
+                V::Hex(_) => "H".to_string(),
+                V::Array(A::Int8(x)) => {
+                    format!("B:c{:?}", x.iter().map(Result::unwrap).collect::<Vec<_>>())
+                }
+                V::Array(A::Int16(x)) => {
+                    format!("B:s{:?}", x.iter().map(Result::unwrap).collect::<Vec<_>>())
+                }
+                V::Array(A::Int32(x)) => format!("B:i(len {})", x.len()),
+                V::Array(A::UInt32(x)) => format!("B:I(len {})", x.len()),
+                V::Array(_) => "B:other".to_string(),
+            };
+            tags.push(format!("{}:{tv}", String::from_utf8_lossy(t.as_ref())));
+        }
+        out.push(tags);
+    }
+    out
+}
+
+/// Writes a BAM with `header_text` and records given as (name, flag, pos, aux bytes): mapped to
+/// reference 0 with CIGAR 4M, sequence ACGT and qualities 30. Lets tests store repeated tags,
+/// which noodles' record buffers cannot.
+fn write_raw_bam(path: &Path, header_text: &str, records: &[(&str, u16, i32, &[u8])]) {
+    let header: sam::Header = header_text.parse().unwrap();
+    let mut w = bam::io::Writer::new(std::fs::File::create(path).unwrap());
+    w.write_header(&header).unwrap();
+    for (name, flag, pos, aux) in records {
+        let mut b = Vec::new();
+        b.extend_from_slice(&0i32.to_le_bytes()); // ref id
+        b.extend_from_slice(&(pos - 1).to_le_bytes());
+        b.push(name.len() as u8 + 1);
+        b.push(60); // mapq
+        b.extend_from_slice(&4680u16.to_le_bytes()); // bin (not checked)
+        b.extend_from_slice(&1u16.to_le_bytes()); // n_cigar_op
+        b.extend_from_slice(&flag.to_le_bytes());
+        b.extend_from_slice(&4u32.to_le_bytes()); // l_seq
+        b.extend_from_slice(&(-1i32).to_le_bytes());
+        b.extend_from_slice(&(-1i32).to_le_bytes());
+        b.extend_from_slice(&0i32.to_le_bytes());
+        b.extend_from_slice(name.as_bytes());
+        b.push(0);
+        b.extend_from_slice(&(4u32 << 4).to_le_bytes()); // 4M
+        b.extend_from_slice(&[0x12, 0x48]); // ACGT
+        b.extend_from_slice(&[30; 4]);
+        b.extend_from_slice(aux);
+        let inner = w.get_mut();
+        std::io::Write::write_all(inner, &(b.len() as u32).to_le_bytes()).unwrap();
+        std::io::Write::write_all(inner, &b).unwrap();
+    }
+    w.try_finish().unwrap();
+}
+
+/// htsjdk keeps the LAST of repeated tags: pass 1 chains that PG value and pass 2 writes one PG.
+#[test]
+fn repeated_pg_tags_use_the_last_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.bam");
+    write_raw_bam(
+        &input,
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n@PG\tID:pgA\tPN:a\n@PG\tID:pgB\tPN:b\tPP:pgA\n",
+        &[("r1", 0, 100, b"PGZpgA\0XAc\x01PGZpgB\0")],
+    );
+    let a = args(dir.path(), &input, 1000);
+    run(&a).unwrap();
+    assert_eq!(
+        raw_tags(&a.output)[0],
+        vec!["XA:c:1", "PG:Z:MarkDuplicates"]
+    );
+    let mut r = bam::io::Reader::new(std::fs::File::open(&a.output).unwrap());
+    let h = r.read_header().unwrap();
+    let pp: Vec<_> = h
+        .programs()
+        .as_ref()
+        .iter()
+        .filter(|(id, _)| id.as_slice() == b"MarkDuplicates")
+        .filter_map(|(_, m)| {
+            m.other_fields()
+                .get(&noodles::sam::header::record::value::map::program::tag::PREVIOUS_PROGRAM_ID)
+                .map(|v| v.to_string())
+        })
+        .collect();
+    assert_eq!(pp, vec!["pgB".to_string()]);
+}
+
+/// A record whose CIGAR has more than 65535 operations is stored with a `CG` tag; it comes
+/// through pass 2 with the same CIGAR and a single `CG` tag, as htsjdk writes it.
 #[test]
 fn long_cigar_round_trips() {
     let dir = tempfile::tempdir().unwrap();
@@ -218,20 +346,16 @@ fn long_cigar_round_trips() {
 
     let a = args(dir.path(), &input, 1000);
     run(&a).unwrap();
-    let mut r = bam::io::Reader::new(std::fs::File::open(&a.output).unwrap());
-    let h = r.read_header().unwrap();
-    let out: Vec<RecordBuf> = r.record_bufs(&h).map(Result::unwrap).collect();
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].cigar().as_ref(), ops.as_slice());
-    assert!(out[0].data().get(&Tag::new(b'C', b'G')).is_none());
+    // htsjdk (BAMRecordCodec.encode) keeps the sentinel CIGAR and stores the real one in CG as
+    // a signed int array (B:i); noodles' record buffers reject a signed CG, so check raw.
     let mut raw = bam::io::Reader::new(std::fs::File::open(&a.output).unwrap());
     raw.read_header().unwrap();
     let mut rr = bam::Record::default();
     raw.read_record(&mut rr).unwrap();
-    let cg = rr
-        .data()
-        .iter()
-        .filter(|f| f.as_ref().unwrap().0 == Tag::new(b'C', b'G'))
-        .count();
-    assert_eq!(cg, 1, "exactly one CG tag in the stored record");
+    let cigar: Vec<Op> = rr.cigar().iter().map(Result::unwrap).collect();
+    assert_eq!(cigar, ops);
+    assert_eq!(
+        raw_tags(&a.output)[0],
+        vec!["CG:B:i(len 70000)", "PG:Z:MarkDuplicates"]
+    );
 }

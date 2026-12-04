@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 use noodles::sam::alignment::io::Write as _;
 use noodles::{bam, sam};
 
+const STRICT: rgatk_compare::BamDiffOptions = rgatk_compare::BamDiffOptions { strict_tags: true };
+
 fn golden(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/golden/markdup")
@@ -17,6 +19,8 @@ struct Paths {
     out: PathBuf,
     metrics: PathBuf,
     tmp: PathBuf,
+    /// File names in `root` created by the test itself.
+    keep: Vec<String>,
 }
 
 fn paths() -> Paths {
@@ -29,6 +33,7 @@ fn paths() -> Paths {
         metrics: root.join("metrics.txt"),
         tmp,
         root,
+        keep: Vec::new(),
         _dir: dir,
     }
 }
@@ -81,11 +86,18 @@ fn tmp_of(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Asserts no output, metrics or temporary file was left: the work directory holds only what
+/// the test put there (inputs, `tmp/`, pre-existing files).
 fn assert_no_outputs(p: &Paths) {
     for f in [&p.out, &p.metrics] {
         assert!(!f.exists(), "{} exists", f.display());
-        assert!(!tmp_of(f).exists(), "{} exists", tmp_of(f).display());
     }
+    let stray: Vec<String> = std::fs::read_dir(&p.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.') || n.ends_with(".tmp") && !p.keep.contains(n))
+        .collect();
+    assert!(stray.is_empty(), "stray files: {stray:?}");
 }
 
 /// Asserts a usage error: exit 2, the "supports only" message, no outputs.
@@ -106,11 +118,44 @@ fn accepts_wgsextract_argument_list() {
     let input = golden("basic.sorted.bam");
     let o = rgatk(&wgsextract_args(s(&input), &p, &[]));
     assert!(o.status.success(), "stderr: {}", stderr(&o));
-    let d = rgatk_compare::diff_bams(&golden("basic.wgse.bam"), &p.out).unwrap();
+    let d = rgatk_compare::diff_bams_with(&golden("basic.wgse.bam"), &p.out, &STRICT).unwrap();
     assert!(d.is_empty(), "{d:?}");
     let m = rgatk_compare::diff_metrics(&golden("basic.wgse.metrics.txt"), &p.metrics).unwrap();
     assert!(m.is_empty(), "{m:?}");
     assert!(!tmp_of(&p.out).exists() && !tmp_of(&p.metrics).exists());
+    let names: Vec<String> = std::fs::read_dir(&p.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut names = names;
+    names.sort();
+    assert_eq!(names, vec!["metrics.txt", "out.bam", "tmp"]);
+}
+
+/// A user's files named `<output>.tmp` / `<metrics>.tmp` are never truncated or removed.
+#[test]
+fn preexisting_tmp_named_files_are_left_alone() {
+    let input = golden("basic.sorted.bam");
+    for (fixture, ok) in [
+        ("basic.sorted.bam", true),
+        ("paired_error.sorted.bam", false),
+    ] {
+        let mut p = paths();
+        for f in [tmp_of(&p.out), tmp_of(&p.metrics)] {
+            std::fs::write(&f, b"user data").unwrap();
+            p.keep
+                .push(f.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        let inp = if ok { input.clone() } else { golden(fixture) };
+        let o = rgatk(&wgsextract_args(s(&inp), &p, &[]));
+        assert_eq!(o.status.success(), ok, "{fixture}: {}", stderr(&o));
+        for f in [tmp_of(&p.out), tmp_of(&p.metrics)] {
+            assert_eq!(std::fs::read(&f).unwrap(), b"user data", "{}", f.display());
+        }
+        if !ok {
+            assert_no_outputs(&p);
+        }
+    }
 }
 
 #[test]
@@ -126,7 +171,8 @@ fn equals_sign_option_form_is_accepted() {
         "--FLOW_MODE=true",
     ]);
     assert!(o.status.success(), "stderr: {}", stderr(&o));
-    let d = rgatk_compare::diff_bams(&golden("basic.flowdefault.bam"), &p.out).unwrap();
+    let d =
+        rgatk_compare::diff_bams_with(&golden("basic.flowdefault.bam"), &p.out, &STRICT).unwrap();
     assert!(d.is_empty(), "{d:?}");
 }
 

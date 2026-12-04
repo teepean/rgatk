@@ -8,7 +8,7 @@ use noodles::sam::header::record::value::{
     Map,
 };
 use noodles::{bam, sam};
-use rgatk_compare::{diff_bams, diff_metrics};
+use rgatk_compare::{diff_bams, diff_bams_with, diff_metrics, BamDiffOptions};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -131,6 +131,79 @@ fn tag_order_and_int_width_ignored() {
     let r = diff_bams(&pe, &pc).unwrap();
     assert_eq!(r.record_diff_count, 1);
     assert!(r.record_diffs[0].contains("XA"));
+}
+
+#[test]
+fn strict_tags_compare_order_and_type() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let strict = BamDiffOptions { strict_tags: true };
+    let e = vec![rec(
+        "r1",
+        0,
+        10,
+        vec![(b"XA", Value::Int8(5)), (b"XB", Value::from("s"))],
+    )];
+    let pe = write(d.path(), "e.bam", &h, &e);
+    // identical: no diff
+    let same = write(d.path(), "same.bam", &h, &e);
+    assert!(diff_bams_with(&pe, &same, &strict).unwrap().is_empty());
+    // order differs
+    let order = write(
+        d.path(),
+        "order.bam",
+        &h,
+        &[rec(
+            "r1",
+            0,
+            10,
+            vec![(b"XB", Value::from("s")), (b"XA", Value::Int8(5))],
+        )],
+    );
+    let r = diff_bams_with(&pe, &order, &strict).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+    assert!(r.record_diffs[0].contains("aux"), "{r:?}");
+    assert!(diff_bams_with(&pe, &order, &BamDiffOptions::default())
+        .unwrap()
+        .is_empty());
+    // integer type differs (c vs i), same value
+    let width = write(
+        d.path(),
+        "width.bam",
+        &h,
+        &[rec(
+            "r1",
+            0,
+            10,
+            vec![(b"XA", Value::Int32(5)), (b"XB", Value::from("s"))],
+        )],
+    );
+    let r = diff_bams_with(&pe, &width, &strict).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+    assert!(
+        r.record_diffs[0].contains("XA:c:5") && r.record_diffs[0].contains("XA:i:5"),
+        "{r:?}"
+    );
+    assert!(diff_bams(&pe, &width).unwrap().is_empty());
+    // array subtype differs
+    use noodles::sam::alignment::record_buf::data::field::value::Array;
+    let arr = |a: Array| {
+        vec![rec(
+            "r1",
+            0,
+            10,
+            vec![
+                (b"XA", Value::Int8(5)),
+                (b"XB", Value::from("s")),
+                (b"XC", Value::Array(a)),
+            ],
+        )]
+    };
+    let p1 = write(d.path(), "a1.bam", &h, &arr(Array::Int8(vec![1, 2])));
+    let p2 = write(d.path(), "a2.bam", &h, &arr(Array::UInt8(vec![1, 2])));
+    let r = diff_bams_with(&p1, &p2, &strict).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+    assert!(r.record_diffs[0].contains("XC:B:c,1,2"), "{r:?}");
 }
 
 #[test]
