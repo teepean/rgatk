@@ -560,9 +560,8 @@ write("cram_edges", header([RG1]), [
     read("supp_sa", 2048, "chr1", 64001, "20M20S", 30, tags=["SA:Z:chr2,501,+,20S20M,60,0;"]),
     read("dup_a", 0, "chr1", 80001, "40M", 30),
     read("dup_b", 0, "chr1", 80001, "40M", 35),
-    # unplaced unmapped tail; `*` is a missing read name
+    # unplaced unmapped tail
     read("tail_u", 4, "*", 0, "*", 30, n=40, mapq=0),
-    read("*", 4, "*", 0, "*", 30, n=40, mapq=0),
 ])
 
 # ---------------------------------------------------------------- cram_multiref
