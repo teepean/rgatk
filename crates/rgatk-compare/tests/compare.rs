@@ -137,7 +137,7 @@ fn tag_order_and_int_width_ignored() {
 fn strict_tags_compare_order_and_type() {
     let d = tempfile::tempdir().unwrap();
     let h = header("a", None);
-    let strict = BamDiffOptions { strict_tags: true };
+    let strict = BamDiffOptions::STRICT;
     let e = vec![rec(
         "r1",
         0,
@@ -259,4 +259,207 @@ fn metrics_value_change_reported() {
     assert_eq!(diff_metrics(&a, &b).unwrap().len(), 1);
     let c = txt(d.path(), "c", M.trim_end());
     assert!(!diff_metrics(&a, &c).unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// CRAM
+
+fn ref_fa(dir: &Path) -> PathBuf {
+    let p = dir.join("ref.fa");
+    std::fs::write(&p, format!(">chr1\n{}\n", "ACGT".repeat(250))).unwrap();
+    p
+}
+
+fn write_cram(dir: &Path, file: &str, h: &sam::Header, recs: &[RecordBuf]) -> PathBuf {
+    use noodles::fasta;
+    let fa = ref_fa(dir);
+    let reader = fasta::io::indexed_reader::Builder::default()
+        .set_index(fasta::fs::index(&fa).unwrap())
+        .build_from_path(&fa)
+        .unwrap();
+    let repo = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(reader));
+    let p = dir.join(file);
+    let mut w = noodles::cram::io::writer::Builder::default()
+        .set_reference_sequence_repository(repo)
+        .build_from_writer(std::fs::File::create(&p).unwrap());
+    w.write_alignment_header(h).unwrap();
+    for r in recs {
+        w.write_alignment_record(h, r).unwrap();
+    }
+    w.try_finish(h).unwrap();
+    p
+}
+
+fn cram_opts(reference: &Path, strict: bool) -> BamDiffOptions {
+    BamDiffOptions {
+        strict_tags: strict,
+        reference: Some(reference.to_path_buf()),
+        records_only: false,
+    }
+}
+
+/// Mapped 4M reads over `ref_fa` (ACGT repeated): positions 1 and 5 match the reference.
+fn mapped(mut r: RecordBuf) -> RecordBuf {
+    use noodles::sam::alignment::record::cigar::{op::Kind, Op};
+    *r.cigar_mut() = [Op::new(Kind::Match, 4)].into_iter().collect();
+    *r.mapping_quality_mut() = noodles::sam::alignment::record::MappingQuality::new(60);
+    r
+}
+
+fn tagged() -> Vec<RecordBuf> {
+    vec![
+        rec(
+            "r1",
+            0,
+            1,
+            vec![
+                (b"RG", Value::String("rg1".into())),
+                (b"XA", Value::Int32(5)),
+                (b"XB", Value::String("hello".into())),
+            ],
+        ),
+        rec("r2", 0x400, 5, vec![(b"XA", Value::Int32(7))]),
+    ]
+    .into_iter()
+    .map(mapped)
+    .collect()
+}
+
+#[test]
+fn cram_and_bam_with_same_records_have_no_diff() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let b = write(d.path(), "a.bam", &h, &tagged());
+    let c = write_cram(d.path(), "a.cram", &h, &tagged());
+    for strict in [false, true] {
+        let r = diff_bams_with(&b, &c, &cram_opts(&fa, strict)).unwrap();
+        assert_eq!(r.records_compared, 2);
+        assert!(r.is_empty(), "strict={strict}: {r:?}");
+        let r = diff_bams_with(&c, &b, &cram_opts(&fa, strict)).unwrap();
+        assert!(r.is_empty(), "strict={strict}: {r:?}");
+    }
+}
+
+#[test]
+fn cram_flag_change_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let mut changed = tagged();
+    *changed[1].flags_mut() = Flags::from_bits_truncate(0);
+    let e = write_cram(d.path(), "e.cram", &h, &tagged());
+    let a = write_cram(d.path(), "a.cram", &h, &changed);
+    let r = diff_bams_with(&e, &a, &cram_opts(&fa, false)).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+    assert!(r.record_diffs[0].contains("FLAG"), "{r:?}");
+}
+
+#[test]
+fn cram_without_reference_is_error() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let c = write_cram(d.path(), "a.cram", &h, &tagged());
+    let b = write(d.path(), "a.bam", &h, &tagged());
+    let err = diff_bams(&b, &c).unwrap_err();
+    assert!(format!("{err:#}").contains("-R"), "{err:#}");
+}
+
+#[test]
+fn strict_same_format_compares_tag_order() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let swapped = vec![
+        mapped(rec(
+            "r1",
+            0,
+            1,
+            vec![
+                (b"XB", Value::String("hello".into())),
+                (b"XA", Value::Int32(5)),
+                (b"RG", Value::String("rg1".into())),
+            ],
+        )),
+        tagged().remove(1),
+    ];
+    // BAM-BAM: order matters under --strict.
+    let b1 = write(d.path(), "1.bam", &h, &tagged());
+    let b2 = write(d.path(), "2.bam", &h, &swapped);
+    let r = diff_bams_with(&b1, &b2, &BamDiffOptions::STRICT).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+    // BAM-CRAM: the CRAM's own tag order is not meaningful, so the set is compared.
+    let c2 = write_cram(d.path(), "2.cram", &h, &swapped);
+    let r = diff_bams_with(&b1, &c2, &cram_opts(&fa, true)).unwrap();
+    assert!(r.is_empty(), "{r:?}");
+    // CRAM-CRAM: same format, so the order is compared.
+    let c1 = write_cram(d.path(), "1.cram", &h, &tagged());
+    let r = diff_bams_with(&c1, &c2, &cram_opts(&fa, true)).unwrap();
+    assert_eq!(r.record_diff_count, 1, "{r:?}");
+}
+
+#[test]
+fn bytes_mode_rejects_cram() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let b = write(d.path(), "a.bam", &h, &tagged());
+    let c = write_cram(d.path(), "a.cram", &h, &tagged());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bamdiff"))
+        .args(["--bytes", "-R"])
+        .arg(&fa)
+        .arg(&b)
+        .arg(&c)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("BAM"));
+}
+
+#[test]
+fn records_only_ignores_header() {
+    let d = tempfile::tempdir().unwrap();
+    let fa = ref_fa(d.path());
+    let b = write(d.path(), "a.bam", &header("a", None), &tagged());
+    let c = write_cram(
+        d.path(),
+        "a.cram",
+        &header("different", Some("p1")),
+        &tagged(),
+    );
+    let mut o = cram_opts(&fa, false);
+    assert!(!diff_bams_with(&b, &c, &o).unwrap().header_diffs.is_empty());
+    o.records_only = true;
+    assert!(diff_bams_with(&b, &c, &o).unwrap().is_empty());
+}
+
+#[test]
+fn sq_m5_compared_only_when_both_sides_have_it() {
+    let d = tempfile::tempdir().unwrap();
+    let h = header("a", None);
+    let fa = ref_fa(d.path());
+    let b = write(d.path(), "a.bam", &h, &tagged());
+    // noodles adds M5 when writing CRAM; the BAM has none, so no header diff.
+    let c = write_cram(d.path(), "a.cram", &h, &tagged());
+    assert!(diff_bams_with(&b, &c, &cram_opts(&fa, false))
+        .unwrap()
+        .is_empty());
+    // Both have M5 (CRAM-CRAM) and agree: no diff.
+    let c2 = write_cram(d.path(), "b.cram", &h, &tagged());
+    assert!(diff_bams_with(&c, &c2, &cram_opts(&fa, false))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn committed_golden_cram_equals_its_bam_source() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fa = root.join("tests/fixtures/markdup/ref.fa");
+    let cram = root.join("tests/golden/markdup/inputs/mixed.cram");
+    let bam = root.join("tests/golden/markdup/mixed.sorted.bam");
+    let mut o = cram_opts(&fa, true);
+    o.records_only = true;
+    let r = diff_bams_with(&bam, &cram, &o).unwrap();
+    assert!(r.records_compared > 0);
+    assert!(r.is_empty(), "{r:?}");
 }

@@ -1,12 +1,12 @@
 //! BAM comparison: records in file order, header as parsed records.
 
-use anyhow::{Context, Result};
+use crate::alignment::AlignmentReader;
+use anyhow::Result;
+use noodles::sam;
 use noodles::sam::alignment::record_buf::data::field::{value::Array, Value};
-use noodles::sam::alignment::RecordBuf;
-use noodles::{bam, sam};
+use noodles::sam::alignment::{Record, RecordBuf};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Maximum number of record diffs kept in `record_diffs`.
 const MAX_RECORD_DIFFS: usize = 50;
@@ -108,10 +108,11 @@ fn canonical(line: &str) -> (String, String) {
 }
 
 fn diff_headers(e: &sam::Header, a: &sam::Header) -> Result<Vec<String>> {
-    let canon = |h: &sam::Header| -> Result<Vec<(String, String)>> {
-        Ok(header_lines(h)?.iter().map(|l| canonical(l)).collect())
-    };
-    let (ce, ca) = (canon(e)?, canon(a)?);
+    let (mut le, mut la) = (header_lines(e)?, header_lines(a)?);
+    align_m5(&mut le, &mut la);
+    let canon =
+        |ls: &[String]| -> Vec<(String, String)> { ls.iter().map(|l| canonical(l)).collect() };
+    let (ce, ca) = (canon(&le), canon(&la));
     let mut diffs = Vec::new();
     for kind in ["@HD", "@SQ", "@RG", "@PG", "@CO"] {
         let xe: Vec<&String> = ce
@@ -216,36 +217,36 @@ fn diff_record(idx: u64, e: &RecordBuf, a: &RecordBuf, out: &mut BamDiff) {
     }
 }
 
-fn open(
-    p: &Path,
-) -> Result<(
-    bam::io::Reader<noodles::bgzf::io::Reader<File>>,
-    sam::Header,
-)> {
-    let f = File::open(p).with_context(|| format!("opening {}", p.display()))?;
-    let mut r = bam::io::Reader::new(f);
-    let h = r
-        .read_header()
-        .with_context(|| format!("reading header of {}", p.display()))?;
-    Ok((r, h))
-}
-
 /// Comparison options.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BamDiffOptions {
-    /// Compare each record's auxiliary fields as an ordered list including their BAM type codes
-    /// (`XA:c:5` differs from `XA:i:5`, and order matters). Default: compare tag values only.
+    /// Compare each record's auxiliary fields including their type codes (`XA:c:5` differs from
+    /// `XA:i:5`): in stored order when both files have the same format, as a tag-sorted set when
+    /// the formats differ (CRAM decoding places `RG` last). Default: compare tag values only.
     pub strict_tags: bool,
+    /// Reference FASTA, required for CRAM files.
+    pub reference: Option<PathBuf>,
+    /// Compare records only, skipping the header.
+    pub records_only: bool,
 }
 
-/// Compare two BAMs (lenient tags): header, then records in file order.
+impl BamDiffOptions {
+    /// Strict tags, no reference, header compared.
+    pub const STRICT: BamDiffOptions = BamDiffOptions {
+        strict_tags: true,
+        reference: None,
+        records_only: false,
+    };
+}
+
+/// Compare two alignment files (lenient tags): header, then records in file order.
 pub fn diff_bams(expected: &Path, actual: &Path) -> Result<BamDiff> {
     diff_bams_with(expected, actual, &BamDiffOptions::default())
 }
 
-/// The auxiliary fields of a raw record as `TAG:type:value` strings, in stored order, with the
-/// exact BAM type code (`B` arrays as `B:<subtype>,v1,v2`).
-fn strict_tags(r: &bam::Record) -> Result<Vec<String>> {
+/// The auxiliary fields of a record as `TAG:type:value` strings, in stored order, with the exact
+/// type code (`B` arrays as `B:<subtype>,v1,v2`).
+fn strict_tags(r: &dyn Record) -> Result<Vec<String>> {
     use noodles::sam::alignment::record::data::field::value::Array as A;
     use noodles::sam::alignment::record::data::field::Value as V;
     fn arr<T: std::fmt::Display>(
@@ -291,27 +292,54 @@ fn strict_tags(r: &bam::Record) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Compare two BAMs: header, then records in file order.
-pub fn diff_bams_with(expected: &Path, actual: &Path, opts: &BamDiffOptions) -> Result<BamDiff> {
-    let (mut re, he) = open(expected)?;
-    let (mut ra, ha) = open(actual)?;
-    let mut out = BamDiff {
-        header_diffs: diff_headers(&he, &ha)?,
-        ..Default::default()
+/// `@SQ M5` is compared only when both headers carry it for the sequence (noodles adds it when
+/// writing CRAM where GATK adds none): drops `M5:` from `@SQ` lines unless both sides have it.
+fn align_m5(e: &mut [String], a: &mut [String]) {
+    let sq = |l: &String| l.starts_with("@SQ\t");
+    let m5 = |l: &str| -> Option<String> {
+        l.split('\t')
+            .find(|f| f.starts_with("M5:"))
+            .map(str::to_owned)
     };
-    let (mut xe, mut xa) = (bam::Record::default(), bam::Record::default());
+    let strip = |l: &mut String| {
+        *l = l
+            .split('\t')
+            .filter(|f| !f.starts_with("M5:"))
+            .collect::<Vec<_>>()
+            .join("\t");
+    };
+    let ie: Vec<usize> = (0..e.len()).filter(|&i| sq(&e[i])).collect();
+    let ia: Vec<usize> = (0..a.len()).filter(|&i| sq(&a[i])).collect();
+    for (&i, &j) in ie.iter().zip(&ia) {
+        if m5(&e[i]).is_none() || m5(&a[j]).is_none() {
+            strip(&mut e[i]);
+            strip(&mut a[j]);
+        }
+    }
+}
+
+/// Compare two BAM/CRAM files (format by magic): header, then records in file order.
+pub fn diff_bams_with(expected: &Path, actual: &Path, opts: &BamDiffOptions) -> Result<BamDiff> {
+    let reference = opts.reference.as_deref();
+    let mut re = AlignmentReader::open(expected, reference)?;
+    let mut ra = AlignmentReader::open(actual, reference)?;
+    let same_format = re.format() == ra.format();
+    let mut out = BamDiff::default();
+    if !opts.records_only {
+        out.header_diffs = diff_headers(re.header(), ra.header())?;
+    }
     let mut idx = 0u64;
     loop {
-        let ge = re.read_record(&mut xe)? != 0;
-        let ga = ra.read_record(&mut xa)? != 0;
-        match (ge, ga) {
-            (false, false) => break,
-            (true, true) => {
-                let e = RecordBuf::try_from_alignment_record(&he, &xe)?;
-                let a = RecordBuf::try_from_alignment_record(&ha, &xa)?;
+        match (re.next_record()?, ra.next_record()?) {
+            (None, None) => break,
+            (Some(e), Some(a)) => {
                 diff_record(idx, &e, &a, &mut out);
                 if opts.strict_tags {
-                    let (te, ta) = (strict_tags(&xe)?, strict_tags(&xa)?);
+                    let (mut te, mut ta) = (strict_tags(&e)?, strict_tags(&a)?);
+                    if !same_format {
+                        te.sort_unstable();
+                        ta.sort_unstable();
+                    }
                     if te != ta {
                         out.record(format!(
                             "record {idx} ({}): aux fields (strict) expected [{}], actual [{}]",
@@ -323,16 +351,14 @@ pub fn diff_bams_with(expected: &Path, actual: &Path, opts: &BamDiffOptions) -> 
                 }
                 out.records_compared += 1;
             }
-            (true, false) => {
-                let e = RecordBuf::try_from_alignment_record(&he, &xe)?;
+            (Some(e), None) => {
                 out.record(format!(
                     "record count mismatch: actual ended at record {idx}; expected has more (next {})",
                     name(&e)
                 ));
                 break;
             }
-            (false, true) => {
-                let a = RecordBuf::try_from_alignment_record(&ha, &xa)?;
+            (None, Some(a)) => {
                 out.record(format!(
                     "record count mismatch: expected ended at record {idx}; actual has more (next {})",
                     name(&a)

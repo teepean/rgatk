@@ -135,7 +135,10 @@ fn finalized_row(m: &FlowDuplicationMetrics) -> Result<String, MarkDupError> {
         m.unpaired_dups_without_tlen as f64,
         (m.unpaired_reads_examined - m.unpaired_with_tlen) as f64,
     );
-    let rate_with = divide(m.unpaired_dups_with_tlen as f64, m.unpaired_with_tlen as f64);
+    let rate_with = divide(
+        m.unpaired_dups_with_tlen as f64,
+        m.unpaired_with_tlen as f64,
+    );
     let cells = [
         format_metric_long(m.unpaired_with_tlen),
         format_metric_long(m.unpaired_dups_without_tlen),
@@ -166,7 +169,10 @@ pub fn write_metrics_file(
 ) -> Result<(), MarkDupError> {
     let mut out = String::new();
     // printHeaders: two StringHeaders (command line, start time)
-    for line in [command_line.to_string(), format!("Started on: {started_on}")] {
+    for line in [
+        command_line.to_string(),
+        format!("Started on: {started_on}"),
+    ] {
         out.push_str("## htsjdk.samtools.metrics.StringHeader\n# ");
         out.push_str(&line);
         out.push('\n');
@@ -209,7 +215,10 @@ mod tests {
 
     fn data_row(text: &str) -> Vec<String> {
         let l: Vec<&str> = text.lines().collect();
-        let i = l.iter().position(|x| x.starts_with("UNPAIRED_WITH_TLEN")).unwrap();
+        let i = l
+            .iter()
+            .position(|x| x.starts_with("UNPAIRED_WITH_TLEN"))
+            .unwrap();
         l[i + 1].split('\t').map(str::to_owned).collect()
     }
 
@@ -220,7 +229,10 @@ mod tests {
         m.add_read(true, false, false, false, false);
         assert_eq!((m.unmapped_reads, m.unpaired_with_tlen), (1, 0));
         m.add_read(false, true, false, false, true); // secondary known fragment still counts
-        assert_eq!((m.secondary_or_supplementary_rds, m.unpaired_with_tlen), (1, 1));
+        assert_eq!(
+            (m.secondary_or_supplementary_rds, m.unpaired_with_tlen),
+            (1, 1)
+        );
         m.add_read(false, false, false, false, true);
         m.add_read(false, false, true, true, false); // mate unmapped -> unpaired
         assert_eq!((m.unpaired_reads_examined, m.unpaired_with_tlen), (2, 2));
@@ -231,7 +243,11 @@ mod tests {
         d.add_duplicate(false, false, false, false, true);
         d.add_duplicate(false, false, true, true, false);
         assert_eq!(
-            (d.unpaired_read_duplicates, d.unpaired_dups_with_tlen, d.unpaired_dups_without_tlen),
+            (
+                d.unpaired_read_duplicates,
+                d.unpaired_dups_with_tlen,
+                d.unpaired_dups_without_tlen
+            ),
             (2, 1, 1)
         );
         d.add_duplicate(false, false, true, false, true);
@@ -271,7 +287,10 @@ mod tests {
 
     #[test]
     fn pairs_are_rejected() {
-        let m = FlowDuplicationMetrics { read_pairs_examined: 2, ..Default::default() };
+        let m = FlowDuplicationMetrics {
+            read_pairs_examined: 2,
+            ..Default::default()
+        };
         let dir = tempfile::tempdir().unwrap();
         assert!(write_metrics_file(&dir.path().join("m"), "c", "s", vec![m]).is_err());
     }
@@ -289,7 +308,10 @@ mod tests {
     fn parse_golden(name: &str) -> Vec<FlowDuplicationMetrics> {
         let text = std::fs::read_to_string(golden(name)).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        let hdr = lines.iter().position(|l| l.starts_with("UNPAIRED_WITH_TLEN")).unwrap();
+        let hdr = lines
+            .iter()
+            .position(|l| l.starts_with("UNPAIRED_WITH_TLEN"))
+            .unwrap();
         let cols: Vec<&str> = lines[hdr].split('\t').collect();
         let mut out = vec![];
         for l in &lines[hdr + 1..] {
@@ -320,8 +342,14 @@ mod tests {
     fn metrics_file_matches_golden_layout() {
         let dir = tempfile::tempdir().unwrap();
         for stem in [
-            "basic.wgse", "libraries.wgse", "empty.wgse", "tm_tags.wgse", "mixed.wgse",
-            "qcfail.wgse", "strands.endquality", "clipping.flowdefault",
+            "basic.wgse",
+            "libraries.wgse",
+            "empty.wgse",
+            "tm_tags.wgse",
+            "mixed.wgse",
+            "qcfail.wgse",
+            "strands.endquality",
+            "clipping.flowdefault",
         ] {
             let name = format!("{stem}.metrics.txt");
             let metrics = parse_golden(&name);

@@ -63,14 +63,26 @@ mod tests {
     #[test]
     fn pg_single_null_seen() {
         let out = chain_pg_ids(&s(&["bwa"]), &[None], "MarkDuplicates");
-        assert_eq!(out, vec![NewPg { id: "MarkDuplicates".into(), previous: None }]);
+        assert_eq!(
+            out,
+            vec![NewPg {
+                id: "MarkDuplicates".into(),
+                previous: None
+            }]
+        );
     }
 
     #[test]
     fn pg_collides_with_existing() {
         // taken = {bwa, MarkDuplicates}; counter starts at 2.
         let out = chain_pg_ids(&s(&["bwa", "MarkDuplicates"]), &[None], "MarkDuplicates");
-        assert_eq!(out, vec![NewPg { id: "MarkDuplicates.2".into(), previous: None }]);
+        assert_eq!(
+            out,
+            vec![NewPg {
+                id: "MarkDuplicates.2".into(),
+                previous: None
+            }]
+        );
     }
 
     #[test]
@@ -118,7 +130,13 @@ mod tests {
             ]
         );
         // Duplicate seen entries are deduplicated like a HashSet.
-        let dup = [seen[0].clone(), seen[1].clone(), None, seen[0].clone(), None];
+        let dup = [
+            seen[0].clone(),
+            seen[1].clone(),
+            None,
+            seen[0].clone(),
+            None,
+        ];
         assert_eq!(chain_pg_ids(&existing, &dup, "MarkDuplicates").len(), 3);
     }
 }

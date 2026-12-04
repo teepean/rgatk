@@ -2,21 +2,35 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn usage() -> ExitCode {
-    eprintln!("usage: bamdiff [--strict] [--bytes] EXPECTED ACTUAL");
-    eprintln!("  --strict  compare aux fields as an ordered list including BAM type codes");
-    eprintln!("  --bytes   compare every record's raw decompressed bytes instead of parsed fields");
+    eprintln!("usage: bamdiff [--strict] [--bytes] [--records-only] [-R ref.fa] EXPECTED ACTUAL");
+    eprintln!("  EXPECTED and ACTUAL are BAM or CRAM files (detected by magic)");
+    eprintln!(
+        "  --strict        compare aux fields including type codes (in order for two files of"
+    );
+    eprintln!("                  one format, as a tag-sorted set when the formats differ)");
+    eprintln!("  --bytes         compare every record's raw decompressed bytes (BAM only)");
+    eprintln!("  --records-only  skip the header comparison");
+    eprintln!("  -R ref.fa       reference FASTA, required for CRAM files");
     ExitCode::from(2)
 }
 
 fn run() -> anyhow::Result<ExitCode> {
     let mut strict = false;
     let mut bytes = false;
+    let mut records_only = false;
+    let mut reference: Option<std::path::PathBuf> = None;
     let mut paths = Vec::new();
-    for a in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--strict" => strict = true,
             "--bytes" => bytes = true,
-            s if s.starts_with("--") => return Ok(usage()),
+            "--records-only" => records_only = true,
+            "-R" => match args.next() {
+                Some(r) => reference = Some(r.into()),
+                None => return Ok(usage()),
+            },
+            s if s.starts_with('-') && s.len() > 1 => return Ok(usage()),
             _ => paths.push(a),
         }
     }
@@ -25,6 +39,14 @@ fn run() -> anyhow::Result<ExitCode> {
     }
     let (e, a) = (Path::new(&paths[0]), Path::new(&paths[1]));
     if bytes {
+        for p in [e, a] {
+            if rgatk_compare::detect_format(p)? != rgatk_compare::AlignmentFormat::Bam {
+                anyhow::bail!(
+                    "--bytes compares BAM files only; {} is not a BAM",
+                    p.display()
+                );
+            }
+        }
         let d = rgatk_compare::diff_raw_records(e, a)?;
         for l in &d.diffs {
             println!("{l}");
@@ -47,6 +69,8 @@ fn run() -> anyhow::Result<ExitCode> {
     }
     let opts = rgatk_compare::BamDiffOptions {
         strict_tags: strict,
+        reference,
+        records_only,
     };
     let d = rgatk_compare::diff_bams_with(e, a, &opts)?;
     for l in &d.header_diffs {
