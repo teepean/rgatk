@@ -61,7 +61,13 @@ mod tests {
 
     #[test]
     fn unclipped_start_end_with_soft_and_hard_clips() {
-        let c = [(HardClip, 2), (SoftClip, 3), (Match, 10), (SoftClip, 4), (HardClip, 1)];
+        let c = [
+            (HardClip, 2),
+            (SoftClip, 3),
+            (Match, 10),
+            (SoftClip, 4),
+            (HardClip, 1),
+        ];
         assert_eq!(unclipped_start(100, &c), 95);
         let end = alignment_end(100, &c);
         assert_eq!(end, 109);
@@ -70,7 +76,15 @@ mod tests {
 
     #[test]
     fn reference_length_ops() {
-        let c = [(Match, 5), (Insertion, 2), (Deletion, 3), (Skip, 4), (SequenceMatch, 1), (SequenceMismatch, 1), (Pad, 9)];
+        let c = [
+            (Match, 5),
+            (Insertion, 2),
+            (Deletion, 3),
+            (Skip, 4),
+            (SequenceMatch, 1),
+            (SequenceMismatch, 1),
+            (Pad, 9),
+        ];
         assert_eq!(reference_length(&c), 14);
     }
 }
