@@ -4,6 +4,13 @@
 pub enum MarkDupError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// An I/O error on a named file or directory.
+    #[error("{action} {}: {source}", path.display())]
+    PathIo {
+        action: &'static str,
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("BAM error: {0}")]
     Bam(String),
     /// Java would throw ArrayIndexOutOfBoundsException reading base qualities.
@@ -22,8 +29,8 @@ pub enum MarkDupError {
     /// (`read` is htsjdk SAMRecord.toString()).
     #[error("FLOW_MODE does not support paired reads. offending read: {read}")]
     PairedReadInFlowMode { read: String },
-    /// The input is not coordinate sorted (header `SO`, or a placed/mapped record after the
-    /// unplaced unmapped tail).
+    /// The input is not coordinate sorted (header `SO`, a placed/mapped record after the
+    /// unplaced unmapped tail, or placed records out of (reference, position) order).
     #[error("input is not coordinate sorted: {detail}")]
     NotCoordinateSorted { detail: String },
     /// A tag Java reads with getStringAttribute / a `(String)` cast has another type.

@@ -5,3 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+clap.workspace = true
+rgatk-markdup = { path = "../rgatk-markdup" }
+
+[dev-dependencies]
+noodles.workspace = true
+tempfile.workspace = true
+rgatk-compare = { path = "../rgatk-compare" }

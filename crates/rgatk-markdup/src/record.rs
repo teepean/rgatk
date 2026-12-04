@@ -2,15 +2,18 @@
 use std::collections::HashMap;
 use std::io;
 
+use bstr::BStr;
 use noodles::bam;
+use noodles::core::Position;
 use noodles::sam;
 use noodles::sam::alignment::record::cigar::op::Kind as CigarOp;
 use noodles::sam::alignment::record::data::field::{Tag, Value};
+use noodles::sam::alignment::record::Flags;
 use noodles::sam::header::record::value::map::header::tag as hd_tag;
 use noodles::sam::header::record::value::map::read_group::tag as rg_tag_key;
 
 use crate::error::MarkDupError;
-use crate::flow::{FlowRead, TmTag};
+use crate::flow::{self, FlowRead, TmTag};
 use crate::geometry;
 
 const TM: Tag = Tag::new(b't', b'm');
@@ -136,17 +139,69 @@ impl HeaderInfo {
     }
 }
 
+/// The BAM record accessors the helpers below use, so they work on both `bam::Record`
+/// (pass 1, read through noodles) and `bam::RecordRef` (pass 2, raw blocks).
+pub trait BamRecord {
+    fn flags(&self) -> Flags;
+    fn name(&self) -> Option<&BStr>;
+    fn reference_sequence_id(&self) -> Option<io::Result<usize>>;
+    fn mate_reference_sequence_id(&self) -> Option<io::Result<usize>>;
+    fn alignment_start(&self) -> Option<io::Result<Position>>;
+    fn cigar(&self) -> bam::record::Cigar<'_>;
+    fn sequence(&self) -> bam::record::Sequence<'_>;
+    /// Empty when BAM marks the qualities missing.
+    fn quality_scores(&self) -> bam::record::QualityScores<'_>;
+    fn data(&self) -> bam::record::Data<'_>;
+}
+
+macro_rules! impl_bam_record {
+    ($t:ty) => {
+        impl BamRecord for $t {
+            fn flags(&self) -> Flags {
+                <$t>::flags(self)
+            }
+            fn name(&self) -> Option<&BStr> {
+                <$t>::name(self)
+            }
+            fn reference_sequence_id(&self) -> Option<io::Result<usize>> {
+                <$t>::reference_sequence_id(self)
+            }
+            fn mate_reference_sequence_id(&self) -> Option<io::Result<usize>> {
+                <$t>::mate_reference_sequence_id(self)
+            }
+            fn alignment_start(&self) -> Option<io::Result<Position>> {
+                <$t>::alignment_start(self)
+            }
+            fn cigar(&self) -> bam::record::Cigar<'_> {
+                <$t>::cigar(self)
+            }
+            fn sequence(&self) -> bam::record::Sequence<'_> {
+                <$t>::sequence(self)
+            }
+            fn quality_scores(&self) -> bam::record::QualityScores<'_> {
+                <$t>::quality_scores(self)
+            }
+            fn data(&self) -> bam::record::Data<'_> {
+                <$t>::data(self)
+            }
+        }
+    };
+}
+
+impl_bam_record!(bam::Record);
+impl_bam_record!(bam::RecordRef<'_>);
+
 fn bam_err(e: io::Error) -> MarkDupError {
     MarkDupError::Bam(e.to_string())
 }
 
 /// htsjdk getReadName: BAM stores a missing name as "*".
-pub fn read_name(rec: &bam::Record) -> &[u8] {
+pub fn read_name(rec: &impl BamRecord) -> &[u8] {
     rec.name().map(|n| n.as_ref()).unwrap_or(b"*")
 }
 
 /// htsjdk getReferenceIndex (-1 when unset).
-pub fn reference_index(rec: &bam::Record) -> Result<i32, MarkDupError> {
+pub fn reference_index(rec: &impl BamRecord) -> Result<i32, MarkDupError> {
     match rec.reference_sequence_id().transpose().map_err(bam_err)? {
         Some(i) => Ok(i as i32),
         None => Ok(-1),
@@ -154,7 +209,7 @@ pub fn reference_index(rec: &bam::Record) -> Result<i32, MarkDupError> {
 }
 
 /// htsjdk getMateReferenceIndex (-1 when unset).
-pub fn mate_reference_index(rec: &bam::Record) -> Result<i32, MarkDupError> {
+pub fn mate_reference_index(rec: &impl BamRecord) -> Result<i32, MarkDupError> {
     match rec
         .mate_reference_sequence_id()
         .transpose()
@@ -166,7 +221,7 @@ pub fn mate_reference_index(rec: &bam::Record) -> Result<i32, MarkDupError> {
 }
 
 /// htsjdk getAlignmentStart (0 when unset).
-pub fn alignment_start(rec: &bam::Record) -> Result<i32, MarkDupError> {
+pub fn alignment_start(rec: &impl BamRecord) -> Result<i32, MarkDupError> {
     match rec.alignment_start().transpose().map_err(bam_err)? {
         Some(p) => Ok(usize::from(p) as i32),
         None => Ok(0),
@@ -175,7 +230,7 @@ pub fn alignment_start(rec: &bam::Record) -> Result<i32, MarkDupError> {
 
 /// A `Z` tag read as Java does with getStringAttribute / `(String) getAttribute`:
 /// `Ok(None)` if absent, an error if present with another type.
-fn string_tag(rec: &bam::Record, tag: Tag) -> Result<Option<&[u8]>, MarkDupError> {
+fn string_tag(rec: &impl BamRecord, tag: Tag) -> Result<Option<&[u8]>, MarkDupError> {
     match rec.data().get(&tag) {
         None => Ok(None),
         Some(Err(e)) => Err(bam_err(e)),
@@ -189,18 +244,18 @@ fn string_tag(rec: &bam::Record, tag: Tag) -> Result<Option<&[u8]>, MarkDupError
 
 /// The record's `RG` value (htsjdk `(String) rec.getAttribute("RG")`; a non-string value is an
 /// error, as Java's cast / getStringAttribute throw).
-pub fn rg_tag(rec: &bam::Record) -> Result<Option<&[u8]>, MarkDupError> {
+pub fn rg_tag(rec: &impl BamRecord) -> Result<Option<&[u8]>, MarkDupError> {
     string_tag(rec, Tag::READ_GROUP)
 }
 
 /// The record's `PG` value as Java sees it (htsjdk getStringAttribute("PG")). htsjdk decodes BAM
 /// strings one byte per char (StringUtil.bytesToString), i.e. as ISO-8859-1.
-pub fn pg_tag(rec: &bam::Record) -> Result<Option<String>, MarkDupError> {
+pub fn pg_tag(rec: &impl BamRecord) -> Result<Option<String>, MarkDupError> {
     Ok(pg_tag_bytes(rec)?.map(latin1))
 }
 
 /// Raw bytes of the record's `PG` value (see [`pg_tag`]).
-pub fn pg_tag_bytes(rec: &bam::Record) -> Result<Option<&[u8]>, MarkDupError> {
+pub fn pg_tag_bytes(rec: &impl BamRecord) -> Result<Option<&[u8]>, MarkDupError> {
     string_tag(rec, Tag::PROGRAM)
 }
 
@@ -209,7 +264,7 @@ pub fn latin1(b: &[u8]) -> String {
     b.iter().map(|&c| c as char).collect()
 }
 
-fn tm_tag(rec: &bam::Record) -> Result<TmTag<'_>, MarkDupError> {
+fn tm_tag(rec: &impl BamRecord) -> Result<TmTag<'_>, MarkDupError> {
     match rec.data().get(&TM) {
         None => Ok(TmTag::Absent),
         Some(Err(e)) => Err(bam_err(e)),
@@ -219,7 +274,7 @@ fn tm_tag(rec: &bam::Record) -> Result<TmTag<'_>, MarkDupError> {
 }
 
 /// htsjdk SAMRecord.toString(), used in Picard error messages.
-pub fn describe(rec: &bam::Record, info: &HeaderInfo) -> Result<String, MarkDupError> {
+pub fn describe(rec: &impl BamRecord, info: &HeaderInfo) -> Result<String, MarkDupError> {
     let mut s = String::from_utf8_lossy(read_name(rec)).into_owned();
     let flags = rec.flags();
     if flags.is_segmented() {
@@ -247,7 +302,7 @@ pub fn describe(rec: &bam::Record, info: &HeaderInfo) -> Result<String, MarkDupE
     Ok(s)
 }
 
-fn collect_cigar(rec: &bam::Record, out: &mut Vec<(CigarOp, u32)>) -> Result<(), MarkDupError> {
+fn collect_cigar(rec: &impl BamRecord, out: &mut Vec<(CigarOp, u32)>) -> Result<(), MarkDupError> {
     out.clear();
     for op in rec.cigar().iter() {
         let op = op.map_err(bam_err)?;
@@ -278,7 +333,7 @@ impl RecordScratch {
     /// - flow order resolved from the header (read group FO, else first @RG with FO).
     pub fn flow_read<'a>(
         &'a mut self,
-        rec: &'a bam::Record,
+        rec: &'a impl BamRecord,
         info: &'a HeaderInfo,
     ) -> Result<FlowRead<'a>, MarkDupError> {
         let flags = rec.flags();
@@ -314,5 +369,48 @@ impl RecordScratch {
             tm: tm_tag(rec)?,
             flow_order,
         })
+    }
+
+    /// htsjdk-record form of
+    /// picard/src/main/java/picard/sam/markduplicates/util/ReadEndsForMarkDuplicates.java:97
+    /// (`isSingleEndReadKnownFragment`), as pass 2 calls it on every record: decodes only what
+    /// that function reads (CIGAR, positions and `tm` are needed for mapped unpaired reads only).
+    pub fn is_single_end_read_known_fragment(
+        &mut self,
+        rec: &impl BamRecord,
+    ) -> Result<bool, MarkDupError> {
+        let flags = rec.flags();
+        let unmapped = flags.is_unmapped();
+        let paired = flags.is_segmented();
+        // Unmapped or paired reads return false before any other field is read.
+        let (start, end, unclipped_start, unclipped_end) = if unmapped || paired {
+            (0, 0, 0, 0)
+        } else {
+            collect_cigar(rec, &mut self.cigar)?;
+            let start = alignment_start(rec)?;
+            let end = geometry::alignment_end(start, &self.cigar);
+            (
+                start,
+                end,
+                geometry::unclipped_start(start, &self.cigar),
+                geometry::unclipped_end(end, &self.cigar),
+            )
+        };
+        let r = FlowRead {
+            name: read_name(rec),
+            reverse: flags.is_reverse_complemented(),
+            qc_fail: flags.is_qc_fail(),
+            unmapped,
+            paired,
+            bases: &[],
+            quals: &[],
+            alignment_start: start,
+            alignment_end: end,
+            unclipped_start,
+            unclipped_end,
+            tm: tm_tag(rec)?,
+            flow_order: None,
+        };
+        flow::is_single_end_read_known_fragment(&r)
     }
 }
