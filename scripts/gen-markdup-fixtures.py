@@ -14,6 +14,17 @@ def seq(n, k=0):
     return "".join("ACGT"[(i + k) % 4] for i in range(n))
 
 
+def mk(prefix, n, suffix=""):
+    """prefix + ACGT cycle (no homopolymer joins) + suffix, total length n."""
+    mid = n - len(prefix) - len(suffix)
+    assert mid >= 0
+    k = 0
+    while "ACGT"[k % 4] == (prefix[-1] if prefix else "") or \
+            (suffix and "ACGT"[(k + mid - 1) % 4] == suffix[0]):
+        k += 1
+    return prefix + "".join("ACGT"[(i + k) % 4] for i in range(mid)) + suffix
+
+
 def qlen(c):
     n, num = 0, ""
     for ch in c:
@@ -71,7 +82,6 @@ def write(name, hdr, reads):
 def runq(s, first, inner, rev=False):
     """Per-base quals: the first base of each homopolymer in the *synthesis*
     direction (left for forward, right for reverse) gets `first`, others `inner`."""
-    out = []
     idx = range(len(s) - 1, -1, -1) if rev else range(len(s))
     q = [0] * len(s)
     last = None
@@ -110,6 +120,14 @@ write("strands", header([RG1]), [
     # forward, same start, ends 5 apart (forward counterpart of s_b)
     read("s_e1", 0, "chr1", 5000, "40M", 30),
     read("s_e2", 0, "chr1", 5000, "45M", 35),
+    # orientation only: reverse alignment END (6000) == forward alignment START (6000).
+    # Never dups; under flowdefault (read1 only) nothing but orientation separates them.
+    read("s_f_fwd", 0, "chr1", 6000, "40M", 30),
+    read("s_f_rev", 16, "chr1", 5961, "40M", 35),
+    # same with clips: unclipped reverse end == unclipped forward start (7000);
+    # aligned coordinates differ (7005 vs 6995)
+    read("s_g_fwd", 0, "chr1", 7005, "5S35M", 30),
+    read("s_g_rev", 16, "chr1", 6961, "35M5S", 35),
 ])
 
 # ---------------------------------------------------------------- ends
@@ -126,6 +144,19 @@ write("ends", header([RG1]), [
     # starts differ by 2, same end 6039
     read("e_t0", 0, "chr1", 6000, "40M", 30),
     read("e_t2", 0, "chr1", 6002, "38M", 35),
+    # FLOW_SKIP_FIRST_N_FLOWS 2 (variants): same start 8000 and end, different first homopolymers.
+    # Skipping 2 flows moves the (certain) start by the length of the first hmers: 8006, 8002, 8004, 8008
+    # -> separate groups under variants (start uncertainty 1), one dup set otherwise.
+    read("k_t5g", 0, "chr1", 8000, "40M", 30, s=mk("TTTTTG", 40)),   # T5 G1 -> +6
+    read("k_tg", 0, "chr1", 8000, "40M", 31, s=mk("TGC", 40)),       # T1 G1 -> +2
+    read("k_a4", 0, "chr1", 8000, "40M", 32, s=mk("AAAAC", 40)),     # leading A (3 flows past T): +4
+    read("k_g8", 0, "chr1", 8000, "40M", 33, s=mk("GGGGGGGGT", 40)), # leading G (1 flow past T): +8
+    # different starts, equal skipped start (8503): dups only under variants
+    read("k_w1", 0, "chr1", 8500, "40M", 30, s=mk("TTG", 40)),       # +3
+    read("k_w2", 0, "chr1", 8501, "39M", 35, s=mk("TG", 39)),        # +2
+    # reverse: skipping runs from the 3' end of the alignment. same start, ends 9039 vs 9038, skipped end 9036
+    read("k_r1", 16, "chr1", 9000, "40M", 30, s=mk("", 40, "CGTT")),  # T2 G1 -> -3
+    read("k_r2", 16, "chr1", 9000, "39M", 35, s=mk("", 39, "CGT")),   # T1 G1 -> -2
 ])
 
 # ---------------------------------------------------------------- clipping
@@ -161,6 +192,9 @@ write("no_flow_order", header([RGNOFO]), [
     # reverse: unclipped 3000..3039 for both, aligned ends differ
     read("n_c1", 16, "chr1", 3000, "35M5S", 30),
     read("n_c2", 16, "chr1", 3000, "40M", 35),
+    # orientation only: unclipped reverse end == unclipped forward start (7000)
+    read("n_d_fwd", 0, "chr1", 7005, "5S35M", 30),
+    read("n_d_rev", 16, "chr1", 6961, "35M5S", 35),
 ])
 
 # ---------------------------------------------------------------- tm_tags
@@ -168,26 +202,36 @@ def tmread(name, flag, pos, cigar, q, tm):
     return read(name, flag, "chr1", pos, cigar, q, tags=([] if tm is None else ["tm:Z:" + tm]))
 
 tm = []
-for fl, base in ((0, 1000), (16, 2000)):
-    p = "f" if fl == 0 else "r"
+# same start/end set; Z has the HIGHEST quality so it loses only through the insignificant-end score of -1
+for fl, base, p in ((0, 1000, "f"), (16, 2000, "r")):
     tm += [
         tmread("t_%s_A" % p, fl, base, "40M", 30, "A"),
         tmread("t_%s_Q" % p, fl, base, "40M", 31, "Q"),
-        tmread("t_%s_Z" % p, fl, base, "40M", 32, "Z"),
         tmread("t_%s_AQ" % p, fl, base, "40M", 33, "AQ"),
         tmread("t_%s_none" % p, fl, base, "40M", 34, None),
+        tmread("t_%s_Z" % p, fl, base, "40M", 40, "Z"),
         tmread("t_%s_none44" % p, fl, base + (0 if fl == 0 else -4), "44M", 36, None),
     ]
+# uncertain end differs from the set's (fwd end / rev start): joins the set only if the end is insignificant
+tm += [
+    tmread("t_f_Zend", 0, 1000, "36M", 40, "Z"),     # end 1035, tm Z -> insignificant under end-quality/variants
+    tmread("t_f_Qend", 0, 1000, "37M", 40, "Q"),     # end 1036: known end (endquality) vs insignificant (variants)
+    tmread("t_r_Zend", 16, 2004, "36M", 40, "Z"),    # start 2004 (end 2039)
+    tmread("t_r_Qend", 16, 2003, "37M", 40, "Q"),    # start 2003 (end 2039)
+]
 # clipped reads: tm decides whether the unclipped end is used; aligned coords differ
 tm += [
     tmread("t_f_clipA", 0, 3000, "35M5S", 30, "A"),    # aligned end 3034, unclipped 3039
-    tmread("t_f_clipZ", 0, 3000, "35M5S", 31, "Z"),    # end insignificant under end-quality args
+    tmread("t_f_clipZ", 0, 3000, "35M5S", 40, "Z"),    # end insignificant under end-quality args
     tmread("t_f_plain", 0, 3000, "40M", 35, None),     # end 3039
     tmread("t_r_clipA", 16, 4005, "5S35M", 30, "A"),   # aligned start 4005, unclipped 4000
-    tmread("t_r_clipZ", 16, 4005, "5S35M", 31, "Z"),
+    tmread("t_r_clipZ", 16, 4005, "5S35M", 40, "Z"),
     tmread("t_r_plain", 16, 4000, "40M", 35, None),
-    tmread("t_f_clipQ", 0, 5000, "35M5S", 30, "Q"),
+    # Q + clipping: endquality (Q known end -> unclipped 5039) keeps clipQ; variants (Q insignificant) keeps plain2
+    tmread("t_f_clipQ", 0, 5000, "35M5S", 40, "Q"),
     tmread("t_f_plain2", 0, 5000, "40M", 35, None),
+    tmread("t_r_clipQ", 16, 4505, "5S35M", 40, "Q"),   # unclipped start 4500
+    tmread("t_r_plain2", 16, 4500, "40M", 35, None),
 ]
 write("tm_tags", header([RG1]), tm)
 
@@ -240,6 +284,37 @@ quals += [
     read("u_k_14", 0, "chr1", 6000, "40M", 14, s=seq(40, 2)),
     read("u_k_15", 0, "chr1", 6000, "40M", 15, s=seq(40, 2)),   # keeper
 ]
+# threshold too low (counting qual-14 bases): P would score 560 > Q's 200; correct scores 0 vs 200
+quals += [
+    read("u_m_all14", 0, "chr1", 7000, "40M", 14, s=seq(40, 3)),
+    read("u_m_ten20", 0, "chr1", 7000, "40M", [20] * 10 + [2] * 30, s=seq(40, 3)),   # keeper: 200
+]
+# threshold too high (> 15): all-15 read scores 600, other 200; wrong threshold gives 0 vs 200
+quals += [
+    read("u_n_all15", 0, "chr1", 7500, "40M", 15, s=seq(40, 1)),                      # keeper: 600
+    read("u_n_ten20", 0, "chr1", 7500, "40M", [20] * 10 + [2] * 30, s=seq(40, 1)),    # 200
+]
+# FLOW_END_QUALITY_STRATEGY: a homopolymer crossing the 10-base window pulls in the quality beyond it.
+# Head: G-run at idx 7..12 with qual 5 at idx 11. e_hp (first in file) scores min=5; e_nohp has the same
+# quals but no run, so the low base is outside the window: min=40 and it must win.
+hq = [40] * 40
+hq[11] = 5
+hs = seq(40)[:7] + "GGGGGG" + seq(40)[13:]
+hs = hs[:13] + ("T" if hs[13] == "G" else hs[13]) + hs[14:]
+quals += [
+    read("u_e_hphead", 0, "chr1", 9000, "40M", hq, s=hs),
+    read("u_e_nohphead", 0, "chr1", 9000, "40M", hq, s=seq(40)),                # keeper under endquality
+]
+# Tail: run at idx 27..32 (window is idx 30..39), low qual at idx 28
+tq = [40] * 40
+tq[28] = 5
+ts = seq(40)[:27] + "CCCCCC" + seq(40)[33:]
+ts = ts[:26] + ("A" if ts[26] == "C" else ts[26]) + ts[27:]
+ts = ts[:33] + ("T" if ts[33] == "C" else ts[33]) + ts[34:]
+quals += [
+    read("u_e_hptail", 0, "chr1", 9500, "40M", tq, s=ts),
+    read("u_e_nohptail", 0, "chr1", 9500, "40M", tq, s=seq(40)),                # keeper under endquality
+]
 write("quals", header([RG1]), quals)
 
 # ---------------------------------------------------------------- mixed
@@ -269,7 +344,7 @@ mx = [
     read("m_u3", 4 + 1024, "*", 0, "*", 30, n=40, mapq=0, tags=["PG:Z:pgA"]),
     read("m_u4", 4, "*", 0, "*", 30, n=40, mapq=0, tags=["PG:Z:pgC", "DT:Z:LB"]),
 ]
-# unmapped reads carry no RG so keep them realistic: give rg to the placed ones only
+# every read, including the unmapped ones, carries RG:Z:rg1
 write("mixed", header([RG1], PGS), mx)
 
 # ---------------------------------------------------------------- libraries
@@ -301,9 +376,21 @@ rn = [
     nm("A:1:FC:1:1101:200:300", 1000, 30),   # 7 fields
     nm("B:1:FC:1:1101:100:300", 1000, 30),
     nm("C:1:FC:1:1101:100:200", 1000, 30),   # smallest -> keeper
-    # 5-field name, tile 5, versus 7-field tile 1101
-    nm("M:1101:5:6:7", 2000, 30),            # tile 5, x 6, y 7 -> keeper
+    # 5-field name M (tile 2000) is first in the file; 7-field D (tile 1101) is last and must win by tile.
+    # A parser that rejects 5-field names would give M tile -1 and keep M.
+    nm("M:1:2000:6:7", 2000, 30),
     nm("D:1:FC:1:1101:1:1", 2000, 30),
+    # the brief's 5-field style name; 5-field parse gives tile 5, x 6, y 7
+    nm("E:1:FC:1:6:1:1", 2500, 30),
+    nm("M:1101:5:6:7", 2500, 30),            # keeper (tile 5 < 6)
+    # field counts other than 5 and 7 mean "no location" (-1,-1,-1): the odd-named read comes second in
+    # the file and wins only if it is NOT parsed (a parsed tile 1 would lose to tile 0)
+    nm("V:1:FC:1:0:0:0", 9000, 30),
+    nm("1:2:3", 9000, 30),                   # 3 fields
+    nm("V:1:FC:1:0:0:0x", 9100, 30),
+    nm("n:1:2:3", 9100, 30),                 # 4 fields
+    nm("V:1:FC:1:0:0:0y", 9200, 30),
+    nm("n:m:1:2:3:4", 9200, 30),             # 6 fields
     # tile overflow: 65537 -> short 1 sorts before tile 2
     nm("T:1:FC:1:2:5:5", 3000, 30),
     nm("T:1:FC:1:65537:5:5", 3000, 30),
