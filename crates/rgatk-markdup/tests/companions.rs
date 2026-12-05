@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use md5::{Digest, Md5};
 use rgatk_compare::{check_index, diff_bams_with, BamDiffOptions};
 use rgatk_markdup::args::FlowArgs;
-use rgatk_markdup::companions::{index_path, md5_path, Md5Writer};
+use rgatk_markdup::cancel::CancelFlag;
+use rgatk_markdup::companions::{index_path, md5_path, write_index, Md5Writer};
+use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::output::OutputFormat;
 use rgatk_markdup::{run, MarkDupArgs};
 
@@ -274,6 +276,52 @@ fn failed_run_leaves_no_companions() {
         let mut expected = vec![index_name, "tmp".to_string()];
         expected.sort();
         assert_eq!(names_in(dir.path()), expected, "{ext}");
+    }
+}
+
+/// Cancelling while the index is built (`write_index` polls the flag per BAM record batch and
+/// per CRAM container) stops with `Interrupted`. A run cancelled then leaves no output, index,
+/// MD5 file, metrics or temporary file, as one cancelled during pass 2 does.
+#[test]
+fn cancel_during_indexing_leaves_nothing() {
+    let reference = rgatk_markdup::reference::open(&test_reference()).unwrap();
+    for (ext, format) in [("bam", OutputFormat::Bam), ("cram", OutputFormat::Cram)] {
+        // The indexer itself: a cancelled flag stops it before it writes anything.
+        let dir = tempfile::tempdir().unwrap();
+        let a = args(dir.path(), &bam_input("mixed"), ext);
+        run(&a).unwrap();
+        let cancel = CancelFlag::new();
+        cancel.cancel();
+        let dst = dir.path().join("index");
+        let err =
+            write_index(&a.output, format, Some(&reference), &dst, &cancel).expect_err("cancelled");
+        assert!(matches!(err, MarkDupError::Interrupted), "{ext}: {err}");
+        assert!(!dst.exists(), "{ext}");
+        // Not cancelled: the same call writes a good index.
+        write_index(
+            &a.output,
+            format,
+            Some(&reference),
+            &dst,
+            &CancelFlag::new(),
+        )
+        .unwrap();
+        let problems = check_index(&a.output, &dst, Some(&test_reference())).unwrap();
+        assert!(problems.is_empty(), "{ext}: {problems:?}");
+
+        // A whole run whose flag is set when indexing starts: everything is removed.
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = args(dir.path(), &bam_input("mixed"), ext);
+        a.create_index = true;
+        a.create_md5_file = true;
+        let flag = a.cancel.clone();
+        rgatk_markdup::companions::set_index_start_hook(Some(Box::new(move || flag.cancel())));
+        let res = run(&a);
+        rgatk_markdup::companions::set_index_start_hook(None);
+        let err = res.expect_err("cancelled while indexing");
+        assert!(matches!(err, MarkDupError::Interrupted), "{ext}: {err}");
+        assert_eq!(names_in(dir.path()), ["tmp"], "{ext}");
+        assert!(names_in(&dir.path().join("tmp")).is_empty(), "{ext}");
     }
 }
 

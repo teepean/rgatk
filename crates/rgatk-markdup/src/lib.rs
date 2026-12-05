@@ -332,7 +332,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
 
     // CREATE_INDEX: htsjdk builds the index while writing and writes it when the writer closes
     // (BAMFileWriter.java:111-115, SAMFileWriterFactory.java:650-660); rgatk indexes the finished
-    // output.
+    // output, polling `args.cancel` as it reads.
     if let Some((tmp, _)) = &index {
         args.cancel.check()?;
         companions::write_index(
@@ -340,8 +340,8 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
             output_format,
             reference.as_ref(),
             tmp.path(),
+            &args.cancel,
         )?;
-        args.cancel.check()?;
     }
     // Md5CalculatingOutputStream.close (htsjdk/src/main/java/htsjdk/samtools/util/Md5CalculatingOutputStream.java:113-122):
     // the digest alone, no newline.
