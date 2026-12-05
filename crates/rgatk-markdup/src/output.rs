@@ -421,11 +421,14 @@ impl RecordSink for CramSink {
         let CramState::Open(mut out) = std::mem::replace(&mut self.state, CramState::Failed) else {
             return Err(MarkDupError::Cram("header written twice".to_string()));
         };
-        // A repository of its own: adding the missing `M5`s loads every contig without one, and
-        // they are freed with it.
+        // The missing `M5`s are added first, streamed (`Reference::add_missing_md5s`), so the
+        // writer loads no contig for them; it only meets (and fails on) an `@SQ` without `M5`
+        // whose contig is not in the FASTA, with a repository of its own.
+        let mut with_md5s = header.clone();
+        self.reference.add_missing_md5s(&mut with_md5s)?;
         let repository = self.reference.new_repository()?;
         cram_writer(repository, &mut out.file)
-            .write_alignment_header(header)
+            .write_alignment_header(&with_md5s)
             .map_err(cram_write_error)?;
         let header = header.clone();
         let eof = eof_container()?;

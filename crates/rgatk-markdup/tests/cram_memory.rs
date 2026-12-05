@@ -7,6 +7,8 @@
 //! - Every large reallocation of container decoding is `allocator::per_container` work, which
 //!   the rgatk binary's allocator does as allocate, copy, free (see `allocator`).
 //! - CRAM output batches are not each grown from an empty buffer (`output::CramSink`).
+//! - The header's `@SQ M5`s are checked, and missing ones added for CRAM output, by streaming
+//!   each contig through the digest: a few buffers, not the contig.
 //!
 //! A counting global allocator measures every thread's allocations, so the tests take turns
 //! (`SERIAL`).
@@ -16,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 
+use md5::{Digest, Md5};
 use noodles::core::Position;
 use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::record::cigar::{op::Kind, Op};
@@ -320,4 +323,102 @@ fn cram_output_batches_are_not_grown_from_empty() {
         after_first, 0,
         "{after_first} large reallocations on the writing thread after the first batch"
     );
+}
+
+/// The `M5` (lower-case hex MD5 of the upper-cased bases) of each of `CONTIGS`, from the whole
+/// contigs as CRAM decoding loads them.
+fn contig_md5s(reference: &Reference) -> Vec<String> {
+    let repository = reference.new_repository().unwrap();
+    CONTIGS
+        .iter()
+        .map(|name| {
+            let sequence = repository.get(name.as_bytes()).unwrap().unwrap();
+            let bases: &[u8] = sequence.as_ref().as_ref();
+            Md5::digest(bases)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        })
+        .collect()
+}
+
+/// `header()` with `M5` on every `@SQ`.
+fn header_with_md5s(md5s: &[String]) -> sam::Header {
+    let sq = CONTIGS
+        .iter()
+        .zip(md5s)
+        .map(|(n, m5)| format!("@SQ\tSN:{n}\tLN:{CONTIG_LEN}\tM5:{m5}\n"))
+        .collect::<String>();
+    format!("@HD\tVN:1.6\tSO:coordinate\n{sq}").parse().unwrap()
+}
+
+/// Checking the header's `M5`s streams each contig: well under one contig live (a 12 MB contig
+/// read whole would be 12-24 MB). A wrong `M5` is still found and named.
+#[test]
+fn verifying_header_md5s_streams_contigs() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let reference = reference::open(&write_reference(dir.path())).unwrap();
+    let md5s = contig_md5s(&reference);
+    let header = header_with_md5s(&md5s);
+    let (verified, peak) = peak_during(|| reference.verify_header_md5s(&header));
+    verified.unwrap();
+    assert!(
+        peak <= 1 << 20,
+        "verifying two {CONTIG_LEN}-base contigs peaked at {peak} live bytes"
+    );
+    let mut wrong = md5s.clone();
+    wrong[1] = "0".repeat(32);
+    let err = reference
+        .verify_header_md5s(&header_with_md5s(&wrong))
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("big2") && err.to_string().contains(&md5s[1]),
+        "{err}"
+    );
+}
+
+/// Writing a CRAM header whose `@SQ`s have no `M5` adds them by streaming each contig (not by
+/// loading every contig, as noodles' writer does for a missing `M5`), with the values noodles
+/// computes.
+#[test]
+fn missing_header_md5s_are_streamed() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let reference = reference::open(&write_reference(dir.path())).unwrap();
+    let md5s = contig_md5s(&reference);
+    let path = dir.path().join("header.cram");
+    let mut sink = create_sink(
+        std::fs::File::create(&path).unwrap(),
+        OutputFormat::Cram,
+        Some(&reference),
+        None,
+        Threads::new(1).unwrap(),
+        &CancelFlag::new(),
+    )
+    .unwrap();
+    let header = header();
+    let (written, peak) = peak_during(|| sink.write_header(&header));
+    written.unwrap();
+    sink.finish().unwrap();
+    // The noodles writer made for the header allocates its 10,240 record slots (about 2.8 MB)
+    // whatever the contigs; a contig loaded whole would add 12-24 MB.
+    assert!(
+        peak <= 4 << 20,
+        "writing a header over two {CONTIG_LEN}-base contigs without M5 peaked at {peak} live bytes"
+    );
+    let mut reader = cram::io::Reader::new(std::fs::File::open(&path).unwrap());
+    let read = reader.read_header().unwrap();
+    let got: Vec<String> = read
+        .reference_sequences()
+        .values()
+        .map(|sq| {
+            let m5 = sq
+                .other_fields()
+                .get(&sam::header::record::value::map::reference_sequence::tag::MD5_CHECKSUM)
+                .expect("M5 added");
+            String::from_utf8_lossy(m5.as_ref()).into_owned()
+        })
+        .collect();
+    assert_eq!(got, md5s);
 }

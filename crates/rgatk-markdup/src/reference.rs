@@ -129,7 +129,9 @@ impl Reference {
     ///   such a FASTA would decode wrong bases.
     ///
     /// Contigs only in the FASTA, and `@SQ`s without `M5` missing from it, are allowed (decoding a
-    /// read on such a contig fails, `UppercaseContigs`). Reads one contig into memory at a time.
+    /// read on such a contig fails, `UppercaseContigs`). Each contig is streamed through the
+    /// digest (`streamed_md5`), never held whole: reading hs37d5's 86 contigs whole peaked at
+    /// 1.4 GB.
     pub fn verify_header_md5s(&self, header: &sam::Header) -> Result<(), MarkDupError> {
         let by_name: HashMap<&[u8], &fai::Record> = self
             .index
@@ -175,10 +177,7 @@ impl Reference {
                         .map_err(|e| self.read_error(e))?,
                 ),
             };
-            let contig = reader
-                .query(&Region::new(name, ..))
-                .map_err(|e| self.read_error(e))?;
-            let actual = hex(&normalized_md5(contig.sequence().as_ref()));
+            let actual = hex(&streamed_md5(reader, name).map_err(|e| self.read_error(e))?);
             let expected = String::from_utf8_lossy(m5.as_ref()).to_ascii_lowercase();
             if actual != expected {
                 return Err(mismatch(format!(
@@ -186,6 +185,41 @@ impl Reference {
                     self.path.display()
                 )));
             }
+        }
+        Ok(())
+    }
+
+    /// Adds `M5` to every `@SQ` of `header` without one whose contig is in the FASTA, streaming
+    /// the contig through the digest (`streamed_md5`). The value is what noodles' CRAM writer
+    /// would add (noodles-cram io/writer/header.rs:58-80: lower-case hex of the same digest,
+    /// appended to the `@SQ`'s fields), but noodles loads every such contig whole into one
+    /// repository first (3.3 GB for hs37d5); with every `M5` present it loads none. `@SQ`s whose
+    /// contig is not in the FASTA are left for the writer to fail on, as before.
+    pub fn add_missing_md5s(&self, header: &mut sam::Header) -> Result<(), MarkDupError> {
+        let in_fasta: std::collections::HashSet<&[u8]> = self
+            .index
+            .as_ref()
+            .iter()
+            .map(|r| r.name().as_ref())
+            .collect();
+        let mut reader = None;
+        for (name, sq) in header.reference_sequences_mut() {
+            let name: &[u8] = name.as_ref();
+            if sq.other_fields().contains_key(&sq_key::MD5_CHECKSUM) || !in_fasta.contains(name) {
+                continue;
+            }
+            let reader = match &mut reader {
+                Some(r) => r,
+                None => reader.insert(
+                    fasta::io::indexed_reader::Builder::default()
+                        .set_index(self.index.clone())
+                        .build_from_path(&self.path)
+                        .map_err(|e| self.read_error(e))?,
+                ),
+            };
+            let md5 = streamed_md5(reader, name).map_err(|e| self.read_error(e))?;
+            sq.other_fields_mut()
+                .insert(sq_key::MD5_CHECKSUM, hex(&md5).into());
         }
         Ok(())
     }
@@ -200,21 +234,68 @@ impl Reference {
 }
 
 /// The `M5` digest (SAM spec 1.3: "All characters outside of the inclusive range 33 ('!') to
-/// 126 ('~') are stripped out and all lowercase characters are converted to uppercase").
-fn normalized_md5(sequence: &[u8]) -> [u8; 16] {
-    let mut hasher = Md5::new();
-    let mut buf = Vec::with_capacity(1 << 16);
-    for chunk in sequence.chunks(1 << 16) {
-        buf.clear();
-        buf.extend(
-            chunk
-                .iter()
-                .filter(|b| (b'!'..=b'~').contains(*b))
-                .map(u8::to_ascii_uppercase),
-        );
-        hasher.update(&buf);
+/// 126 ('~') are stripped out and all lowercase characters are converted to uppercase"), fed in
+/// pieces.
+struct NormalizedMd5 {
+    hasher: Md5,
+    buf: Vec<u8>,
+}
+
+impl NormalizedMd5 {
+    fn new() -> Self {
+        NormalizedMd5 {
+            hasher: Md5::new(),
+            buf: Vec::with_capacity(1 << 16),
+        }
     }
-    hasher.finalize().into()
+
+    fn update(&mut self, bases: &[u8]) {
+        for chunk in bases.chunks(1 << 16) {
+            self.buf.clear();
+            self.buf.extend(
+                chunk
+                    .iter()
+                    .filter(|b| (b'!'..=b'~').contains(*b))
+                    .map(u8::to_ascii_uppercase),
+            );
+            self.hasher.update(&self.buf);
+        }
+    }
+
+    fn finalize(self) -> [u8; 16] {
+        self.hasher.finalize().into()
+    }
+}
+
+#[cfg(test)]
+fn normalized_md5(sequence: &[u8]) -> [u8; 16] {
+    let mut digest = NormalizedMd5::new();
+    digest.update(sequence);
+    digest.finalize()
+}
+
+/// The `M5` digest of contig `name`, its bases read as `UppercaseContigs` reads them (from the
+/// `.fai` offset to the next definition line or the end of the file, line ends dropped) and fed
+/// to the digest one buffered line at a time: a few buffers live, whatever the contig's size.
+fn streamed_md5<R>(reader: &mut fasta::io::IndexedReader<R>, name: &[u8]) -> io::Result<[u8; 16]>
+where
+    R: BufRead + Seek,
+{
+    let offset = reader.index().query(&Region::new(name, ..))?;
+    reader.get_mut().seek(SeekFrom::Start(offset))?;
+    let mut fasta = fasta::io::Reader::new(reader.get_mut());
+    let mut bases = fasta.sequence_reader();
+    let mut digest = NormalizedMd5::new();
+    loop {
+        let chunk = bases.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let n = chunk.len();
+        digest.update(chunk);
+        bases.consume(n);
+    }
+    Ok(digest.finalize())
 }
 
 fn hex(bytes: &[u8]) -> String {
