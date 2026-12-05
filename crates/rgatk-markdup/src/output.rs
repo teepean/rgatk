@@ -162,6 +162,7 @@ pub fn create_sink(
                 }),
                 batch: Vec::new(),
                 batch_records: 0,
+                batch_capacity: 0,
                 current: None,
             }))
         }
@@ -221,6 +222,11 @@ struct CramSink {
     /// The records of the batch being filled, each preceded by its `block_size`.
     batch: Vec<u8>,
     batch_records: usize,
+    /// The largest batch so far, in bytes: a new batch's buffer is allocated with this capacity
+    /// rather than grown from empty for every batch (see `allocator`: on macOS the blocks freed
+    /// by such growth stayed resident; 173 MB peak RSS instead of 66 MB at one thread for
+    /// 600,000 150-base reads, BAM to CRAM).
+    batch_capacity: usize,
     /// The reference of the current run of batches (-1: unplaced reads), its repository and
     /// whether its contig was loaded (see `input::Containers`: a run of batches on one contig
     /// shares a repository; a batch starting on another reference starts a new one).
@@ -354,6 +360,7 @@ impl CramSink {
         if self.batch_records == 0 {
             return Ok(());
         }
+        self.batch_capacity = self.batch_capacity.max(self.batch.len());
         let records = std::mem::take(&mut self.batch);
         self.batch_records = 0;
         // The first record's reference: bytes 4..8 (after its block_size). A record too short to
@@ -396,6 +403,9 @@ impl CramSink {
         }
         let block_size = u32::try_from(block.len())
             .map_err(|_| MarkDupError::Bam("record too large for BAM".to_string()))?;
+        if self.batch.capacity() == 0 {
+            self.batch.reserve_exact(self.batch_capacity);
+        }
         self.batch.extend_from_slice(&block_size.to_le_bytes());
         self.batch.extend_from_slice(block);
         self.batch_records += 1;

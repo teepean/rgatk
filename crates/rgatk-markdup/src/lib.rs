@@ -1,4 +1,5 @@
 //! rgatk-markdup: Picard 3.4.0 MarkDuplicates, flow mode, coordinate-sorted BAM or CRAM input.
+pub mod allocator;
 pub mod args;
 pub mod bam_io;
 pub mod cancel;
