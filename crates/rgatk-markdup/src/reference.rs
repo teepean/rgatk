@@ -2,7 +2,7 @@
 //! sequence repository CRAM decoding reads from, and the check of the header's `@SQ` lines
 //! (`LN`, `M5`) against it.
 use std::collections::HashMap;
-use std::io::{self, BufRead, Seek};
+use std::io::{self, BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
@@ -109,7 +109,13 @@ impl Reference {
             .set_index(self.index.clone())
             .build_from_path(&self.path)
             .map_err(|e| self.read_error(e))?;
-        Ok(fasta::Repository::new(UppercaseContigs { reader }))
+        let file_len = std::fs::metadata(&self.path)
+            .map_err(|e| self.read_error(e))?
+            .len();
+        Ok(fasta::Repository::new(UppercaseContigs {
+            reader,
+            file_len,
+        }))
     }
 
     /// Checks the header's `@SQ` lines against the FASTA, in header order, and stops at the first
@@ -220,8 +226,37 @@ fn hex(bytes: &[u8]) -> String {
 /// htsjdk/src/main/java/htsjdk/samtools/cram/ref/ReferenceSource.java:128-138 (`addToCache`:
 /// `StringUtil.toUpperCase` of every byte). A contig missing from the FASTA is an error, not
 /// noodles' panic on a missing sequence.
+///
+/// The bases are read as noodles' `IndexedReader::query` of the whole contig reads them (from the
+/// `.fai` offset to the next definition line or the end of the file, line ends dropped), into a
+/// buffer of the `.fai` length and upper-cased in place: `fasta::Repository::get` clones what this
+/// returns, so a contig is held twice while it loads, and a buffer grown by doubling (`query`)
+/// or an upper-cased copy would add up to one more contig (250 MB for hs37d5's chr1).
 struct UppercaseContigs<R> {
     reader: fasta::io::IndexedReader<R>,
+    /// The FASTA's size: bounds the buffer a corrupt `.fai` length could ask for.
+    file_len: u64,
+}
+
+impl<R> UppercaseContigs<R>
+where
+    R: BufRead + Seek,
+{
+    fn read_contig(&mut self, name: &[u8]) -> io::Result<Vec<u8>> {
+        let index = self.reader.index();
+        let offset = index.query(&Region::new(name, ..))?;
+        let length = index
+            .as_ref()
+            .iter()
+            .find(|r| r.name() == name)
+            .map_or(0, fai::Record::length);
+        let capacity = usize::try_from(length.min(self.file_len)).unwrap_or(0);
+        self.reader.get_mut().seek(SeekFrom::Start(offset))?;
+        let mut bases = Vec::with_capacity(capacity);
+        self.reader.read_sequence(&mut bases)?;
+        bases.make_ascii_uppercase();
+        Ok(bases)
+    }
 }
 
 impl<R> fasta::repository::Adapter for UppercaseContigs<R>
@@ -229,21 +264,21 @@ where
     R: BufRead + Seek + Send + Sync,
 {
     fn get(&mut self, name: &[u8]) -> Option<io::Result<fasta::Record>> {
-        let record = match self.reader.query(&Region::new(name, ..)) {
-            Ok(r) => r,
-            Err(e) => {
-                return Some(Err(io::Error::new(
-                    e.kind(),
-                    format!("reference contig {}: {e}", String::from_utf8_lossy(name)),
-                )))
-            }
-        };
-        let bases = record.sequence().as_ref();
-        if !bases.iter().any(u8::is_ascii_lowercase) {
-            return Some(Ok(record));
-        }
-        let upper: fasta::record::Sequence = bases.iter().map(u8::to_ascii_uppercase).collect();
-        Some(Ok(fasta::Record::new(record.definition().clone(), upper)))
+        Some(
+            self.read_contig(name)
+                .map(|bases| {
+                    fasta::Record::new(
+                        fasta::record::Definition::new(name, None),
+                        fasta::record::Sequence::from(bases),
+                    )
+                })
+                .map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("reference contig {}: {e}", String::from_utf8_lossy(name)),
+                    )
+                }),
+        )
     }
 }
 

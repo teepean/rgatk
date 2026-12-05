@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use noodles::{bgzf, cram, fasta, sam};
 
@@ -155,17 +155,15 @@ pub fn open_input(
                 header: Arc::clone(&shared),
                 reference: reference.clone(),
                 current: None,
+                last_large: None,
                 done: false,
             };
             let decode_path = path.to_path_buf();
-            let decoded = ordered_iter(
-                threads,
-                cancel.clone(),
-                containers,
-                move |(container, repository)| {
-                    decode_container(&decode_path, &shared, &container, &repository)
-                },
-            );
+            let decoded = ordered_iter(threads, cancel.clone(), containers, move |pending| {
+                let run = pending.run();
+                run.load(&shared);
+                decode_container(&decode_path, &shared, &pending.container, &run.repository)
+            });
             Ok(OpenedInput {
                 header,
                 blocks: Box::new(CramBlocks {
@@ -229,38 +227,156 @@ impl RecordBlocks for CramBlocks {
     }
 }
 
-/// A CRAM's containers in file order, each with the reference repository to decode it with.
+/// A CRAM's containers in file order, each with the run it belongs to (`Pending`).
 ///
 /// fasta::Repository keeps every contig it loads until cleared, and a coordinate-sorted CRAM has
 /// runs of containers on one contig: the containers of a run share one repository, and a
-/// container on another reference (or on several) gets a new one, so the contigs of a run are
-/// dropped once its containers are decoded and about one contig is held at a time (a few while
-/// containers of two runs are decoded side by side). A run's contig is loaded here, before its
-/// first container is handed out, so workers decoding its containers side by side do not each
-/// load it. noodles keeps the container's reference private, so it is peeked from the stream
-/// (only memory and speed depend on it).
+/// container on another reference (or on several) starts a new run with a new one, so a run's
+/// contig is dropped once its containers are decoded. noodles keeps the container's reference
+/// private, so it is peeked from the stream (only memory and speed depend on it).
+///
+/// A run's contig is loaded by the first worker to decode one of its containers (`Run::load`).
+/// Loading holds two copies of the contig (`fasta::Repository::get` clones what the adapter
+/// read), so with the previous contig still held by containers being decoded side by side it
+/// would be three (750 MB for hs37d5's chr1 and chr2 instead of 480 MB, measured). So a run on a
+/// large contig (`WAIT_FROM`) first waits for every container of the last run on a large contig
+/// to be decoded, and so does a container on several references. Workers take containers in
+/// file order and a container never waits for a later one, so the wait ends; it stalls the
+/// decoding for about one container's time, only where a large contig follows a large one
+/// (24 times in hs37d5), not at the many small contigs.
 struct Containers {
     path: PathBuf,
     reader: cram::io::Reader<BufReader<File>>,
     header: Arc<sam::Header>,
     reference: Reference,
-    /// The reference of the current run (-1: unplaced reads) and its repository.
-    current: Option<(i32, fasta::Repository)>,
+    /// The run of the last container read, when it is on one reference (-1: unplaced reads).
+    current: Option<Arc<Run>>,
+    /// The containers of the last run on a large contig.
+    last_large: Option<Arc<InFlight>>,
     done: bool,
 }
 
+/// Contigs of at least this many bases count as large for `Containers` (hs37d5's smallest
+/// chromosome, chr21, has 48 million; its many unplaced contigs under a million).
+const WAIT_FROM: u64 = 8 << 20;
+
+/// Containers decoded with one repository: a run of containers on one reference, or a single
+/// container on several references or on one that could not be peeked.
+struct Run {
+    /// The reference (-1: unplaced reads), when the run is on one.
+    reference: Option<i32>,
+    repository: fasta::Repository,
+    /// Set once the contig is loaded (after the wait for `previous`).
+    loaded: OnceLock<()>,
+    /// The run's containers not yet decoded.
+    in_flight: Arc<InFlight>,
+    /// The containers to wait for before loading (`Containers`).
+    previous: Option<Arc<InFlight>>,
+}
+
+impl Run {
+    /// Waits for the `previous` containers to be decoded, then loads the contig, once; the run's
+    /// other containers wait for that.
+    fn load(&self, header: &sam::Header) {
+        self.loaded.get_or_init(|| {
+            if let Some(previous) = &self.previous {
+                previous.wait_none();
+            }
+            preload(&self.repository, header, self.reference);
+        });
+    }
+}
+
+/// How many containers of a run are not yet decoded.
+#[derive(Default)]
+struct InFlight {
+    count: Mutex<usize>,
+    none: Condvar,
+}
+
+impl InFlight {
+    fn lock(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self) {
+        *self.lock() += 1;
+    }
+
+    fn done(&self) {
+        let mut count = self.lock();
+        *count -= 1;
+        if *count == 0 {
+            self.none.notify_all();
+        }
+    }
+
+    fn wait_none(&self) {
+        let mut count = self.lock();
+        while *count > 0 {
+            count = self
+                .none
+                .wait(count)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// A container to decode and its run. Dropped (decoded, or never decoded because the decoding
+/// stopped), it lets go of the run's repository, then counts as decoded.
+struct Pending {
+    container: cram::io::reader::Container,
+    /// Always set until dropped.
+    run: Option<Arc<Run>>,
+}
+
+impl Pending {
+    fn run(&self) -> &Run {
+        self.run.as_ref().expect("set until dropped")
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            let in_flight = Arc::clone(&run.in_flight);
+            drop(run);
+            in_flight.done();
+        }
+    }
+}
+
 impl Containers {
-    fn read(
-        &mut self,
-    ) -> Result<Option<(cram::io::reader::Container, fasta::Repository)>, MarkDupError> {
+    /// The `@SQ LN` of reference `id` (0 for -1 or an id not in the header).
+    fn contig_length(&self, id: i32) -> u64 {
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| self.header.reference_sequences().get_index(id))
+            .map_or(0, |(_, sq)| sq.length().get() as u64)
+    }
+
+    fn read(&mut self) -> Result<Option<Pending>, MarkDupError> {
         let reference = peek_container_reference(self.reader.get_mut()).filter(|&id| id >= -1);
-        let repository = match (&self.current, reference) {
-            (Some((run, repository)), Some(id)) if *run == id => repository.clone(),
+        let run = match (&self.current, reference) {
+            (Some(run), Some(id)) if run.reference == Some(id) => Arc::clone(run),
             _ => {
-                let repository = self.reference.new_repository()?;
-                preload(&repository, &self.header, reference);
-                self.current = reference.map(|id| (id, repository.clone()));
-                repository
+                self.current = None;
+                // Unknown or several references: may load large contigs.
+                let large = reference.is_none_or(|id| self.contig_length(id) >= WAIT_FROM);
+                let run = Arc::new(Run {
+                    reference,
+                    repository: self.reference.new_repository()?,
+                    loaded: OnceLock::new(),
+                    in_flight: Arc::default(),
+                    previous: if large { self.last_large.clone() } else { None },
+                });
+                if reference.is_some() {
+                    if large {
+                        self.last_large = Some(Arc::clone(&run.in_flight));
+                    }
+                    self.current = Some(Arc::clone(&run));
+                }
+                run
             }
         };
         let mut container = cram::io::reader::Container::default();
@@ -272,12 +388,16 @@ impl Containers {
         {
             return Ok(None);
         }
-        Ok(Some((container, repository)))
+        run.in_flight.add();
+        Ok(Some(Pending {
+            container,
+            run: Some(run),
+        }))
     }
 }
 
 impl Iterator for Containers {
-    type Item = Result<(cram::io::reader::Container, fasta::Repository), MarkDupError>;
+    type Item = Result<Pending, MarkDupError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
@@ -287,6 +407,7 @@ impl Iterator for Containers {
         if !matches!(read, Ok(Some(_))) {
             self.done = true;
             self.current = None;
+            self.last_large = None;
         }
         read.transpose()
     }
@@ -305,8 +426,20 @@ pub(crate) fn preload(repository: &fasta::Repository, header: &sam::Header, id: 
 }
 
 /// The records of `container` as htsjdk reads them (`encode_as_htsjdk_bam`), each a BAM record
-/// preceded by its `block_size`.
+/// preceded by its `block_size`. Runs as `allocator::per_container` work: the buffers noodles
+/// grows for a slice's records (and `out`) are rebuilt for every container.
 fn decode_container(
+    path: &Path,
+    header: &sam::Header,
+    container: &cram::io::reader::Container,
+    repository: &fasta::Repository,
+) -> Result<Vec<u8>, MarkDupError> {
+    crate::allocator::per_container(|| {
+        decode_container_records(path, header, container, repository)
+    })
+}
+
+fn decode_container_records(
     path: &Path,
     header: &sam::Header,
     container: &cram::io::reader::Container,
