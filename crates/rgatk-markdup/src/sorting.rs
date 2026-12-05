@@ -9,10 +9,12 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
+use std::thread::JoinHandle;
 
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::read_ends::ReadEnds;
+use crate::threads::Threads;
 
 /// Fixed-width (or self-delimiting) binary encoding for spilled items.
 pub trait SpillCodec: Sized {
@@ -109,25 +111,152 @@ impl SpillCodec for ReadEnds {
 
 type FnCmp<T> = fn(&T, &T) -> Ordering;
 
+/// Fewest items per chunk of the parallel final sort: smaller buffers are sorted on the calling
+/// thread.
+const MIN_SORT_CHUNK: usize = 8192;
+
 /// Sorts items with at most `max_in_ram` held in memory; excess spills to disk.
 ///
 /// The comparator must be a total order on distinct items (no two different items compare
 /// equal): runs are sorted with an unstable sort, so ties would come out in arbitrary order.
-/// `compare_md` ends on `read1IndexInFile`, unique per record, and `i64::cmp` is total.
+/// `compare_md` ends on `read1IndexInFile`, unique per record, and `i64::cmp` is total. So the
+/// order never depends on how the items were split into runs and chunks: with or without spills,
+/// on any number of threads, it is the order of one in-memory sort.
 ///
 /// With [`ExternalSorter::with_cancel`], adding, spilling and the sorted iteration poll the flag
 /// every `cancel::CHECK_INTERVAL` items and fail with `Interrupted`; dropping the sorter or the
 /// iterator then removes the spill directory.
+///
+/// With [`ExternalSorter::with_threads`] (more than one thread) a full buffer is sorted and
+/// written on a background thread while adding goes on into a second buffer, and `finish` sorts
+/// the last buffer in chunks on several threads and merges them (with the spilled runs) as it
+/// is iterated. One spill at most is in flight: the next full buffer waits for it, so at most
+/// `2 × max_in_ram` items are in memory.
 pub struct ExternalSorter<T: SpillCodec, C: Fn(&T, &T) -> Ordering = FnCmp<T>> {
     max_in_ram: usize,
     tmp_dirs: Vec<PathBuf>,
     cmp: C,
     buf: Vec<T>,
+    /// The background spill being written; joined when dropped, before `dir` is removed.
+    in_flight: InFlight<T>,
+    /// The buffer the last background spill wrote, emptied, for the next buffer to reuse.
+    spare: Option<Vec<T>>,
     /// Created lazily on first spill; removed when dropped.
     dir: Option<tempfile::TempDir>,
     runs: Vec<PathBuf>,
     cancel: CancelFlag,
     added: u64,
+    /// Set by `with_threads` for more than one thread; None: everything on the calling thread.
+    parallel: Option<Parallel<T>>,
+}
+
+/// A background spill's thread: gives back its buffer, emptied, or the spill's error.
+type SpillHandle<T> = JoinHandle<Result<Vec<T>, MarkDupError>>;
+
+/// The background spill in flight, if any; dropping it waits for the thread.
+struct InFlight<T>(Option<SpillHandle<T>>);
+
+impl<T> InFlight<T> {
+    /// Waits for the spill in flight: its emptied buffer, None if there was none, or its error.
+    /// A panic on the spill thread is raised again here.
+    fn wait(&mut self) -> Result<Option<Vec<T>>, MarkDupError> {
+        match self.0.take() {
+            None => Ok(None),
+            Some(handle) => match handle.join() {
+                Ok(done) => done.map(Some),
+                Err(panic) => std::panic::resume_unwind(panic),
+            },
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.0.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+}
+
+impl<T> Drop for InFlight<T> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            // Its error is dropped with the sorter; it stops early once the run is cancelled.
+            if let Err(panic) = handle.join() {
+                if !std::thread::panicking() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+        }
+    }
+}
+
+type SpawnSpill<T> = Box<dyn Fn(Vec<T>, File, CancelFlag) -> SpillHandle<T> + Send + Sync>;
+type SortChunks<T> = Box<dyn Fn(Vec<&mut [T]>) + Send + Sync>;
+
+/// What `with_threads` sets up: the operations that need `T: Clone + Send` and a comparator to
+/// share with other threads.
+struct Parallel<T> {
+    threads: Threads,
+    /// Starts a thread that sorts the items and writes them to the file as a run.
+    spawn_spill: SpawnSpill<T>,
+    /// Sorts each chunk, on its own thread (the last on the calling thread).
+    sort_chunks: SortChunks<T>,
+    /// `T::clone`, to hand out items of the in-memory chunks while merging.
+    clone: fn(&T) -> T,
+}
+
+impl<T: SpillCodec + Clone + Send + 'static> Parallel<T> {
+    fn new<C>(threads: Threads, cmp: C) -> Parallel<T>
+    where
+        C: Fn(&T, &T) -> Ordering + Clone + Send + Sync + 'static,
+    {
+        let spill_cmp = cmp.clone();
+        let spawn_spill = move |mut items: Vec<T>, file: File, cancel: CancelFlag| {
+            let cmp = spill_cmp.clone();
+            std::thread::spawn(move || {
+                cancel.check()?;
+                items.sort_unstable_by(|a, b| cmp(a, b));
+                write_run(&items, file, &cancel)?;
+                items.clear();
+                Ok(items)
+            })
+        };
+        let sort_chunks = move |mut chunks: Vec<&mut [T]>| {
+            let cmp = &cmp;
+            let last = chunks.pop();
+            std::thread::scope(|scope| {
+                for chunk in chunks {
+                    scope.spawn(move || chunk.sort_unstable_by(|a, b| cmp(a, b)));
+                }
+                if let Some(chunk) = last {
+                    chunk.sort_unstable_by(|a, b| cmp(a, b));
+                }
+            });
+        };
+        Parallel {
+            threads,
+            spawn_spill: Box::new(spawn_spill),
+            sort_chunks: Box::new(sort_chunks),
+            clone: T::clone,
+        }
+    }
+}
+
+/// Writes sorted `items` to `file` as a run (polling `cancel`).
+fn write_run<T: SpillCodec>(
+    items: &[T],
+    file: File,
+    cancel: &CancelFlag,
+) -> Result<(), MarkDupError> {
+    let mut w = BufWriter::with_capacity(1 << 20, file);
+    for (i, item) in items.iter().enumerate() {
+        cancel.check_every(i as u64)?;
+        item.encode(&mut w)?;
+    }
+    w.flush()?;
+    Ok(())
+}
+
+/// Never called: in-memory runs only exist with `with_threads`, which sets the real clone.
+fn no_clone<T>(_: &T) -> T {
+    unreachable!("in-memory runs are only merged with more than one thread")
 }
 
 impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
@@ -138,10 +267,13 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
             tmp_dirs: tmp_dirs.to_vec(),
             cmp,
             buf: Vec::with_capacity(max_in_ram.min(1 << 16)),
+            in_flight: InFlight(None),
+            spare: None,
             dir: None,
             runs: Vec::new(),
             cancel: CancelFlag::default(),
             added: 0,
+            parallel: None,
         }
     }
 
@@ -151,8 +283,27 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
         self
     }
 
+    /// Sorts on `threads` threads (`--RGATK_THREADS`): spills are sorted and written on a
+    /// background thread and the last buffer is sorted in chunks in parallel. The order is the
+    /// same for any count. One thread starts no thread at all. Call before adding items.
+    pub fn with_threads(mut self, threads: Threads) -> Self
+    where
+        T: Clone + Send + 'static,
+        C: Clone + Send + Sync + 'static,
+    {
+        self.parallel = (!threads.is_single()).then(|| Parallel::new(threads, self.cmp.clone()));
+        self
+    }
+
     pub fn add(&mut self, item: T) -> Result<(), MarkDupError> {
         self.cancel.check_every(self.added)?;
+        if self.added.is_multiple_of(crate::cancel::CHECK_INTERVAL) && self.in_flight.is_finished()
+        {
+            // Report a failed background spill without waiting for the next one.
+            if let Some(spare) = self.in_flight.wait()? {
+                self.spare = Some(spare);
+            }
+        }
         self.added += 1;
         self.buf.push(item);
         if self.buf.len() >= self.max_in_ram {
@@ -189,23 +340,39 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
         if self.buf.is_empty() {
             return Ok(());
         }
+        if self.parallel.is_some() {
+            // One spill in flight at most: wait for the previous one (and reuse its buffer).
+            if let Some(spare) = self.in_flight.wait()? {
+                self.spare = Some(spare);
+            }
+        }
         let n = self.runs.len();
         let path = self.ensure_dir()?.join(format!("run-{n}.bin"));
-        let cmp = &self.cmp;
-        self.buf.sort_unstable_by(|a, b| cmp(a, b));
-        let mut w = BufWriter::with_capacity(1 << 20, File::create(&path)?);
-        // Register before writing so a failed write is still cleaned by the dir drop.
-        for (i, item) in self.buf.iter().enumerate() {
-            self.cancel.check_every(i as u64)?;
-            item.encode(&mut w)?;
-        }
-        w.flush()?;
+        let file = File::create(&path)?;
         self.runs.push(path);
-        self.buf.clear();
+        match &self.parallel {
+            None => {
+                let cmp = &self.cmp;
+                self.buf.sort_unstable_by(|a, b| cmp(a, b));
+                write_run(&self.buf, file, &self.cancel)?;
+                self.buf.clear();
+            }
+            Some(parallel) => {
+                let next = self
+                    .spare
+                    .take()
+                    .unwrap_or_else(|| Vec::with_capacity(self.max_in_ram.min(1 << 16)));
+                let items = std::mem::replace(&mut self.buf, next);
+                self.in_flight.0 = Some((parallel.spawn_spill)(items, file, self.cancel.clone()));
+            }
+        }
         Ok(())
     }
 
     pub fn finish(mut self) -> Result<SortedIter<T, C>, MarkDupError> {
+        if let Some(parallel) = self.parallel.take() {
+            return self.finish_parallel(parallel);
+        }
         if self.runs.is_empty() {
             let cmp = &self.cmp;
             self.buf.sort_unstable_by(|a, b| cmp(a, b));
@@ -219,22 +386,75 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
             });
         }
         self.spill()?;
-        let mut readers = Vec::with_capacity(self.runs.len());
+        let mut runs = Vec::with_capacity(self.runs.len());
         for p in &self.runs {
-            readers.push(BufReader::with_capacity(1 << 16, File::open(p)?));
+            runs.push(Run::File(BufReader::with_capacity(1 << 16, File::open(p)?)));
         }
-        let mut heap = Vec::with_capacity(readers.len());
+        self.merge(runs, Vec::new(), no_clone::<T>)
+    }
+
+    /// `finish` with threads: waits for the spill in flight, sorts the last buffer as up to
+    /// `threads` chunks in parallel, and merges the chunks in memory with the spilled runs.
+    fn finish_parallel(mut self, parallel: Parallel<T>) -> Result<SortedIter<T, C>, MarkDupError> {
+        self.in_flight.wait()?;
+        self.spare = None;
+        self.cancel.check()?;
+        let len = self.buf.len();
+        let chunks = parallel.threads.get().min(len / MIN_SORT_CHUNK).max(1);
+        let size = len.div_ceil(chunks).max(1);
+        if chunks > 1 {
+            (parallel.sort_chunks)(self.buf.chunks_mut(size).collect());
+        } else {
+            let cmp = &self.cmp;
+            self.buf.sort_unstable_by(|a, b| cmp(a, b));
+        }
+        self.cancel.check()?;
+        if self.runs.is_empty() && chunks == 1 {
+            let items = std::mem::take(&mut self.buf).into_iter();
+            return Ok(SortedIter {
+                cmp: self.cmp,
+                source: Source::Memory(items),
+                _dir: None,
+                cancel: self.cancel,
+                returned: 0,
+            });
+        }
+        let mut runs = Vec::with_capacity(self.runs.len() + chunks);
+        for p in &self.runs {
+            runs.push(Run::File(BufReader::with_capacity(1 << 16, File::open(p)?)));
+        }
+        for start in (0..len).step_by(size) {
+            runs.push(Run::Memory {
+                next: start,
+                end: (start + size).min(len),
+            });
+        }
+        let memory = std::mem::take(&mut self.buf);
+        self.merge(runs, memory, parallel.clone)
+    }
+
+    /// The sorted iteration merging `runs` (in-memory runs index `memory`).
+    fn merge(
+        mut self,
+        runs: Vec<Run>,
+        memory: Vec<T>,
+        clone: fn(&T) -> T,
+    ) -> Result<SortedIter<T, C>, MarkDupError> {
+        let count = runs.len();
         let mut it = SortedIter {
             cmp: self.cmp,
             source: Source::Merge {
-                readers,
+                runs,
+                memory,
+                clone,
                 heap: Vec::new(),
             },
             _dir: self.dir.take(),
             cancel: self.cancel,
             returned: 0,
         };
-        for i in 0..it.reader_count() {
+        let mut heap = Vec::with_capacity(count);
+        for i in 0..count {
             if let Some(item) = it.read_run(i)? {
                 heap.push((item, i));
             }
@@ -244,10 +464,34 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> ExternalSorter<T, C> {
     }
 }
 
+/// A sorted run being merged: a spilled file, or a sorted chunk of the in-memory items.
+enum Run {
+    File(BufReader<File>),
+    Memory { next: usize, end: usize },
+}
+
+/// The next item of `run`, if any.
+fn read_from<T: SpillCodec>(
+    run: &mut Run,
+    memory: &[T],
+    clone: fn(&T) -> T,
+) -> Result<Option<T>, MarkDupError> {
+    match run {
+        Run::File(r) => Ok(T::decode(r)?),
+        Run::Memory { next, end } => Ok((*next < *end).then(|| {
+            *next += 1;
+            clone(&memory[*next - 1])
+        })),
+    }
+}
+
 enum Source<T> {
     Memory(std::vec::IntoIter<T>),
     Merge {
-        readers: Vec<BufReader<File>>,
+        runs: Vec<Run>,
+        /// The items the in-memory runs index (sorted chunk by chunk).
+        memory: Vec<T>,
+        clone: fn(&T) -> T,
         /// Binary min-heap of (head item, run index).
         heap: Vec<(T, usize)>,
     },
@@ -264,16 +508,14 @@ pub struct SortedIter<T: SpillCodec, C: Fn(&T, &T) -> Ordering = FnCmp<T>> {
 }
 
 impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> SortedIter<T, C> {
-    fn reader_count(&self) -> usize {
-        match &self.source {
-            Source::Merge { readers, .. } => readers.len(),
-            Source::Memory(_) => 0,
-        }
-    }
-
     fn read_run(&mut self, i: usize) -> Result<Option<T>, MarkDupError> {
         match &mut self.source {
-            Source::Merge { readers, .. } => Ok(T::decode(&mut readers[i])?),
+            Source::Merge {
+                runs,
+                memory,
+                clone,
+                ..
+            } => read_from(&mut runs[i], memory, *clone),
             Source::Memory(_) => Ok(None),
         }
     }
@@ -314,14 +556,20 @@ impl<T: SpillCodec, C: Fn(&T, &T) -> Ordering> SortedIter<T, C> {
     }
 
     fn next_merged(&mut self) -> Result<Option<T>, MarkDupError> {
-        let Source::Merge { readers, heap } = &mut self.source else {
+        let Source::Merge {
+            runs,
+            memory,
+            clone,
+            heap,
+        } = &mut self.source
+        else {
             return Ok(None);
         };
         if heap.is_empty() {
             return Ok(None);
         }
         let run = heap[0].1;
-        let next = T::decode(&mut readers[run])?;
+        let next = read_from(&mut runs[run], memory, *clone)?;
         let out = match next {
             Some(n) => std::mem::replace(&mut heap[0], (n, run)).0,
             None => {
@@ -422,8 +670,11 @@ mod tests {
     fn sorts_with_spills_equals_in_memory() {
         let tmp = tempfile::tempdir().unwrap();
         let items = random_ends(100_000);
-        let mut s: ExternalSorter<ReadEnds> =
-            ExternalSorter::new(1_000, &[tmp.path().to_path_buf()], compare_md);
+        let mut s: ExternalSorter<ReadEnds> = ExternalSorter::new(
+            1_000,
+            &[tmp.path().to_path_buf()],
+            compare_md as FnCmp<ReadEnds>,
+        );
         for e in &items {
             s.add(*e).unwrap();
         }
@@ -577,6 +828,261 @@ mod tests {
         );
         let r: Result<(), MarkDupError> = (0..5i64).try_for_each(|v| s.add(v));
         assert!(matches!(r, Err(MarkDupError::Io(_))));
+    }
+
+    fn t(n: usize) -> Threads {
+        Threads::new(n).unwrap()
+    }
+
+    thread_local!(static MARKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+    fn on_marked_thread() -> bool {
+        MARKED.with(std::cell::Cell::get)
+    }
+
+    /// Runs `f` on a new thread marked as the caller (`on_marked_thread`).
+    fn on_caller_thread(f: impl FnOnce() + Send + 'static) {
+        std::thread::spawn(move || {
+            MARKED.with(|m| m.set(true));
+            f()
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Defines an `i64` wrapper whose spill encoding calls `$on_encode` first.
+    macro_rules! probe_type {
+        ($name:ident, $on_encode:expr) => {
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            struct $name(i64);
+            impl SpillCodec for $name {
+                fn encode(&self, w: &mut impl Write) -> std::io::Result<()> {
+                    let on_encode: fn() -> std::io::Result<()> = $on_encode;
+                    on_encode()?;
+                    self.0.encode(w)
+                }
+                fn decode(r: &mut impl Read) -> std::io::Result<Option<Self>> {
+                    Ok(i64::decode(r)?.map($name))
+                }
+            }
+        };
+    }
+
+    fn sorted_values<T: SpillCodec, C: Fn(&T, &T) -> Ordering>(s: ExternalSorter<T, C>) -> Vec<T> {
+        s.finish().unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    fn shuffled(n: i64) -> Vec<i64> {
+        let mut r = Rng(0xDEADBEEF);
+        let mut v: Vec<i64> = (0..n).collect();
+        for i in (1..v.len()).rev() {
+            v.swap(i, (r.next() % (i as u64 + 1)) as usize);
+        }
+        v
+    }
+
+    /// Full buffers are sorted and spilled on a background thread; the result is the in-memory
+    /// sort at every thread count, and the spill directory is removed afterwards.
+    #[test]
+    fn background_spill_sort_identical() {
+        let items = random_ends(100_000);
+        let mut expect = items.clone();
+        expect.sort_by(compare_md);
+        for n in [1, 2, 4, 8] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut s: ExternalSorter<ReadEnds> = ExternalSorter::new(
+                1_000,
+                &[tmp.path().to_path_buf()],
+                compare_md as FnCmp<ReadEnds>,
+            )
+            .with_threads(t(n));
+            for e in &items {
+                s.add(*e).unwrap();
+            }
+            let it = s.finish().unwrap();
+            assert_eq!(dir_entries(tmp.path()), 1);
+            let out: Vec<_> = it.map(|r| r.unwrap()).collect();
+            assert!(out == expect, "{n} threads");
+            assert_eq!(dir_entries(tmp.path()), 0);
+        }
+
+        // With more than one thread the runs are written on another thread; with one, not.
+        static OFF_CALLER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        probe_type!(Spilled, || {
+            if !on_marked_thread() {
+                OFF_CALLER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        });
+        for (n, off_caller) in [(1, false), (4, true)] {
+            on_caller_thread(move || {
+                OFF_CALLER.store(0, std::sync::atomic::Ordering::SeqCst);
+                let mut s = ExternalSorter::new(100, &[], |a: &Spilled, b: &Spilled| a.0.cmp(&b.0))
+                    .with_threads(t(n));
+                for v in shuffled(2_000) {
+                    s.add(Spilled(v)).unwrap();
+                }
+                let out = sorted_values(s);
+                assert!(out.iter().map(|v| v.0).eq(0..2_000));
+                let off = OFF_CALLER.load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(
+                    off > 0,
+                    off_caller,
+                    "{n} threads: {off} items written off the caller"
+                );
+            });
+        }
+    }
+
+    /// At most one spill is in flight: the next full buffer waits for it (memory stays within
+    /// two buffers).
+    #[test]
+    fn at_most_one_spill_in_flight() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+        probe_type!(Slow, || {
+            let now = ACTIVE.fetch_add(1, SeqCst) + 1;
+            MOST.fetch_max(now, SeqCst);
+            if WRITTEN.fetch_add(1, SeqCst).is_multiple_of(50) {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            ACTIVE.fetch_sub(1, SeqCst);
+            Ok(())
+        });
+        let mut s =
+            ExternalSorter::new(200, &[], |a: &Slow, b: &Slow| a.0.cmp(&b.0)).with_threads(t(8));
+        for v in shuffled(5_000) {
+            s.add(Slow(v)).unwrap();
+        }
+        assert!(sorted_values(s).iter().map(|v| v.0).eq(0..5_000));
+        assert!(WRITTEN.load(SeqCst) >= 4_800);
+        assert_eq!(MOST.load(SeqCst), 1, "two spills were written at once");
+    }
+
+    /// The last buffer is sorted as several chunks in parallel and merged (with the spilled runs,
+    /// if any): the same order as one in-memory sort, for any count of items and threads.
+    #[test]
+    fn parallel_final_sort_identical() {
+        let items = random_ends(100_000);
+        for n in [1, 2, 3, 8, 16] {
+            for max_in_ram in [1_000_000, 30_000] {
+                for len in [0, 1, 5, 9_000, 100_000] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let mut s: ExternalSorter<ReadEnds> = ExternalSorter::new(
+                        max_in_ram,
+                        &[tmp.path().to_path_buf()],
+                        compare_md as FnCmp<ReadEnds>,
+                    )
+                    .with_threads(t(n));
+                    for e in &items[..len] {
+                        s.add(*e).unwrap();
+                    }
+                    let out = sorted_values(s);
+                    let mut expect = items[..len].to_vec();
+                    expect.sort_by(compare_md);
+                    assert!(
+                        out == expect,
+                        "{n} threads, {max_in_ram} in RAM, {len} items"
+                    );
+                    assert_eq!(dir_entries(tmp.path()), 0);
+                }
+            }
+        }
+
+        // The final sort compares on other threads with more than one thread, never with one.
+        static OFF_CALLER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn cmp_probe(a: &i64, b: &i64) -> Ordering {
+            if !on_marked_thread() {
+                OFF_CALLER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            a.cmp(b)
+        }
+        for (n, off_caller) in [(1, false), (4, true)] {
+            on_caller_thread(move || {
+                OFF_CALLER.store(0, std::sync::atomic::Ordering::SeqCst);
+                let mut s =
+                    ExternalSorter::new(1 << 20, &[], cmp_probe as FnCmp<i64>).with_threads(t(n));
+                for v in shuffled(100_000) {
+                    s.add(v).unwrap();
+                }
+                assert!(sorted_values(s).into_iter().eq(0..100_000));
+                let off = OFF_CALLER.load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(
+                    off > 0,
+                    off_caller,
+                    "{n} threads: {off} comparisons off the caller"
+                );
+            });
+        }
+    }
+
+    /// With threads: cancelling while a spill is written, a failed background spill and dropping
+    /// the sorter with a spill in flight all leave the spill directory removed.
+    #[test]
+    fn threaded_cancel_errors_and_drop_remove_spill_files() {
+        use crate::cancel::CHECK_INTERVAL;
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Cancel: adding (and spilling in the background) stops with Interrupted.
+        let cancel = CancelFlag::new();
+        let mut s =
+            ExternalSorter::new(10, &[tmp.path().to_path_buf()], |a: &i64, b: &i64| a.cmp(b))
+                .with_cancel(cancel.clone())
+                .with_threads(t(4));
+        for v in 0..100i64 {
+            s.add(v).unwrap();
+        }
+        cancel.cancel();
+        let r = (0..3 * CHECK_INTERVAL as i64).try_for_each(|v| s.add(v));
+        assert!(matches!(r, Err(MarkDupError::Interrupted)), "{r:?}");
+        drop(s);
+        assert_eq!(dir_entries(tmp.path()), 0);
+
+        // A spill that fails on the background thread is reported by a later add or finish.
+        static BUDGET: AtomicU32 = AtomicU32::new(15);
+        probe_type!(Failing, || {
+            if BUDGET
+                .try_update(SeqCst, SeqCst, |b| b.checked_sub(1))
+                .is_err()
+            {
+                return Err(std::io::Error::other("injected"));
+            }
+            Ok(())
+        });
+        let mut s = ExternalSorter::new(10, &[tmp.path().to_path_buf()], |a: &Failing, b| {
+            a.0.cmp(&b.0)
+        })
+        .with_threads(t(4));
+        let added = (0..1_000i64).try_for_each(|v| s.add(Failing(v)));
+        let failed = match added {
+            Err(e) => {
+                drop(s);
+                e
+            }
+            Ok(()) => s.finish().err().expect("the injected error"),
+        };
+        assert!(failed.to_string().contains("injected"), "{failed}");
+        assert_eq!(dir_entries(tmp.path()), 0);
+
+        // Dropped while a (slow) spill is being written: joined, then the directory removed.
+        probe_type!(Sleepy, || {
+            std::thread::sleep(std::time::Duration::from_micros(100));
+            Ok(())
+        });
+        let mut s = ExternalSorter::new(500, &[tmp.path().to_path_buf()], |a: &Sleepy, b| {
+            a.0.cmp(&b.0)
+        })
+        .with_threads(t(4));
+        for v in 0..500 {
+            s.add(Sleepy(v)).unwrap();
+        }
+        drop(s);
+        assert_eq!(dir_entries(tmp.path()), 0);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(dir_entries(tmp.path()), 0, "nothing written after the drop");
     }
 
     #[test]

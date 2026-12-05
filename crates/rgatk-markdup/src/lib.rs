@@ -78,9 +78,9 @@ pub struct MarkDupArgs {
     /// `COMPRESSION_LEVEL` (0 to 9): the BGZF level of BAM output; None: noodles' default, 6.
     /// CRAM output ignores it (`output::create_sink`).
     pub compression_level: Option<u8>,
-    /// `--RGATK_THREADS`: threads for BGZF (de)compression, indexing and CRAM container
-    /// decoding and encoding (`threads`); one runs everything on the calling thread. The output
-    /// is the same for any count.
+    /// `--RGATK_THREADS`: threads for BGZF (de)compression, indexing, CRAM container decoding
+    /// and encoding, pass 1's per-record work and the external sorters (`threads`); one runs
+    /// everything on the calling thread. The output is the same for any count.
     pub threads: Threads,
     /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
     /// temporary files.
@@ -294,7 +294,8 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         &args.tmp_dirs,
         i64::cmp as fn(&i64, &i64) -> Ordering,
     )
-    .with_cancel(args.cancel.clone());
+    .with_cancel(args.cancel.clone())
+    .with_threads(args.threads);
     dupsets::generate_duplicate_indexes(fragments, &args.flow, &mut duplicate_indexes)?;
     let duplicate_indexes = duplicate_indexes.finish()?;
 

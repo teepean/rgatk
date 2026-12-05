@@ -3,8 +3,9 @@
 //!
 //! Every place that runs work on other threads takes its count from this one setting: BGZF
 //! decompression and compression (`bam_io`), BAM indexing (`companions`), CRAM container
-//! decoding (`input`) and encoding (`output`), the last two through `par::ordered_map`. One thread
-//! means none are started: everything runs on the calling thread. The output is the same for any
+//! decoding (`input`) and encoding (`output`) and pass 1's per-record work (`pass1`), the last
+//! three through `par::ordered_map`, and the external sorters' background spills and final sort
+//! (`sorting`). One thread means none are started: everything runs on the calling thread. The output is the same for any
 //! count (spec "Multithreading").
 use std::num::NonZeroUsize;
 
