@@ -28,7 +28,7 @@ first="$(head -1 "$offsets")"
 # File definition + header container; find the contig's reference id from the header.
 curl -fsS -r "0-$((first - 1))" -o "$part" "$URL"
 refid="$( (samtools view -H "$part" 2>/dev/null || true) | awk -v c="$CONTIG" '
-  /^@SQ/ { for (i = 2; i <= NF; i++) if ($i == "SN:" c) { print n; exit } n++ }')"
+  /^@SQ/ { for (i = 2; i <= NF; i++) if ($i == "SN:" c) { print n + 0; exit } n++ }')"
 [[ -n "$refid" ]] || { echo "contig $CONTIG not in the header" >&2; exit 1; }
 
 # Containers holding the contig; each must hold only that reference.
