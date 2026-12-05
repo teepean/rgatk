@@ -1,16 +1,19 @@
 //! The MarkDuplicates input: format detection by file magic and a stream of BAM record blocks,
 //! from a BAM (its own bytes) or a CRAM (each record decoded and BAM-encoded as htsjdk reads it,
 //! `cram_decode`).
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use noodles::{bgzf, cram, fasta, sam};
 
+use crate::cancel::CancelFlag;
 use crate::cram_decode::encode_as_htsjdk_bam;
 use crate::error::MarkDupError;
+use crate::par::{ordered_iter, OrderedIter};
 use crate::reference::Reference;
+use crate::threads::Threads;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFormat {
@@ -120,18 +123,21 @@ pub struct OpenedInput {
     pub blocks: Box<dyn RecordBlocks>,
 }
 
-/// Opens `path` as `format` (from `detect_input_format`). CRAM needs `reference`
-/// (`ReferenceRequired` otherwise); the `@SQ M5` check is the caller's
+/// Opens `path` as `format` (from `detect_input_format`), reading with `threads` threads: BGZF
+/// decompression for BAM, container decoding for CRAM (`ordered_iter`, polling `cancel`). CRAM
+/// needs `reference` (`ReferenceRequired` otherwise); the `@SQ M5` check is the caller's
 /// (`Reference::verify_header_md5s`).
 pub fn open_input(
     path: &Path,
     format: InputFormat,
     reference: Option<&Reference>,
+    threads: Threads,
+    cancel: &CancelFlag,
 ) -> Result<OpenedInput, MarkDupError> {
     let file = File::open(path).map_err(open_error(path))?;
     match format {
         InputFormat::Bam => {
-            let mut reader = crate::bam_io::reader(file);
+            let mut reader = crate::bam_io::reader(file, threads);
             let header = reader.read_header()?;
             Ok(OpenedInput {
                 header,
@@ -142,18 +148,30 @@ pub fn open_input(
             let reference = reference.ok_or_else(|| reference_required(path))?;
             let mut reader = cram::io::Reader::new(BufReader::with_capacity(1 << 20, file));
             let header = reader.read_header().map_err(cram_error(path))?;
+            let shared = Arc::new(header.clone());
+            let containers = Containers {
+                path: path.to_path_buf(),
+                reader,
+                header: Arc::clone(&shared),
+                reference: reference.clone(),
+                current: None,
+                done: false,
+            };
+            let decode_path = path.to_path_buf();
+            let decoded = ordered_iter(
+                threads,
+                cancel.clone(),
+                containers,
+                move |(container, repository)| {
+                    decode_container(&decode_path, &shared, &container, &repository)
+                },
+            );
             Ok(OpenedInput {
-                header: header.clone(),
+                header,
                 blocks: Box::new(CramBlocks {
-                    path: path.to_path_buf(),
-                    reader,
-                    header,
-                    container: cram::io::reader::Container::default(),
-                    repository: reference.repository(),
-                    cached_reference: None,
-                    records: VecDeque::new(),
-                    spare: Vec::new(),
-                    done: false,
+                    decoded,
+                    current: Vec::new(),
+                    at: 0,
                 }),
             })
         }
@@ -182,88 +200,143 @@ impl RecordBlocks for BamBlocks {
     }
 }
 
-/// A CRAM's records, decoded one container at a time and BAM-encoded as htsjdk reads them.
+/// A CRAM's records: its containers decoded in order, each to `block_size`-prefixed BAM
+/// records encoded as htsjdk reads them (`decode_container`), handed out one at a time.
 struct CramBlocks {
-    path: PathBuf,
-    reader: cram::io::Reader<BufReader<File>>,
-    header: sam::Header,
-    container: cram::io::reader::Container,
-    repository: fasta::Repository,
-    /// The reference of the containers whose contig the repository may hold (single-reference
-    /// containers only).
-    cached_reference: Option<i32>,
-    /// Encoded records of the current container not yet handed out.
-    records: VecDeque<Vec<u8>>,
-    /// Buffers handed back by `next_block`, reused for the next container.
-    spare: Vec<Vec<u8>>,
-    /// The end of the file was reached: `next_block` keeps returning false.
-    done: bool,
-}
-
-impl CramBlocks {
-    /// Decodes the next container into `records`; false at the end of the file.
-    fn decode_container(&mut self) -> Result<bool, MarkDupError> {
-        let err = cram_error(&self.path);
-        // fasta::Repository keeps every contig it loads until cleared. A coordinate-sorted CRAM
-        // has runs of containers on one contig: keep it while they last, and drop it (and
-        // whatever a multi-reference container loaded) before decoding a container on another
-        // reference, so about one contig is held at a time. noodles keeps the container's
-        // reference private, so it is peeked from the stream (only memory and speed depend on
-        // it).
-        let reference = peek_container_reference(self.reader.get_mut()).filter(|&id| id >= 0);
-        if reference.is_none() || reference != self.cached_reference {
-            self.repository.clear();
-        }
-        self.cached_reference = reference;
-        if self
-            .reader
-            .read_container(&mut self.container)
-            .map_err(&err)?
-            == 0
-        {
-            return Ok(false);
-        }
-
-        let compression_header = self.container.compression_header().map_err(&err)?;
-        for slice in self.container.slices() {
-            let slice = slice.map_err(&err)?;
-            let (core, external) = slice.decode_blocks().map_err(&err)?;
-            let records = slice
-                .records(
-                    self.repository.clone(),
-                    &self.header,
-                    &compression_header,
-                    &core,
-                    &external,
-                )
-                .map_err(&err)?;
-            for record in records.iter() {
-                let mut block = self.spare.pop().unwrap_or_default();
-                encode_as_htsjdk_bam(&self.header, &record, &mut block)?;
-                self.records.push_back(block);
-            }
-        }
-        Ok(true)
-    }
+    decoded: OrderedIter<Vec<u8>>,
+    /// The records of the current container, and where the next one starts.
+    current: Vec<u8>,
+    at: usize,
 }
 
 impl RecordBlocks for CramBlocks {
     fn next_block(&mut self, buf: &mut Vec<u8>) -> Result<bool, MarkDupError> {
-        loop {
-            if let Some(block) = self.records.pop_front() {
-                let used = std::mem::replace(buf, block);
-                self.spare.push(used);
-                return Ok(true);
-            }
-            if self.done {
-                return Ok(false);
-            }
-            if !self.decode_container()? {
-                self.done = true;
-                return Ok(false);
+        while self.at >= self.current.len() {
+            match self.decoded.next() {
+                None => return Ok(false),
+                Some(decoded) => {
+                    self.current = decoded?;
+                    self.at = 0;
+                }
             }
         }
+        let rest = &self.current[self.at..];
+        let len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+        buf.clear();
+        buf.extend_from_slice(&rest[4..4 + len]);
+        self.at += 4 + len;
+        Ok(true)
     }
+}
+
+/// A CRAM's containers in file order, each with the reference repository to decode it with.
+///
+/// fasta::Repository keeps every contig it loads until cleared, and a coordinate-sorted CRAM has
+/// runs of containers on one contig: the containers of a run share one repository, and a
+/// container on another reference (or on several) gets a new one, so the contigs of a run are
+/// dropped once its containers are decoded and about one contig is held at a time (a few while
+/// containers of two runs are decoded side by side). A run's contig is loaded here, before its
+/// first container is handed out, so workers decoding its containers side by side do not each
+/// load it. noodles keeps the container's reference private, so it is peeked from the stream
+/// (only memory and speed depend on it).
+struct Containers {
+    path: PathBuf,
+    reader: cram::io::Reader<BufReader<File>>,
+    header: Arc<sam::Header>,
+    reference: Reference,
+    /// The reference of the current run (-1: unplaced reads) and its repository.
+    current: Option<(i32, fasta::Repository)>,
+    done: bool,
+}
+
+impl Containers {
+    fn read(
+        &mut self,
+    ) -> Result<Option<(cram::io::reader::Container, fasta::Repository)>, MarkDupError> {
+        let reference = peek_container_reference(self.reader.get_mut()).filter(|&id| id >= -1);
+        let repository = match (&self.current, reference) {
+            (Some((run, repository)), Some(id)) if *run == id => repository.clone(),
+            _ => {
+                let repository = self.reference.new_repository()?;
+                preload(&repository, &self.header, reference);
+                self.current = reference.map(|id| (id, repository.clone()));
+                repository
+            }
+        };
+        let mut container = cram::io::reader::Container::default();
+        if self
+            .reader
+            .read_container(&mut container)
+            .map_err(cram_error(&self.path))?
+            == 0
+        {
+            return Ok(None);
+        }
+        Ok(Some((container, repository)))
+    }
+}
+
+impl Iterator for Containers {
+    type Item = Result<(cram::io::reader::Container, fasta::Repository), MarkDupError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let read = self.read();
+        if !matches!(read, Ok(Some(_))) {
+            self.done = true;
+            self.current = None;
+        }
+        read.transpose()
+    }
+}
+
+/// Loads the contig of reference sequence `id` (of `header`) into `repository`, when there is
+/// one. A failure is left for the decoding to meet and report.
+pub(crate) fn preload(repository: &fasta::Repository, header: &sam::Header, id: Option<i32>) {
+    let name = id
+        .and_then(|id| usize::try_from(id).ok())
+        .and_then(|id| header.reference_sequences().get_index(id))
+        .map(|(name, _)| name);
+    if let Some(name) = name {
+        let _ = repository.get(name);
+    }
+}
+
+/// The records of `container` as htsjdk reads them (`encode_as_htsjdk_bam`), each a BAM record
+/// preceded by its `block_size`.
+fn decode_container(
+    path: &Path,
+    header: &sam::Header,
+    container: &cram::io::reader::Container,
+    repository: &fasta::Repository,
+) -> Result<Vec<u8>, MarkDupError> {
+    let err = cram_error(path);
+    let compression_header = container.compression_header().map_err(&err)?;
+    let mut out = Vec::new();
+    let mut block = Vec::new();
+    for slice in container.slices() {
+        let slice = slice.map_err(&err)?;
+        let (core, external) = slice.decode_blocks().map_err(&err)?;
+        let records = slice
+            .records(
+                repository.clone(),
+                header,
+                &compression_header,
+                &core,
+                &external,
+            )
+            .map_err(&err)?;
+        for record in records.iter() {
+            encode_as_htsjdk_bam(header, &record, &mut block)?;
+            let len = u32::try_from(block.len())
+                .map_err(|_| MarkDupError::Cram("record too large for BAM".to_string()))?;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&block);
+        }
+    }
+    Ok(out)
 }
 
 /// The reference sequence id of the CRAM 3.x container starting at the reader's position (-1:

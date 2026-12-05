@@ -441,6 +441,12 @@ fn cases_with_spills() {
     run_all(&[("RGATK_READ_ENDS_IN_RAM", "3")]);
 }
 
+/// Same cases on one thread (`RGATK_THREADS=1` in picard rows): no worker threads at all.
+#[test]
+fn cases_single_thread() {
+    run_all(&[("RGATK_THREADS", "1")]);
+}
+
 /// Every golden in cases/ belongs to a row of cases.tsv (a renamed or removed row leaves none
 /// behind), and every `oracle` row has its goldens.
 #[test]

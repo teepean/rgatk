@@ -40,7 +40,16 @@ fn pass1_args(input: &Path, flow: &FlowArgs, max_in_ram: usize) -> MarkDupArgs {
 
 /// Pass 1 over `args.input` (a BAM).
 fn build_read_ends(args: &MarkDupArgs) -> Result<Pass1, MarkDupError> {
-    pass1::build_read_ends(open_input(&args.input, InputFormat::Bam, None)?, args)
+    pass1::build_read_ends(
+        open_input(
+            &args.input,
+            InputFormat::Bam,
+            None,
+            rgatk_markdup::threads::Threads::available(),
+            &rgatk_markdup::cancel::CancelFlag::new(),
+        )?,
+        args,
+    )
 }
 
 fn run(input: &Path, flow: &FlowArgs) -> Result<Pass1, MarkDupError> {

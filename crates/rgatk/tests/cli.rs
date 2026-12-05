@@ -349,6 +349,38 @@ fn companion_and_level_options_check_their_values() {
     }
 }
 
+/// `--RGATK_THREADS` takes a positive number of threads: 0 or anything else is a usage error
+/// naming it; any valid count gives GATK's output (Picard spelling too).
+#[test]
+fn rgatk_threads_zero_is_usage_error() {
+    let input = golden("basic.sorted.bam");
+    for value in ["0", "-1", "two", "1.5", "null", ""] {
+        let p = paths();
+        let o = rgatk(&wgsextract_args(s(&input), &p, &["--RGATK_THREADS", value]));
+        assert_eq!(o.status.code(), Some(2), "{value:?}: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains("RGATK_THREADS"),
+            "{value:?}: {}",
+            stderr(&o)
+        );
+        assert_no_outputs(&p);
+    }
+    for args in [
+        &["--RGATK_THREADS", "1"][..],
+        &["--RGATK_THREADS", "3"],
+        &["--RGATK_THREADS=64"],
+    ] {
+        let p = paths();
+        let o = rgatk(&wgsextract_args(s(&input), &p, args));
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        assert_eq!(
+            common::first_block_difference(&golden("basic.wgse.bam"), &p.out),
+            None,
+            "{args:?}"
+        );
+    }
+}
+
 /// Performance options are checked and otherwise ignored.
 #[test]
 fn performance_options_are_checked_and_ignored() {

@@ -355,7 +355,14 @@ fn sq_length_checked_without_m5() {
 #[test]
 fn cram_blocks_are_fused() {
     let reference = rgatk_markdup::reference::open(&test_reference()).unwrap();
-    let mut input = open_input(&cram_input("mixed"), InputFormat::Cram, Some(&reference)).unwrap();
+    let mut input = open_input(
+        &cram_input("mixed"),
+        InputFormat::Cram,
+        Some(&reference),
+        rgatk_markdup::threads::Threads::available(),
+        &rgatk_markdup::cancel::CancelFlag::new(),
+    )
+    .unwrap();
     let mut buf = Vec::new();
     let mut n = 0;
     while input.blocks.next_block(&mut buf).unwrap() {
