@@ -6,10 +6,28 @@ use std::collections::HashMap;
 
 const UNKNOWN_LIBRARY: &str = "Unknown Library";
 
+/// The library of each read group (`RG ID` -> `LB`), as `LibraryIdGenerator::library_name`
+/// looks it up; a copy can go to other threads (pass 2's workers).
+#[derive(Debug, Clone)]
+pub struct LibraryNames {
+    read_groups: HashMap<String, Option<String>>,
+}
+
+impl LibraryNames {
+    // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:110
+    pub fn library_name(&self, rg: Option<&[u8]>) -> String {
+        if let Some(id) = rg {
+            if let Some(Some(lb)) = self.read_groups.get(String::from_utf8_lossy(id).as_ref()) {
+                return lb.clone();
+            }
+        }
+        UNKNOWN_LIBRARY.to_string()
+    }
+}
+
 // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:52
 pub struct LibraryIdGenerator {
-    /// RG ID -> LB.
-    read_groups: HashMap<String, Option<String>>,
+    names: LibraryNames,
     library_ids: HashMap<String, i16>,
     next_library_id: i16,
     metrics: HashMap<String, FlowDuplicationMetrics>,
@@ -29,7 +47,9 @@ impl LibraryIdGenerator {
                 });
         }
         LibraryIdGenerator {
-            read_groups: read_groups.iter().cloned().collect(),
+            names: LibraryNames {
+                read_groups: read_groups.iter().cloned().collect(),
+            },
             library_ids: HashMap::new(),
             next_library_id: 1,
             metrics,
@@ -38,12 +58,12 @@ impl LibraryIdGenerator {
 
     // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:110
     pub fn library_name(&self, rg: Option<&[u8]>) -> String {
-        if let Some(id) = rg {
-            if let Some(Some(lb)) = self.read_groups.get(String::from_utf8_lossy(id).as_ref()) {
-                return lb.clone();
-            }
-        }
-        UNKNOWN_LIBRARY.to_string()
+        self.names.library_name(rg)
+    }
+
+    /// The read groups' libraries, for looking them up elsewhere.
+    pub fn names(&self) -> LibraryNames {
+        self.names.clone()
     }
 
     // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:125
@@ -107,6 +127,15 @@ mod tests {
     fn missing_rg_is_unknown_library() {
         assert_eq!(gen().library_name(None), "Unknown Library");
         assert_eq!(gen().library_name(Some(b"nope")), "Unknown Library");
+    }
+
+    #[test]
+    fn names_look_up_as_the_generator() {
+        let g = gen();
+        let names = g.names();
+        for rg in [None, Some(b"rg1".as_slice()), Some(b"rg2"), Some(b"nope")] {
+            assert_eq!(names.library_name(rg), g.library_name(rg), "{rg:?}");
+        }
     }
 
     #[test]

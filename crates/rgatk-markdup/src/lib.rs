@@ -79,8 +79,9 @@ pub struct MarkDupArgs {
     /// CRAM output ignores it (`output::create_sink`).
     pub compression_level: Option<u8>,
     /// `--RGATK_THREADS`: threads for BGZF (de)compression, indexing, CRAM container decoding
-    /// and encoding, pass 1's per-record work and the external sorters (`threads`); one runs
-    /// everything on the calling thread. The output is the same for any count.
+    /// and encoding, pass 1's per-record work, pass 2's record rewriting and the external
+    /// sorters (`threads`); one runs everything on the calling thread. The output is the same
+    /// for any count.
     pub threads: Threads,
     /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
     /// temporary files.
@@ -351,6 +352,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
             sort_order: args.assume_coordinate_sorted.then_some("coordinate"),
         },
         &args.records,
+        args.threads,
         &args.cancel,
     )?;
 

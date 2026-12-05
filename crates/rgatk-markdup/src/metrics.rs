@@ -84,6 +84,38 @@ impl FlowDuplicationMetrics {
     }
 }
 
+impl FlowDuplicationMetrics {
+    /// Adds the counts of `other` (metrics of other records of the same library) to these; the
+    /// library name is kept. Every field `add_read` and `add_duplicate` change is a plain count
+    /// (pairs are halved only when the metrics are finalised), so metrics accumulated over parts
+    /// of the records and merged equal those accumulated over all of them, in any order.
+    pub fn merge(&mut self, other: &FlowDuplicationMetrics) {
+        let FlowDuplicationMetrics {
+            library: _,
+            unpaired_reads_examined,
+            read_pairs_examined,
+            secondary_or_supplementary_rds,
+            unmapped_reads,
+            unpaired_read_duplicates,
+            read_pair_duplicates,
+            read_pair_optical_duplicates,
+            unpaired_with_tlen,
+            unpaired_dups_without_tlen,
+            unpaired_dups_with_tlen,
+        } = other;
+        self.unpaired_reads_examined += unpaired_reads_examined;
+        self.read_pairs_examined += read_pairs_examined;
+        self.secondary_or_supplementary_rds += secondary_or_supplementary_rds;
+        self.unmapped_reads += unmapped_reads;
+        self.unpaired_read_duplicates += unpaired_read_duplicates;
+        self.read_pair_duplicates += read_pair_duplicates;
+        self.read_pair_optical_duplicates += read_pair_optical_duplicates;
+        self.unpaired_with_tlen += unpaired_with_tlen;
+        self.unpaired_dups_without_tlen += unpaired_dups_without_tlen;
+        self.unpaired_dups_with_tlen += unpaired_dups_with_tlen;
+    }
+}
+
 // Port of picard/src/main/java/picard/util/MathUtil.java:158
 fn divide(numerator: f64, denominator: f64) -> f64 {
     if (0.0 - denominator).abs() > 0.000001 {
@@ -257,6 +289,69 @@ mod tests {
         d.add_duplicate(true, false, false, false, true); // unmapped ignored
         assert_eq!(d.unpaired_read_duplicates, 2);
         assert_eq!(d.unpaired_dups_with_tlen, 1);
+    }
+
+    /// The calls of a stream of records (unmapped, secondary, paired, mate unmapped, known
+    /// fragment, duplicate): every combination, so every branch of `add_read` and
+    /// `add_duplicate`.
+    fn record_stream() -> Vec<[bool; 6]> {
+        (0..64u32)
+            .map(|i| std::array::from_fn(|b| (i >> b) & 1 == 1))
+            .collect()
+    }
+
+    fn accumulate(m: &mut FlowDuplicationMetrics, records: &[[bool; 6]]) {
+        for &[unmapped, secondary, paired, mate_unmapped, known, duplicate] in records {
+            m.add_read(unmapped, secondary, paired, mate_unmapped, known);
+            if duplicate {
+                m.add_duplicate(unmapped, secondary, paired, mate_unmapped, known);
+            }
+        }
+    }
+
+    #[test]
+    fn merge_equals_sequential_accumulation() {
+        let records = record_stream();
+        let mut sequential = FlowDuplicationMetrics {
+            library: "lib".into(),
+            ..Default::default()
+        };
+        accumulate(&mut sequential, &records);
+        assert!(sequential.unpaired_dups_with_tlen > 0 && sequential.read_pair_duplicates > 0);
+        // Split into parts at every point and in threes: the parts merged in any order give the
+        // sequential counts, and the library name is kept.
+        let splits: Vec<Vec<usize>> = (0..=records.len())
+            .map(|k| vec![k])
+            .chain([vec![3, 30, 31, 50]])
+            .collect();
+        for cuts in splits {
+            let mut parts = Vec::new();
+            let mut start = 0;
+            for &end in cuts.iter().chain([records.len()].iter()) {
+                let mut part = FlowDuplicationMetrics {
+                    library: "chunk".into(),
+                    ..Default::default()
+                };
+                accumulate(&mut part, &records[start..end]);
+                parts.push(part);
+                start = end;
+            }
+            for reverse in [false, true] {
+                let mut merged = FlowDuplicationMetrics {
+                    library: "lib".into(),
+                    ..Default::default()
+                };
+                let order: Vec<&FlowDuplicationMetrics> = if reverse {
+                    parts.iter().rev().collect()
+                } else {
+                    parts.iter().collect()
+                };
+                for p in order {
+                    merged.merge(p);
+                }
+                assert_eq!(merged, sequential, "{cuts:?} reverse {reverse}");
+            }
+        }
     }
 
     #[test]
