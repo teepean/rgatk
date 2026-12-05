@@ -102,6 +102,8 @@ pub struct ToolCall {
     pub invocation: Invocation,
     pub tool: String,
     pub args: Vec<OsString>,
+    /// Where each of `args` is in `argv`.
+    pub positions: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +123,7 @@ pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
     let mut argv = argv.into_iter();
     let inv = argv.next().map_or(Invocation::Rgatk, |a| invocation(&a));
     let mut rest: Vec<OsString> = argv.collect();
+    let mut positions: Vec<usize> = (1..=rest.len()).collect();
     if inv == Invocation::Gatk {
         if let Some(i) = rest.iter().position(|a| a == "--java-options") {
             if i + 1 >= rest.len() {
@@ -129,6 +132,7 @@ pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
                 ));
             }
             rest.drain(i..i + 2);
+            positions.drain(i..i + 2);
         }
     }
     let Some(first) = rest.first() else {
@@ -147,6 +151,7 @@ pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
         _ => {}
     }
     let args = rest.split_off(1);
+    let positions = positions.split_off(1);
     let tool = rest.pop().unwrap();
     let tool = tool.into_string().map_err(|t| {
         CliError::Usage(format!(
@@ -158,7 +163,42 @@ pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
         invocation: inv,
         tool,
         args,
+        positions,
     })
+}
+
+/// The indices in `args` (a tool's arguments, already accepted by `normalize`) of the tokens that
+/// give option `long`, in any spelling: `--LONG v`, `--LONG=v`, `-LONG v` (Barclay) or
+/// `LONG=v`, `LONG= v` in any case (legacy). Arguments files are not looked into. Used to leave
+/// rgatk's thread count out of the command line recorded in `@PG CL`, so the output does not
+/// depend on it.
+pub fn option_tokens(args: &[OsString], table: &[OptionSpec], long: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    if is_legacy_style(args) {
+        // As Legacy::parse_line reads the tokens.
+        let mut i = 0;
+        while i < args.len() {
+            let Some((k, v)) = split_eq(&args[i]) else {
+                break;
+            };
+            let end = if v.is_empty() && i + 1 < args.len() {
+                i + 2
+            } else {
+                i + 1
+            };
+            if k.eq_ignore_ascii_case(long) {
+                out.extend(i..end);
+            }
+            i = end;
+        }
+    } else if let Ok(spans) = barclay_scan(args, table) {
+        for (e, span) in spans {
+            if table[e.spec].long == long {
+                out.extend(span);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,9 +515,21 @@ fn load_arguments_file(path: &OsStr) -> Result<Vec<OsString>, CliError> {
 
 /// Tokens → entries with raw values (jopt-simple's view), positional arguments refused.
 fn barclay_tokens(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
+    Ok(barclay_scan(args, table)?
+        .into_iter()
+        .map(|(e, _)| e)
+        .collect())
+}
+
+/// `barclay_tokens`, with the tokens each entry was read from.
+fn barclay_scan(
+    args: &[OsString],
+    table: &[OptionSpec],
+) -> Result<Vec<(Entry, std::ops::Range<usize>)>, CliError> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
+        let start = i;
         let a = &args[i];
         i += 1;
         let b = a.as_encoded_bytes();
@@ -535,10 +587,13 @@ fn barclay_tokens(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<Entry>,
                 }
             },
         };
-        out.push(Entry {
-            spec,
-            value: Some(value),
-        });
+        out.push((
+            Entry {
+                spec,
+                value: Some(value),
+            },
+            start..i,
+        ));
     }
     Ok(out)
 }
@@ -786,6 +841,38 @@ mod tests {
     }
 
     #[test]
+    fn option_tokens_finds_every_spelling() {
+        let t = crate::markdup_options::MARKDUP_OPTIONS;
+        let find = |v: &[&str]| option_tokens(&os(v), t, "RGATK_THREADS");
+        // Barclay: separate value, `=` value, single dash; a value that looks like the option is
+        // not it.
+        assert_eq!(
+            find(&["-I", "a", "--RGATK_THREADS", "4", "-O", "b"]),
+            [2, 3]
+        );
+        assert_eq!(find(&["--RGATK_THREADS=4", "-I", "a"]), [0]);
+        assert_eq!(find(&["-RGATK_THREADS", "2"]), [0, 1]);
+        assert_eq!(
+            find(&["--COMMENT", "--RGATK_THREADS", "-I", "a"]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(find(&["-I", "a"]), Vec::<usize>::new());
+        // Legacy: `NAME=v` in any case, and `NAME= v`.
+        assert_eq!(find(&["I=a", "RGATK_THREADS=4", "O=b"]), [1]);
+        assert_eq!(find(&["I=a", "rgatk_threads=4"]), [1]);
+        assert_eq!(find(&["RGATK_THREADS=", "4", "I=a"]), [0, 1]);
+        // Other options are not touched.
+        assert_eq!(
+            option_tokens(
+                &os(&["--RGATK_THREADS", "4", "--RGATK_READ_ENDS_IN_RAM", "9"]),
+                t,
+                "RGATK_READ_ENDS_IN_RAM"
+            ),
+            [2, 3]
+        );
+    }
+
+    #[test]
     fn split_tool_skips_java_options_for_gatk() {
         // The first `--java-options <v>` goes, wherever it is (the gatk wrapper's rule).
         for argv in [
@@ -818,6 +905,8 @@ mod tests {
             assert_eq!(c.invocation, Invocation::Gatk);
             assert_eq!(c.tool, "MarkDuplicates");
             assert_eq!(c.args, os(&["-I", "x"]), "{argv:?}");
+            let at = argv.iter().position(|a| *a == "-I").unwrap();
+            assert_eq!(c.positions, [at, at + 1], "{argv:?}");
         }
         // Only the first: a second one reaches the tool, which does not know it.
         let c = split_tool(os(&[
