@@ -30,14 +30,52 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 /// and the threads are stopped and joined before returning. `cancel` is polled while waiting
 /// (`Interrupted`).
 ///
+/// A panic while reading an item or working on it is raised again on the calling thread when
+/// that item's turn comes, as with one thread; a panic on an item read ahead of an earlier error
+/// (which one thread would never have read) is dropped.
+///
 /// With `threads = 1` it is a plain loop on the calling thread: no thread is started.
 pub fn ordered_map<T: Send, R: Send>(
     threads: Threads,
     cancel: &CancelFlag,
     input: impl Iterator<Item = Result<T, MarkDupError>> + Send,
     work: impl Fn(T) -> R + Sync,
-    mut sink: impl FnMut(R) -> Result<(), MarkDupError>,
+    sink: impl FnMut(R) -> Result<(), MarkDupError>,
 ) -> Result<(), MarkDupError> {
+    match ordered_map_inner(threads, cancel, input, work, sink) {
+        Ok(()) => Ok(()),
+        Err(Stop::Error(e)) => Err(e),
+        Err(Stop::Panic(panic)) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Why `ordered_map_inner` stopped early: an error, or the panic of the item whose turn came.
+enum Stop {
+    Error(MarkDupError),
+    Panic(Box<dyn Any + Send>),
+}
+
+impl From<MarkDupError> for Stop {
+    fn from(e: MarkDupError) -> Stop {
+        Stop::Error(e)
+    }
+}
+
+/// An item's outcome, as the producer or a worker sends it to the reordering thread.
+enum Slot<R> {
+    Done(Result<R, MarkDupError>),
+    Panicked(Box<dyn Any + Send>),
+}
+
+/// `ordered_map`, returning a reached panic instead of raising it (one thread: panics are not
+/// caught, they happen in their turn on the calling thread).
+fn ordered_map_inner<T: Send, R: Send>(
+    threads: Threads,
+    cancel: &CancelFlag,
+    input: impl Iterator<Item = Result<T, MarkDupError>> + Send,
+    work: impl Fn(T) -> R + Sync,
+    mut sink: impl FnMut(R) -> Result<(), MarkDupError>,
+) -> Result<(), Stop> {
     if threads.is_single() {
         for item in input {
             cancel.check()?;
@@ -50,16 +88,12 @@ pub fn ordered_map<T: Send, R: Send>(
     let (job_tx, job_rx) = mpsc::sync_channel::<(usize, T)>(window);
     let job_rx = Arc::new(Mutex::new(job_rx));
     let work = &work;
-    // A worker's panic, raised again on the calling thread once every thread is joined (a
-    // worker that died would leave the reorder buffer waiting for its item).
-    let panicked: Mutex<Option<Box<dyn Any + Send>>> = Mutex::new(None);
-    let panicked_ref = &panicked;
-    let result = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let (credit_tx, credit_rx) = mpsc::sync_channel::<()>(window);
         for _ in 0..window {
             credit_tx.send(()).expect("the receiver is alive");
         }
-        let (done_tx, done_rx) = mpsc::channel::<(usize, Result<R, MarkDupError>)>();
+        let (done_tx, done_rx) = mpsc::channel::<(usize, Slot<R>)>();
 
         let producer_done = done_tx.clone();
         scope.spawn(move || {
@@ -69,18 +103,19 @@ pub fn ordered_map<T: Send, R: Send>(
                 if credit_rx.recv().is_err() {
                     break;
                 }
-                match input.next() {
-                    None => break,
-                    Some(Ok(item)) => {
+                let stop = match std::panic::catch_unwind(AssertUnwindSafe(|| input.next())) {
+                    Ok(None) => break,
+                    Ok(Some(Ok(item))) => {
                         if job_tx.send((i, item)).is_err() {
                             break;
                         }
+                        continue;
                     }
-                    Some(Err(e)) => {
-                        let _ = producer_done.send((i, Err(e)));
-                        break;
-                    }
-                }
+                    Ok(Some(Err(e))) => Slot::Done(Err(e)),
+                    Err(panic) => Slot::Panicked(panic),
+                };
+                let _ = producer_done.send((i, stop));
+                break;
             }
         });
         for _ in 0..threads.get() {
@@ -91,35 +126,36 @@ pub fn ordered_map<T: Send, R: Send>(
                 let Ok((i, item)) = job else {
                     break;
                 };
-                match std::panic::catch_unwind(AssertUnwindSafe(|| work(item))) {
-                    Ok(r) => {
-                        if done_tx.send((i, Ok(r))).is_err() {
-                            break;
-                        }
-                    }
-                    Err(panic) => {
-                        *panicked_ref.lock().unwrap_or_else(|p| p.into_inner()) = Some(panic);
-                        let _ = done_tx.send((i, Err(MarkDupError::Interrupted)));
-                        break;
-                    }
+                // A panic is handed on as the item's outcome: raised if its turn comes, dropped
+                // if the run stops before (the item was only read ahead).
+                let slot = match std::panic::catch_unwind(AssertUnwindSafe(|| work(item))) {
+                    Ok(r) => Slot::Done(Ok(r)),
+                    Err(panic) => Slot::Panicked(panic),
+                };
+                if done_tx.send((i, slot)).is_err() {
+                    break;
                 }
             });
         }
         drop(done_tx);
 
-        let mut pending: BTreeMap<usize, Result<R, MarkDupError>> = BTreeMap::new();
+        let mut pending: BTreeMap<usize, Slot<R>> = BTreeMap::new();
         let mut next = 0usize;
         let result = 'run: loop {
             if let Err(e) = cancel.check() {
-                break 'run Err(e);
+                break 'run Err(Stop::Error(e));
             }
             match done_rx.recv_timeout(CANCEL_POLL) {
-                Ok((i, r)) => {
-                    pending.insert(i, r);
-                    while let Some(r) = pending.remove(&next) {
+                Ok((i, slot)) => {
+                    pending.insert(i, slot);
+                    while let Some(slot) = pending.remove(&next) {
                         next += 1;
-                        if let Err(e) = r.and_then(&mut sink) {
-                            break 'run Err(e);
+                        let sunk = match slot {
+                            Slot::Done(r) => r.and_then(&mut sink).map_err(Stop::Error),
+                            Slot::Panicked(panic) => Err(Stop::Panic(panic)),
+                        };
+                        if let Err(stop) = sunk {
+                            break 'run Err(stop);
                         }
                         let _ = credit_tx.send(());
                     }
@@ -130,15 +166,12 @@ pub fn ordered_map<T: Send, R: Send>(
             }
         };
         // Stops the producer (no more credits) and the workers (nobody takes their results);
-        // the scope joins them.
+        // the scope joins them. Outcomes of items read ahead, panics included, are dropped.
         drop(credit_tx);
         drop(done_rx);
+        drop(pending);
         result
-    });
-    if let Some(panic) = panicked.into_inner().unwrap_or_else(|p| p.into_inner()) {
-        std::panic::resume_unwind(panic);
-    }
-    result
+    })
 }
 
 /// `ordered_map` as an iterator of its results (`ordered_iter`).
@@ -153,7 +186,7 @@ enum IterState<R> {
     Inline(BoxedResults<R>),
     /// `ordered_map` on a background thread, handing results over a bounded channel.
     Background {
-        results: Receiver<Result<R, MarkDupError>>,
+        results: Receiver<Result<R, Stop>>,
         handle: JoinHandle<()>,
     },
     /// After the end or an error.
@@ -182,14 +215,17 @@ where
             state: IterState::Inline(Box::new(input.map(move |item| item.and_then(&work)))),
         };
     }
-    let (tx, results) = mpsc::sync_channel(2);
+    let (tx, results) = mpsc::sync_channel::<Result<R, Stop>>(2);
     let handle = std::thread::spawn(move || {
-        let ran = ordered_map(threads, &cancel, input, work, |r| {
+        let ran = ordered_map_inner(threads, &cancel, input, work, |r| {
             // A closed channel: the consumer is gone; stop (the error is not reported).
-            tx.send(Ok(r?)).map_err(|_| MarkDupError::Interrupted)
+            tx.send(r.map_err(Stop::Error))
+                .map_err(|_| MarkDupError::Interrupted)
         });
-        if let Err(e) = ran {
-            let _ = tx.send(Err(e));
+        // A panic goes to the consumer like an error: raised by `next` if the consumer gets
+        // that far, as with one thread, and dropped otherwise.
+        if let Err(stop) = ran {
+            let _ = tx.send(Err(stop));
         }
     });
     OrderedIter {
@@ -204,7 +240,17 @@ impl<R> Iterator for OrderedIter<R> {
         let item = match &mut self.state {
             IterState::Inline(items) => items.next(),
             IterState::Background { results, .. } => match results.recv() {
-                Ok(r) => Some(r),
+                Ok(Ok(r)) => Some(Ok(r)),
+                Ok(Err(Stop::Error(e))) => Some(Err(e)),
+                Ok(Err(Stop::Panic(panic))) => {
+                    if let IterState::Background { results, handle } =
+                        std::mem::replace(&mut self.state, IterState::Done)
+                    {
+                        drop(results);
+                        let _ = handle.join();
+                    }
+                    std::panic::resume_unwind(panic)
+                }
                 Err(_) => {
                     // The thread ended without an error: the end, unless it panicked.
                     if let IterState::Background { handle, .. } =
@@ -626,6 +672,182 @@ mod tests {
                 None => p.abandon(MarkDupError::Bam("caller".into())),
             };
             assert_eq!(e.to_string(), "BAM error: sink 50", "{threads}");
+        }
+    }
+
+    /// The message of a panic payload.
+    fn panic_message(panic: &(dyn Any + Send)) -> String {
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    }
+
+    /// Work that panics on items `from..=to`.
+    fn panics_on(from: u64, to: u64) -> impl Fn(u64) -> u64 + Send + Sync + 'static {
+        move |i| {
+            if (from..=to).contains(&i) {
+                panic!("boom {i}");
+            }
+            i
+        }
+    }
+
+    /// An error at item 5, then panics on every item a worker may have read ahead (6 to 25, more
+    /// than the 4-thread window of 8): the same clean error at 1 and 4 threads, no panic. With
+    /// one thread those items are never read or worked on.
+    #[test]
+    fn read_ahead_panics_after_an_error_are_dropped() {
+        for threads in [1, 4] {
+            // ordered_map: the sink fails at item 5.
+            let ran = std::panic::catch_unwind(|| {
+                ordered_map(
+                    t(threads),
+                    &CancelFlag::new(),
+                    (0..100u64).map(Ok),
+                    panics_on(6, 25),
+                    |i| {
+                        if i == 5 {
+                            Err(MarkDupError::Bam("sink 5".into()))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+            });
+            let e = ran.expect("no panic").unwrap_err();
+            assert_eq!(e.to_string(), "BAM error: sink 5", "{threads}");
+
+            // ordered_map: an input error at item 5, panics on the items after it.
+            let ran = std::panic::catch_unwind(|| {
+                let input = (0..100u64).map(|i| {
+                    if i == 5 {
+                        Err(MarkDupError::Bam("input 5".into()))
+                    } else {
+                        Ok(i)
+                    }
+                });
+                ordered_map(
+                    t(threads),
+                    &CancelFlag::new(),
+                    input,
+                    panics_on(6, 25),
+                    |_| Ok(()),
+                )
+            });
+            let e = ran.expect("no panic").unwrap_err();
+            assert_eq!(e.to_string(), "BAM error: input 5", "{threads}");
+
+            // ordered_map: the input iterator itself panics past the error.
+            let ran = std::panic::catch_unwind(|| {
+                let input = (0..100u64).map(|i| {
+                    if i > 5 {
+                        panic!("input boom {i}");
+                    }
+                    Ok(i)
+                });
+                ordered_map(
+                    t(threads),
+                    &CancelFlag::new(),
+                    input,
+                    |i| i,
+                    |i| {
+                        if i == 5 {
+                            Err(MarkDupError::Bam("sink 5".into()))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+            });
+            let e = ran.expect("no panic").unwrap_err();
+            assert_eq!(e.to_string(), "BAM error: sink 5", "{threads}");
+
+            // ordered_iter: a work error at item 5, panics after it; the iteration ends at the
+            // error.
+            let ran = std::panic::catch_unwind(|| {
+                let work = panics_on(6, 25);
+                ordered_iter(
+                    t(threads),
+                    CancelFlag::new(),
+                    (0..100u64).map(Ok),
+                    move |i| {
+                        if i == 5 {
+                            Err(MarkDupError::Bam("work 5".into()))
+                        } else {
+                            Ok(work(i))
+                        }
+                    },
+                )
+                .collect::<Vec<_>>()
+            });
+            let got = ran.expect("no panic");
+            assert_eq!(got.len(), 6, "{threads}");
+            assert_eq!(
+                got[5].as_ref().unwrap_err().to_string(),
+                "BAM error: work 5"
+            );
+
+            // ordered_iter: the consumer stops after 5 items (as pass 1 does on an error of its
+            // own) and drops the iterator.
+            let ran = std::panic::catch_unwind(|| {
+                let mut it = ordered_iter(t(threads), CancelFlag::new(), (0..100u64).map(Ok), {
+                    let work = panics_on(5, 25);
+                    move |i| Ok(work(i))
+                });
+                let first: Vec<u64> = it.by_ref().take(5).map(Result::unwrap).collect();
+                // Give the workers time to reach the panicking items.
+                std::thread::sleep(Duration::from_millis(20));
+                drop(it);
+                first
+            });
+            assert_eq!(ran.expect("no panic"), [0, 1, 2, 3, 4], "{threads}");
+        }
+    }
+
+    /// A panic on an item whose turn comes is raised on the caller at every thread count (work
+    /// and input, `ordered_map` and `ordered_iter`).
+    #[test]
+    fn reached_panics_propagate() {
+        for threads in [1, 2, 4] {
+            let ran = std::panic::catch_unwind(|| {
+                ordered_map(
+                    t(threads),
+                    &CancelFlag::new(),
+                    (0..100u64).map(Ok),
+                    panics_on(10, 10),
+                    |_| Ok(()),
+                )
+            });
+            assert_eq!(panic_message(&*ran.unwrap_err()), "boom 10", "{threads}");
+
+            let ran = std::panic::catch_unwind(|| {
+                let input = (0..100u64).map(|i| {
+                    if i == 10 {
+                        panic!("input boom {i}");
+                    }
+                    Ok(i)
+                });
+                ordered_map(t(threads), &CancelFlag::new(), input, |i| i, |_| Ok(()))
+            });
+            assert_eq!(
+                panic_message(&*ran.unwrap_err()),
+                "input boom 10",
+                "{threads}"
+            );
+
+            let ran = std::panic::catch_unwind(|| {
+                let work = panics_on(10, 10);
+                ordered_iter(
+                    t(threads),
+                    CancelFlag::new(),
+                    (0..100u64).map(Ok),
+                    move |i| Ok(work(i)),
+                )
+                .count()
+            });
+            assert_eq!(panic_message(&*ran.unwrap_err()), "boom 10", "{threads}");
         }
     }
 
