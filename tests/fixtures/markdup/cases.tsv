@@ -46,3 +46,11 @@ cram_both	*	cram	cram	gatk	oracle
 cram_out_tag_all	mixed	bam	cram	gatk	oracle	--TAGGING_POLICY All
 cram_no_ref	basic	cram	bam	gatk	reject	@noref
 cram_out_no_ref	basic	bam	cram	gatk	reject	@noref
+index_bam	basic	bam	bam	gatk	oracle	--CREATE_INDEX true
+index_cram	basic	bam	cram	gatk	oracle	--CREATE_INDEX true
+md5_bam	basic	bam	bam	gatk	oracle	--CREATE_MD5_FILE true
+md5_cram	basic	bam	cram	gatk	oracle	--CREATE_MD5_FILE true
+level0	basic	bam	bam	gatk	oracle	--COMPRESSION_LEVEL 0
+level9	basic	bam	bam	gatk	oracle	--COMPRESSION_LEVEL 9
+level_bad	basic	bam	bam	gatk	oracle	--COMPRESSION_LEVEL 10
+legacy_companions	basic	bam	bam	picard	oracle	CREATE_INDEX=true CREATE_MD5_FILE=true

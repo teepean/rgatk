@@ -61,7 +61,7 @@ pub struct AlignmentReader {
     source: Source,
 }
 
-fn repository(reference: &Path) -> Result<fasta::Repository> {
+pub(crate) fn repository(reference: &Path) -> Result<fasta::Repository> {
     let mut builder = fasta::io::indexed_reader::Builder::default();
     let mut fai = reference.as_os_str().to_owned();
     fai.push(".fai");

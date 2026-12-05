@@ -12,4 +12,5 @@ rgatk-markdup = { path = "../rgatk-markdup" }
 [dev-dependencies]
 noodles.workspace = true
 tempfile.workspace = true
+md-5 = "0.11"
 rgatk-compare = { path = "../rgatk-compare" }

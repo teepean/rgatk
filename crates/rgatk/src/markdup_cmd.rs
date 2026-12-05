@@ -191,6 +191,17 @@ pub struct MarkDuplicatesArgs {
     flow_q_is_known_end: bool,
     #[arg(long = "FLOW_EFFECTIVE_QUALITY_THRESHOLD", default_value_t = 15)]
     flow_effective_quality_threshold: i32,
+    /// Write an index beside the output: <out without .bam>.bai for BAM, <out>.crai for CRAM
+    /// (GATK writes a BAI named <out>.bai for CRAM).
+    #[arg(long = "CREATE_INDEX", action = ArgAction::Set, value_parser = parse_bool, default_value = "false")]
+    create_index: bool,
+    /// Write the output's MD5 (32 hex digits) to <out>.md5.
+    #[arg(long = "CREATE_MD5_FILE", action = ArgAction::Set, value_parser = parse_bool, default_value = "false")]
+    create_md5_file: bool,
+    /// BGZF compression level of BAM output, 0 to 9 (default: 6; CRAM output ignores it, as GATK
+    /// does).
+    #[arg(long = "COMPRESSION_LEVEL", value_parser = clap::value_parser!(u8).range(0..=9))]
+    compression_level: Option<u8>,
     /// Remove every record's DT tag before tagging.
     #[arg(long = "CLEAR_DT", action = ArgAction::Set, value_parser = parse_bool, default_value = "true")]
     clear_dt: bool,
@@ -370,6 +381,9 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         comments: args.comment.clone(),
         assume_coordinate_sorted: args.assume_coordinate_sorted(),
         records: args.record_edits(),
+        create_index: args.create_index,
+        create_md5_file: args.create_md5_file,
+        compression_level: args.compression_level,
         ..MarkDupArgs::new(args.input[0].clone(), args.output, args.metrics_file)
     };
     install_cancel_handler(&run_args.cancel);

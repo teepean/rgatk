@@ -2,6 +2,7 @@
 pub mod args;
 pub mod bam_io;
 pub mod cancel;
+pub mod companions;
 pub mod cram_decode;
 pub mod cram_encode;
 pub mod dupsets;
@@ -32,7 +33,7 @@ use crate::args::{FlowArgs, ProgramRecordArgs, RecordEdits};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::input::{open_input, InputFormat};
-use crate::output::{create_sink, OutputFormat};
+use crate::output::{create_sink, OutputFile, OutputFormat};
 use crate::pass1::{build_read_ends, Pass1};
 use crate::pass2::{HeaderChanges, ProgramInfo};
 use crate::run_date::ReadGroupRunDates;
@@ -66,6 +67,13 @@ pub struct MarkDupArgs {
     pub assume_coordinate_sorted: bool,
     /// `CLEAR_DT`, `ADD_PG_TAG_TO_READS`, `TAGGING_POLICY`, `REMOVE_DUPLICATES`.
     pub records: RecordEdits,
+    /// `CREATE_INDEX`: write the output's index to `companions::index_path`.
+    pub create_index: bool,
+    /// `CREATE_MD5_FILE`: write the MD5 of the output's bytes to `companions::md5_path`.
+    pub create_md5_file: bool,
+    /// `COMPRESSION_LEVEL` (0 to 9): the BGZF level of BAM output; None: noodles' default, 6.
+    /// CRAM output ignores it (`output::create_sink`).
+    pub compression_level: Option<u8>,
     /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
     /// temporary files.
     pub cancel: CancelFlag,
@@ -88,6 +96,9 @@ impl MarkDupArgs {
             comments: Vec::new(),
             assume_coordinate_sorted: false,
             records: RecordEdits::default(),
+            create_index: false,
+            create_md5_file: false,
+            compression_level: None,
             cancel: CancelFlag::new(),
         }
     }
@@ -143,6 +154,26 @@ fn path_io(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> 
     }
 }
 
+/// Renames each temporary file to its target, in order. If one fails, the targets already
+/// renamed are removed again and the remaining temporary files are dropped (removed).
+fn persist_all(files: Vec<(NamedTempFile, PathBuf, &'static str)>) -> Result<(), MarkDupError> {
+    let mut done: Vec<PathBuf> = Vec::with_capacity(files.len());
+    for (tmp, path, action) in files {
+        if let Err(e) = tmp.persist(&path) {
+            for p in &done {
+                let _ = std::fs::remove_file(p);
+            }
+            return Err(MarkDupError::PathIo {
+                action,
+                path,
+                source: e.error,
+            });
+        }
+        done.push(path);
+    }
+    Ok(())
+}
+
 /// Picard creates missing TMP_DIRs (picard/src/main/java/picard/cmdline/CommandLineProgram.java:356)
 /// and finds unusable ones only when it spills; rgatk checks each one up front.
 fn prepare_tmp_dirs(dirs: &[PathBuf]) -> Result<(), MarkDupError> {
@@ -183,11 +214,12 @@ fn started_on() -> String {
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:256 (`doWork`).
 /// The input (BAM, or CRAM decoded with `args.reference` after its `@SQ M5` check) is read once
 /// per pass. The output (BAM, or CRAM encoded with `args.reference`, which is then checked
-/// against the header the same way) and the metrics are written to uniquely named temporary
-/// files beside their targets and renamed into place only after everything succeeded (output
-/// first, then metrics; if the metrics rename fails the output is removed again). On error the
-/// temporary files are removed and neither final file is left. Cancelling `args.cancel` stops
-/// the run the same way, with `Interrupted`.
+/// against the header the same way), its index and MD5 file when asked (`companions`) and the
+/// metrics are written to uniquely named temporary files beside their targets and renamed into
+/// place only after everything succeeded (output, index, MD5 file, then metrics; if a rename
+/// fails, the files already moved are removed again). On error the temporary files are removed
+/// and no final file is left. Cancelling `args.cancel` stops the run the same way, with
+/// `Interrupted`.
 pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     args.flow.validate()?;
     // GATK opens REFERENCE_SEQUENCE before the input, whatever the input format
@@ -217,8 +249,21 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     let run_dates = ReadGroupRunDates::from_header(&source.header)?;
     prepare_tmp_dirs(&args.tmp_dirs)?;
 
-    // IOUtil.assertFileIsWritable(OUTPUT / METRICS_FILE): fail before the long passes.
+    // IOUtil.assertFileIsWritable(OUTPUT / METRICS_FILE): fail before the long passes. The index
+    // and MD5 file are checked the same way.
     let output_tmp = temp_beside(&args.output)?;
+    let beside = |wanted: bool, path: PathBuf| -> Result<_, MarkDupError> {
+        Ok(if wanted {
+            Some((temp_beside(&path)?, path))
+        } else {
+            None
+        })
+    };
+    let index = beside(
+        args.create_index,
+        companions::index_path(&args.output, output_format),
+    )?;
+    let md5 = beside(args.create_md5_file, companions::md5_path(&args.output))?;
     let metrics_tmp = temp_beside(&args.metrics)?;
     let started_on = started_on();
 
@@ -246,9 +291,21 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
     };
     let out_file = std::fs::File::create(output_tmp.path())
         .map_err(path_io("cannot create output", &args.output))?;
+    // Port of htsjdk/src/main/java/htsjdk/samtools/SAMFileWriterFactory.java:295 and :673: with
+    // CREATE_MD5_FILE the output's bytes are hashed as they are written.
+    let out_file = if md5.is_some() {
+        OutputFile::with_md5(out_file)
+    } else {
+        OutputFile::from(out_file)
+    };
     let summary = pass2::write_marked(
         open_input(&args.input, format, reference.as_ref())?,
-        create_sink(out_file, output_format, reference.as_ref())?,
+        create_sink(
+            out_file,
+            output_format,
+            reference.as_ref(),
+            args.compression_level,
+        )?,
         duplicate_indexes,
         &mut libraries,
         &HeaderChanges {
@@ -273,6 +330,29 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         &args.cancel,
     )?;
 
+    // CREATE_INDEX: htsjdk builds the index while writing and writes it when the writer closes
+    // (BAMFileWriter.java:111-115, SAMFileWriterFactory.java:650-660); rgatk indexes the finished
+    // output.
+    if let Some((tmp, _)) = &index {
+        args.cancel.check()?;
+        companions::write_index(
+            output_tmp.path(),
+            output_format,
+            reference.as_ref(),
+            tmp.path(),
+        )?;
+        args.cancel.check()?;
+    }
+    // Md5CalculatingOutputStream.close (htsjdk/src/main/java/htsjdk/samtools/util/Md5CalculatingOutputStream.java:113-122):
+    // the digest alone, no newline.
+    if let Some((tmp, path)) = &md5 {
+        let digest = summary
+            .output_md5
+            .as_deref()
+            .expect("the output was hashed");
+        std::fs::write(tmp.path(), digest).map_err(path_io("cannot write", path))?;
+    }
+
     // AbstractMarkDuplicatesCommandLineProgram.finalizeAndWriteMetrics (line 170).
     metrics::write_metrics_file(
         metrics_tmp.path(),
@@ -281,22 +361,24 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         libraries.into_metrics(),
     )?;
 
-    output_tmp
-        .persist(&args.output)
-        .map_err(|e| MarkDupError::PathIo {
-            action: "cannot move the finished output to",
-            path: args.output.clone(),
-            source: e.error,
-        })?;
-    if let Err(e) = metrics_tmp.persist(&args.metrics) {
-        // No output that looks complete without its metrics.
-        let _ = std::fs::remove_file(&args.output);
-        return Err(MarkDupError::PathIo {
-            action: "cannot move the finished metrics file to",
-            path: args.metrics.clone(),
-            source: e.error,
-        });
+    // Metrics last: no output that looks complete without them.
+    let mut finished = vec![(
+        output_tmp,
+        args.output.clone(),
+        "cannot move the finished output to",
+    )];
+    if let Some((tmp, path)) = index {
+        finished.push((tmp, path, "cannot move the index to"));
     }
+    if let Some((tmp, path)) = md5 {
+        finished.push((tmp, path, "cannot move the MD5 file to"));
+    }
+    finished.push((
+        metrics_tmp,
+        args.metrics.clone(),
+        "cannot move the finished metrics file to",
+    ));
+    persist_all(finished)?;
     Ok(RunSummary {
         records_written: summary.records_written,
         duplicates: summary.duplicates,

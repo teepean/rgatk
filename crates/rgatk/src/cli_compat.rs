@@ -870,14 +870,12 @@ mod tests {
     fn class_drives_default_only_options() {
         let tbl = MARKDUP_OPTIONS;
         let ok = |v: &[&str], inv| reject_non_defaults(&os(v), tbl, inv, "MarkDuplicates");
-        // At the default (any spelling Java reads as equal): accepted and dropped.
+        // At the default: accepted and dropped.
         assert_eq!(
             ok(
                 &[
                     "--INPUT",
                     "a",
-                    "--COMPRESSION_LEVEL",
-                    "+2",
                     "--TAG_DUPLICATE_SET_MEMBERS",
                     "false",
                     "--BARCODE_TAG",
@@ -887,9 +885,23 @@ mod tests {
             ),
             Ok(os(&["--INPUT", "a"]))
         );
-        assert!(ok(&["--COMPRESSION_LEVEL", "2"], Invocation::Gatk).is_ok());
-        assert!(ok(&["--COMPRESSION_LEVEL", "5"], Invocation::Picard).is_ok());
-        assert!(ok(&["--COMPRESSION_LEVEL", "5"], Invocation::Rgatk).is_err());
+        // A numeric default whose value depends on the invocation (as COMPRESSION_LEVEL's did
+        // before rgatk implemented it): any spelling Java reads as equal is the default.
+        let level = [OptionSpec {
+            long: "LEVEL",
+            short: &[],
+            kind: OptionKind::Value,
+            class: OptionClass::RejectedUnlessDefault,
+            default: OptionDefault::ByInvocation {
+                gatk: "2",
+                picard: "5",
+            },
+        }];
+        let lvl = |v: &str, inv| reject_non_defaults(&os(&["--LEVEL", v]), &level, inv, "T");
+        assert_eq!(lvl("+2", Invocation::Gatk), Ok(vec![]));
+        assert!(lvl("2", Invocation::Gatk).is_ok());
+        assert!(lvl("5", Invocation::Picard).is_ok());
+        assert!(lvl("5", Invocation::Rgatk).is_err());
         // Every RejectedUnlessDefault option refuses a value other than its default, naming it;
         // no other class is touched by the check.
         for o in tbl.iter().filter(|o| !o.is_barclay_special()) {

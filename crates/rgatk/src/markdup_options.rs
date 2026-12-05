@@ -66,30 +66,24 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
     opt("BARCODE_TAG", &[], Value, RejectedUnlessDefault, Null),
     opt("CLEAR_DT", &[], Flag, Implemented, Is("true")),
     opt("COMMENT", &["CO"], List, Implemented, Null),
+    // Implemented: the BGZF level of BAM output (picard/src/main/java/picard/cmdline/CommandLineProgram.java:221,
+    // 0 to 9). htsjdk's CRAM writer ignores it (CRAM gzip blocks use Defaults.COMPRESSION_LEVEL,
+    // htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMEncodingStrategy.java:48). Not
+    // given: rgatk's own default, noodles' level 6.
     opt(
         "COMPRESSION_LEVEL",
         &[],
         Value,
-        RejectedUnlessDefault,
+        Implemented,
         ByInvocation {
             gatk: "2",
             picard: "5",
         },
     ),
-    opt(
-        "CREATE_INDEX",
-        &[],
-        Flag,
-        RejectedUnlessDefault,
-        Is("false"),
-    ),
-    opt(
-        "CREATE_MD5_FILE",
-        &[],
-        Flag,
-        RejectedUnlessDefault,
-        Is("false"),
-    ),
+    // Implemented (CommandLineProgram.java:231-238): `<out>.bai` / `<out>.cram.crai`, and
+    // `<out>.md5` (rgatk_markdup::companions).
+    opt("CREATE_INDEX", &[], Flag, Implemented, Is("false")),
+    opt("CREATE_MD5_FILE", &[], Flag, Implemented, Is("false")),
     opt("DUPLEX_UMI", &[], Flag, RejectedUnlessDefault, Is("false")),
     // No effect in flow mode: MarkDuplicates.buildReadEnds computes the strategy's score
     // (picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:665), but

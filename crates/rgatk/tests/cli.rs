@@ -251,9 +251,6 @@ fn rejects_out_of_scope_values_and_accepts_defaults() {
         ("--PROGRAM_GROUP_NAME", "null", "MarkDuplicates"),
         ("--ASSUME_SORT_ORDER", "queryname", "coordinate"),
         ("--ASSUME_SORT_ORDER", "unsorted", "null"),
-        ("--CREATE_INDEX", "true", "false"),
-        ("--CREATE_MD5_FILE", "true", "false"),
-        ("--COMPRESSION_LEVEL", "5", "2"),
     ] {
         let p = paths();
         assert_usage_error(
@@ -314,6 +311,42 @@ fn record_and_no_effect_options_check_their_values() {
         &["--TAGGING_POLICY", "null"],
     ));
     assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// `COMPRESSION_LEVEL` takes what htsjdk accepts, 0 to 9 (any spelling Java's `int` parser
+/// reads; `BlockCompressedOutputStream.setDefaultCompressionLevel` throws on the rest, golden
+/// `basic.level_bad`); `CREATE_INDEX` and `CREATE_MD5_FILE` take true or false (GATK fails on a
+/// null `CREATE_INDEX` unboxing it, and refuses a null `CREATE_MD5_FILE`). Bad values are usage
+/// errors naming the option.
+#[test]
+fn companion_and_level_options_check_their_values() {
+    let input = golden("basic.sorted.bam");
+    for (opt, args) in [
+        ("--COMPRESSION_LEVEL", &["--COMPRESSION_LEVEL", "10"][..]),
+        ("--COMPRESSION_LEVEL", &["--COMPRESSION_LEVEL", "-1"]),
+        ("--COMPRESSION_LEVEL", &["--COMPRESSION_LEVEL", "null"]),
+        ("--COMPRESSION_LEVEL", &["--COMPRESSION_LEVEL", "1.5"]),
+        ("--CREATE_INDEX", &["--CREATE_INDEX=null"]),
+        ("--CREATE_MD5_FILE", &["--CREATE_MD5_FILE=yes"]),
+    ] {
+        let p = paths();
+        let o = rgatk(&wgsextract_args(s(&input), &p, args));
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains(opt), "{args:?}: {}", stderr(&o));
+        assert_no_outputs(&p);
+    }
+    for args in [
+        &["--COMPRESSION_LEVEL", "+2"][..],
+        &["--COMPRESSION_LEVEL", "0"],
+        &["--CREATE_INDEX", "false", "--CREATE_MD5_FILE", "false"],
+        &["--CREATE_INDEX", "--CREATE_MD5_FILE"],
+    ] {
+        let p = paths();
+        let o = rgatk(&wgsextract_args(s(&input), &p, args));
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        let d = rgatk_compare::diff_bams_with(&golden("basic.wgse.bam"), &p.out, &STRICT).unwrap();
+        assert!(d.is_empty(), "{args:?}: {d:?}");
+    }
 }
 
 /// Performance options are checked and otherwise ignored.

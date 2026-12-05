@@ -60,12 +60,15 @@ pub struct HeaderChanges<'a> {
     pub sort_order: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pass2Summary {
     pub records_written: u64,
     pub duplicates: u64,
     /// Duplicates skipped by `REMOVE_DUPLICATES` (counted in `duplicates`, not written).
     pub records_removed: u64,
+    /// The MD5 of the output's bytes when the sink's file hashed them
+    /// (`output::OutputFile::with_md5`).
+    pub output_md5: Option<String>,
 }
 
 /// Previous `PG` value -> new `PG` value (bytes as stored in BAM).
@@ -365,7 +368,7 @@ where
         sink.write_block(&out_block)?;
         summary.records_written += 1;
     }
-    sink.finish()?;
+    summary.output_md5 = sink.finish()?;
     Ok(summary)
 }
 
@@ -684,6 +687,7 @@ mod tests {
             File::create(&output).unwrap(),
             crate::output::OutputFormat::Bam,
             None,
+            None,
         )
         .unwrap();
         let summary = write_marked(
@@ -883,6 +887,7 @@ mod tests {
                 records_written: 1,
                 duplicates: 1,
                 records_removed: 1,
+                output_md5: None,
             }
         );
         assert_eq!(metrics.len(), 1);

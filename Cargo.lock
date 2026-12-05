@@ -775,6 +775,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "md-5",
  "noodles",
  "rgatk-compare",
  "rgatk-markdup",
