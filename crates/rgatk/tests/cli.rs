@@ -761,3 +761,53 @@ fn sigterm_removes_spill_and_temporary_files() {
     assert!(left.is_empty(), "TMP_DIR not empty: {left:?}");
     assert_no_outputs(&p);
 }
+
+/// A wrong reference for a CRAM input (every `ctg*` contig cut to 300 bases, shorter than its
+/// `@SQ LN`) is refused by the header check before any container is decoded, so the message is
+/// the same at 1 and 4 threads and nothing panics on the way: with decoding started early, noodles
+/// panicked in a worker on the short contig and the default panic hook printed it to stderr.
+#[test]
+fn wrong_cram_reference_fails_cleanly_at_any_thread_count() {
+    let p = paths();
+    let reference = p.root.join("short.fa");
+    let mut text = String::new();
+    let mut kept = 0usize;
+    let mut cut = false;
+    for line in std::fs::read_to_string(reference_fasta()).unwrap().lines() {
+        if let Some(name) = line.strip_prefix('>') {
+            cut = name.starts_with("ctg");
+            kept = 0;
+            text.push_str(line);
+            text.push('\n');
+        } else if !cut || kept < 300 {
+            let take = if cut {
+                line.len().min(300 - kept)
+            } else {
+                line.len()
+            };
+            kept += take;
+            text.push_str(&line[..take]);
+            text.push('\n');
+        }
+    }
+    std::fs::write(&reference, text).unwrap();
+    let input = golden("inputs/cram_multiref.cram");
+    let mut seen = Vec::new();
+    for threads in ["1", "4"] {
+        let o = rgatk(&wgsextract_args(
+            s(&input),
+            &p,
+            &["-R", s(&reference), "--RGATK_THREADS", threads],
+        ));
+        let e = stderr(&o);
+        assert_eq!(o.status.code(), Some(1), "{threads}: {e}");
+        assert!(
+            e.contains("reference does not match") && e.contains("ctg"),
+            "{threads}: {e}"
+        );
+        assert!(!e.contains("panicked"), "{threads}: {e}");
+        assert_no_outputs(&p);
+        seen.push(e);
+    }
+    assert_eq!(seen[0], seen[1]);
+}

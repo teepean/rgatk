@@ -5,11 +5,16 @@
 //! items, and the calling thread puts the results back in input order and passes them on. With
 //! one thread it is a plain loop on the calling thread. `OrderedIter` (pull: CRAM decoding) and
 //! `OrderedPush` (push: CRAM encoding) run it on a background thread, or inline with one thread.
+//!
+//! A panic on a worker or the producer is caught with its message (`Caught`); the message is
+//! printed only if the panic is raised again on the caller (its item's turn came), so a panic on
+//! an item only read ahead leaves no trace on stderr, as with one thread.
 use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -45,14 +50,92 @@ pub fn ordered_map<T: Send, R: Send>(
     match ordered_map_inner(threads, cancel, input, work, sink) {
         Ok(()) => Ok(()),
         Err(Stop::Error(e)) => Err(e),
-        Err(Stop::Panic(panic)) => std::panic::resume_unwind(panic),
+        Err(Stop::Panic(panic)) => panic.resume(),
     }
 }
 
 /// Why `ordered_map_inner` stopped early: an error, or the panic of the item whose turn came.
 enum Stop {
     Error(MarkDupError),
-    Panic(Box<dyn Any + Send>),
+    Panic(Caught),
+}
+
+/// A panic caught on a worker or producer thread by `catch_quietly`: its payload, and the message
+/// the panic hook would have printed (None if another hook was installed after ours).
+struct Caught {
+    payload: Box<dyn Any + Send>,
+    message: Option<String>,
+}
+
+impl Caught {
+    /// Raises the panic again on this thread, first printing its message as the panic hook
+    /// would have when it happened (`resume_unwind` does not run the hook).
+    fn resume(self) -> ! {
+        if let Some(message) = self.message {
+            eprint!("{message}");
+        }
+        std::panic::resume_unwind(self.payload)
+    }
+}
+
+thread_local! {
+    /// True while `catch_quietly` runs on this thread: the panic hook keeps the message.
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// The message of the last panic on this thread while `QUIET`.
+    static CAUGHT_MESSAGE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Installs, once, a panic hook that keeps the message of a panic inside `catch_quietly` instead
+/// of printing it, and hands every other panic to the hook it replaces.
+fn install_quiet_hook() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if QUIET.with(Cell::get) {
+                let message = hook_message(info);
+                CAUGHT_MESSAGE.with(|m| *m.borrow_mut() = Some(message));
+            } else {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// What Rust's default panic hook prints for `info`.
+fn hook_message(info: &PanicHookInfo<'_>) -> String {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("<unnamed>");
+    let payload = info
+        .payload()
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("Box<dyn Any>");
+    let location = info
+        .location()
+        .map(|l| format!(" at {l}"))
+        .unwrap_or_default();
+    let backtrace = std::backtrace::Backtrace::capture();
+    let trace = match backtrace.status() {
+        std::backtrace::BacktraceStatus::Captured => format!("stack backtrace:\n{backtrace}\n"),
+        _ => "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+            .to_string(),
+    };
+    format!("\nthread '{name}' panicked{location}:\n{payload}\n{trace}")
+}
+
+/// `catch_unwind` without the panic hook printing anything: the message goes with the payload,
+/// to be printed if the panic is raised again (`Caught::resume`).
+fn catch_quietly<R>(f: impl FnOnce() -> R) -> Result<R, Caught> {
+    install_quiet_hook();
+    let was_quiet = QUIET.with(|q| q.replace(true));
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(f));
+    QUIET.with(|q| q.set(was_quiet));
+    ran.map_err(|payload| Caught {
+        payload,
+        message: CAUGHT_MESSAGE.with(|m| m.borrow_mut().take()),
+    })
 }
 
 impl From<MarkDupError> for Stop {
@@ -64,7 +147,7 @@ impl From<MarkDupError> for Stop {
 /// An item's outcome, as the producer or a worker sends it to the reordering thread.
 enum Slot<R> {
     Done(Result<R, MarkDupError>),
-    Panicked(Box<dyn Any + Send>),
+    Panicked(Caught),
 }
 
 /// `ordered_map`, returning a reached panic instead of raising it (one thread: panics are not
@@ -103,7 +186,7 @@ fn ordered_map_inner<T: Send, R: Send>(
                 if credit_rx.recv().is_err() {
                     break;
                 }
-                let stop = match std::panic::catch_unwind(AssertUnwindSafe(|| input.next())) {
+                let stop = match catch_quietly(|| input.next()) {
                     Ok(None) => break,
                     Ok(Some(Ok(item))) => {
                         if job_tx.send((i, item)).is_err() {
@@ -128,7 +211,7 @@ fn ordered_map_inner<T: Send, R: Send>(
                 };
                 // A panic is handed on as the item's outcome: raised if its turn comes, dropped
                 // if the run stops before (the item was only read ahead).
-                let slot = match std::panic::catch_unwind(AssertUnwindSafe(|| work(item))) {
+                let slot = match catch_quietly(|| work(item)) {
                     Ok(r) => Slot::Done(Ok(r)),
                     Err(panic) => Slot::Panicked(panic),
                 };
@@ -180,10 +263,14 @@ pub struct OrderedIter<R> {
 }
 
 type BoxedResults<R> = Box<dyn Iterator<Item = Result<R, MarkDupError>> + Send>;
+type Start<R> = Box<dyn FnOnce() -> IterState<R> + Send>;
 
 enum IterState<R> {
     /// One thread: the items are worked on as `next` asks for them.
     Inline(BoxedResults<R>),
+    /// More than one thread, before the first `next`: nothing has been read or worked on yet;
+    /// the first `next` starts the background thread.
+    NotStarted(Start<R>),
     /// `ordered_map` on a background thread, handing results over a bounded channel.
     Background {
         results: Receiver<Result<R, Stop>>,
@@ -196,8 +283,10 @@ enum IterState<R> {
 /// The results of `work` on every item of `input`, in input order; the first error (of `input`
 /// or of `work`, in input order) ends the iteration. With more than one thread `ordered_map`
 /// runs on a background thread and works ahead of the consumer, at most a few results beyond
-/// `ordered_map`'s window; dropping the iterator stops and joins it. With one thread, each item
-/// is read and worked on when `next` asks for it, on the calling thread.
+/// `ordered_map`'s window; dropping the iterator stops and joins it. The thread starts at the
+/// first `next`, so nothing is read before the consumer asks (a CRAM input's header is checked
+/// against the reference before any container is decoded). With one thread, each item is read
+/// and worked on when `next` asks for it, on the calling thread.
 pub fn ordered_iter<T, R, I, F>(
     threads: Threads,
     cancel: CancelFlag,
@@ -215,21 +304,24 @@ where
             state: IterState::Inline(Box::new(input.map(move |item| item.and_then(&work)))),
         };
     }
-    let (tx, results) = mpsc::sync_channel::<Result<R, Stop>>(2);
-    let handle = std::thread::spawn(move || {
-        let ran = ordered_map_inner(threads, &cancel, input, work, |r| {
-            // A closed channel: the consumer is gone; stop (the error is not reported).
-            tx.send(r.map_err(Stop::Error))
-                .map_err(|_| MarkDupError::Interrupted)
+    let start = move || {
+        let (tx, results) = mpsc::sync_channel::<Result<R, Stop>>(2);
+        let handle = std::thread::spawn(move || {
+            let ran = ordered_map_inner(threads, &cancel, input, work, |r| {
+                // A closed channel: the consumer is gone; stop (the error is not reported).
+                tx.send(r.map_err(Stop::Error))
+                    .map_err(|_| MarkDupError::Interrupted)
+            });
+            // A panic goes to the consumer like an error: raised by `next` if the consumer gets
+            // that far, as with one thread, and dropped otherwise.
+            if let Err(stop) = ran {
+                let _ = tx.send(Err(stop));
+            }
         });
-        // A panic goes to the consumer like an error: raised by `next` if the consumer gets
-        // that far, as with one thread, and dropped otherwise.
-        if let Err(stop) = ran {
-            let _ = tx.send(Err(stop));
-        }
-    });
+        IterState::Background { results, handle }
+    };
     OrderedIter {
-        state: IterState::Background { results, handle },
+        state: IterState::NotStarted(Box::new(start)),
     }
 }
 
@@ -237,6 +329,13 @@ impl<R> Iterator for OrderedIter<R> {
     type Item = Result<R, MarkDupError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if matches!(self.state, IterState::NotStarted(_)) {
+            if let IterState::NotStarted(start) =
+                std::mem::replace(&mut self.state, IterState::Done)
+            {
+                self.state = start();
+            }
+        }
         let item = match &mut self.state {
             IterState::Inline(items) => items.next(),
             IterState::Background { results, .. } => match results.recv() {
@@ -249,7 +348,7 @@ impl<R> Iterator for OrderedIter<R> {
                         drop(results);
                         let _ = handle.join();
                     }
-                    std::panic::resume_unwind(panic)
+                    panic.resume()
                 }
                 Err(_) => {
                     // The thread ended without an error: the end, unless it panicked.
@@ -263,7 +362,7 @@ impl<R> Iterator for OrderedIter<R> {
                     None
                 }
             },
-            IterState::Done => None,
+            IterState::NotStarted(_) | IterState::Done => None,
         };
         if !matches!(item, Some(Ok(_))) {
             self.state = IterState::Done;

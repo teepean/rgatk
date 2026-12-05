@@ -126,7 +126,9 @@ pub struct OpenedInput {
 /// Opens `path` as `format` (from `detect_input_format`), reading with `threads` threads: BGZF
 /// decompression for BAM, container decoding for CRAM (`ordered_iter`, polling `cancel`). CRAM
 /// needs `reference` (`ReferenceRequired` otherwise); the `@SQ M5` check is the caller's
-/// (`Reference::verify_header_md5s`).
+/// (`Reference::verify_header_md5s`). No CRAM container is decoded before the first record is
+/// asked for, at any thread count, so a header the reference does not match is refused before
+/// any decoding against it.
 pub fn open_input(
     path: &Path,
     format: InputFormat,
