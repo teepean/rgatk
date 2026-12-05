@@ -15,6 +15,7 @@ use noodles::core::Position;
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram};
 
+use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::output::OutputFormat;
 use crate::reference::Reference;
@@ -95,30 +96,46 @@ impl<W: Write> Write for Md5Writer<W> {
     }
 }
 
-/// Builds the index of the finished `output` and writes it to `dst`: a BAI for BAM (noodles
-/// `bam::fs::index`, which reads the file again), a CRAI for CRAM (`cram_index`; it decodes the
-/// records of multi-reference slices with `reference`).
+thread_local! {
+    /// Called when `write_index` starts on this thread (`set_index_start_hook`).
+    static INDEX_START_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test support: `hook` runs at the start of every `write_index` on the calling thread (`run`
+/// indexes on the thread that called it), e.g. to cancel a run exactly when indexing starts.
+/// None removes it.
+#[doc(hidden)]
+pub fn set_index_start_hook(hook: Option<Box<dyn Fn()>>) {
+    INDEX_START_HOOK.with(|h| *h.borrow_mut() = hook);
+}
+
+/// Builds the index of the finished `output` and writes it to `dst`: a BAI for BAM
+/// (`bam_index`), a CRAI for CRAM (`cram_index`; it decodes the records of multi-reference
+/// slices with `reference`). Both read the whole output again and poll `cancel`
+/// (`Interrupted`, nothing written to `dst`).
 pub fn write_index(
     output: &Path,
     format: OutputFormat,
     reference: Option<&Reference>,
     dst: &Path,
+    cancel: &CancelFlag,
 ) -> Result<(), MarkDupError> {
-    let index_error = |e: io::Error| MarkDupError::PathIo {
-        action: "cannot index",
-        path: output.to_path_buf(),
-        source: e,
-    };
+    INDEX_START_HOOK.with(|h| {
+        if let Some(hook) = h.borrow().as_ref() {
+            hook();
+        }
+    });
     let write_error = |e: io::Error| MarkDupError::PathIo {
         action: "cannot write the index",
         path: dst.to_path_buf(),
         source: e,
     };
     match format {
-        OutputFormat::Bam => match bam::fs::index(output).map_err(index_error)? {
+        OutputFormat::Bam => match bam_index(output, cancel)? {
             bam::index::Index::Bai(index) => bam::bai::fs::write(dst, &index).map_err(write_error),
-            // noodles switches to CSI for a reference sequence longer than 2^29 - 1, which a
-            // BAI cannot index.
+            // The indexer switches to CSI for a reference sequence longer than 2^29 - 1, which
+            // a BAI cannot index.
             bam::index::Index::Csi(_) => Err(MarkDupError::Bam(format!(
                 "cannot index {}: a reference sequence is longer than a BAI can index (2^29 - 1)",
                 output.display()
@@ -128,10 +145,58 @@ pub fn write_index(
             let reference = reference.ok_or_else(|| MarkDupError::ReferenceRequired {
                 what: "indexing CRAM output".to_string(),
             })?;
-            let index = cram_index(output, reference)?;
+            let index = cram_index(output, reference, cancel)?;
             cram::crai::fs::write(dst, &index).map_err(write_error)
         }
     }
+}
+
+/// The BAI (or, for a reference sequence longer than 2^29 - 1, CSI) of a coordinate-sorted BAM
+/// file. Port of noodles-bam 0.100 `fs::index` (src/fs/index.rs:32-114, `index_inner`), polling
+/// `cancel` every `cancel::CHECK_INTERVAL` records.
+fn bam_index(path: &Path, cancel: &CancelFlag) -> Result<bam::index::Index, MarkDupError> {
+    let err = |e: io::Error| MarkDupError::PathIo {
+        action: "cannot index",
+        path: path.to_path_buf(),
+        source: e,
+    };
+    let mut reader = File::open(path).map(bam::io::Reader::new).map_err(err)?;
+    let header = reader.read_header().map_err(err)?;
+    let max_length = header
+        .reference_sequences()
+        .values()
+        .map(|rs| rs.length().get())
+        .max()
+        .unwrap_or(1);
+    let max_position = Position::new(max_length).unwrap_or(Position::MIN);
+    let mut indexer = bam::index::Indexer::builder()
+        .set_max_position_hint(max_position)
+        .build()
+        .map_err(|e| MarkDupError::Bam(format!("indexing {}: {e}", path.display())))?;
+    let mut record = bam::Record::default();
+    let mut start = reader.get_ref().virtual_position();
+    let mut count = 0u64;
+    loop {
+        cancel.check_every(count)?;
+        count += 1;
+        if reader.read_record(&mut record).map_err(err)? == 0 {
+            break;
+        }
+        let end = reader.get_ref().virtual_position();
+        let context = match (
+            record.reference_sequence_id().transpose().map_err(err)?,
+            record.alignment_start().transpose().map_err(err)?,
+            record.alignment_end().transpose().map_err(err)?,
+        ) {
+            (Some(id), Some(s), Some(e)) => Some((id, s, e, !record.flags().is_unmapped())),
+            _ => None,
+        };
+        indexer
+            .add_record(context, (start..end).into())
+            .map_err(|e| MarkDupError::Bam(format!("indexing {}: {e}", path.display())))?;
+        start = end;
+    }
+    Ok(indexer.build(header.reference_sequences().len()))
 }
 
 /// The CRAI of a CRAM file: one entry per slice, and per reference sequence of a
@@ -143,8 +208,12 @@ pub fn write_index(
 /// private, so the context is read from the container header bytes (`peek_container_context`),
 /// and a container on one reference gives each of its slices the container's interval (noodles'
 /// writer puts one slice in a container). A container whose context cannot be read that way is
-/// decoded like a multi-reference one.
-fn cram_index(path: &Path, reference: &Reference) -> Result<cram::crai::Index, MarkDupError> {
+/// decoded like a multi-reference one. Polls `cancel` once per container.
+fn cram_index(
+    path: &Path,
+    reference: &Reference,
+    cancel: &CancelFlag,
+) -> Result<cram::crai::Index, MarkDupError> {
     let err = |e: io::Error| MarkDupError::Cram(format!("indexing {}: {e}", path.display()));
     let file = File::open(path).map_err(|e| MarkDupError::PathIo {
         action: "cannot open",
@@ -157,6 +226,7 @@ fn cram_index(path: &Path, reference: &Reference) -> Result<cram::crai::Index, M
     let mut index = Vec::new();
     let mut container = cram::io::reader::Container::default();
     loop {
+        cancel.check()?;
         let offset = reader.position().map_err(err)?;
         let peeked = peek_container_context(reader.get_mut());
         let length = reader.read_container(&mut container).map_err(err)?;
