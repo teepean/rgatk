@@ -1,3 +1,5 @@
+> **Superseded in part by plan 1b (docs/superpowers/plans/2026-12-05-hc-plan1b-licence-clean.md): the OpenJDK-derived implementations this plan describes were replaced by clean ones; do not follow its 'port from OpenJDK/JDK source' instructions.**
+
 # HaplotypeCaller Plan 1: Java compatibility layer — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

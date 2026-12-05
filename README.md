@@ -121,6 +121,11 @@ data, BAM and CRAM (see `docs/superpowers/results/2026-12-phase1-markdup.md` and
 
     export PATH="$HOME/.cargo/bin:$PATH"
     cargo test --workspace
+    cargo test -p rgatk-java --release   # also runs the release-gated digest tests
+
+The Java-behaviour fixtures under `crates/rgatk-java/tests/data/hc/` are regenerated against the
+oracle JVM with the `jshell` command in the header of `scripts/oracle/java-fixtures-hc.jsh`
+(run from the repo root, after `scripts/oracle/install.sh`).
 
 ## Oracle (real GATK, for golden tests)
 
@@ -132,4 +137,5 @@ data, BAM and CRAM (see `docs/superpowers/results/2026-12-phase1-markdup.md` and
 
 ## Licence
 
-Apache License 2.0, like GATK (see `LICENSE`; ported Picard/htsjdk notices are in `NOTICE`).
+GNU General Public License v3.0 or later (GPL-3.0-or-later; see `LICENSE`). Third-party licences and
+notices (the Apache License 2.0 text for GATK and Apache Commons Math is in `LICENSE-APACHE-2.0`; Picard, htsjdk, Apache Commons Math, fdlibm, GATK, W3C, Barclay) are in `NOTICE`.
