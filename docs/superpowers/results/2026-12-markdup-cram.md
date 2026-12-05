@@ -79,6 +79,19 @@ GKL library is x86-only).
   `--PROGRAM_GROUP_COMMAND_LINE`: when the bench ran, rgatk still recorded `--RGATK_THREADS` in
   `@PG CL`; it no longer does, so the fixed command line is now redundant; CRAM:
   `bamdiff --strict -R`, first repetition).
+- Every gate in sequence: `scripts/gate/markdup-gate-all.sh [--genome CRAM REF] [--chr20-ref
+  GRCh38.fa]` (the six workloads below, deleting the large outputs of each passing gate, sampling
+  disk use every 30 s). The results here: `GENOME_NAME=myheritage LOG_PREFIX=task12
+  scripts/gate/markdup-gate-all.sh --genome <user CRAM> <hs37d5.fa> --chr20-ref
+  data/ref/Homo_sapiens_assembly38.fasta` (logs `data/gate/task12-*.log`).
+- Every benchmark in sequence, after the gates: `scripts/gate/markdup-bench-all.sh [--genome CRAM
+  REF]` (the whole genome to BAM and to CRAM with GATK's gate-run timing copied in, per ruling R1
+  below; chr20 BAM and 10 Mb BAM with 3 GATK runs each). The results here:
+  `GENOME_NAME=myheritage LOG_PREFIX=task12-bench scripts/gate/markdup-bench-all.sh --genome
+  <user CRAM> <hs37d5.fa>`.
+- Single-thread time by compression level (diagnosis; a non-default level changes the output
+  bytes): `scripts/gate/markdup-level-probe.sh data/ug_chr20_10mb.sorted.bam` runs
+  `--RGATK_THREADS 1 --COMPRESSION_LEVEL 6`, `1` and `0`.
 
 ## Accuracy results
 
@@ -142,8 +155,10 @@ Single gate runs (default threads; not repeated) of the other workloads:
 
 Gate targets: rgatk default wall ≤ GATK wall on each workload (6.0x, 8.2x, 5.1x, 5.8x faster:
 met); chr20 BAM → BAM default ≤ 41 s (21.9 s: met; Phase 1 37.3 s); 10 Mb `markdup-real.sh` →
-`GATE PASS` with zero `--bytes` diffs (met) and rgatk ≤ 5.7 s at the default (2.9 s: met) and at
-`--RGATK_THREADS 1` (17.4 s: **not met**, below).
+`GATE PASS` with zero `--bytes` diffs (met) and rgatk ≤ 5.7 s at the default (2.9 s: met). The
+plan also asked for ≤ 5.7 s at `--RGATK_THREADS 1`; the controller ruled that target a plan defect
+and replaced it with parity with GATK's wall time (below): 17.4 s vs GATK's 16.9 s on 10 Mb (3%
+slower), and 129.5 s vs 112.7 s on chr20 (15% slower).
 
 Observations:
 
@@ -155,14 +170,16 @@ Observations:
   398 s to BAM, 392 s vs 609 s to CRAM); on BAM input it is slower, 15% on chr20 (129.5 s vs
   112.7 s) and 3% on 10 Mb, because it compresses its BAM output at level 6 where GATK uses level 2
   (and GATK's JVM uses more than one core: 145 s CPU in 113 s).
-- **`--RGATK_THREADS 1` on 10 Mb (target ≤ 5.7 s, measured 17.4 s).** Profiled by compression
-  level (single runs, `--COMPRESSION_LEVEL` changes the output bytes, so diagnosis only): level 6
-  17.3 s, level 1 8.9 s, level 0 (stored, 1.75 GB) 6.8 s. Deflating the output alone takes ~10.5 s
-  on one core, and the remaining 6.8 s (two passes of BGZF inflate, record work, store-only BGZF
-  output) already exceeds 5.7 s. The target dates from Phase 1's 5.2 s, which used up to 4 inflate
-  and 8 deflate worker threads; `--RGATK_THREADS 1` now means no worker threads at all (Task 9),
-  and BAM bytes must be the same for every thread count, so the compression level cannot drop with
-  the thread count. Left as is and reported.
+- **`--RGATK_THREADS 1` on 10 Mb: the plan's ≤ 5.7 s is unreachable by design** (controller
+  ruling, Task 12). The spec defines `--RGATK_THREADS 1` as no worker threads at all (Task 9), and
+  BAM bytes must be identical for every thread count, so the compression level cannot drop at one
+  thread; the 5.7 s target came from Phase 1's 5.2 s, which used up to 4 inflate and 8 deflate BGZF
+  worker threads. The ruling replaced the target with parity with GATK: measured 17.4 s vs GATK's
+  16.9 s on 10 Mb, 129.5 s vs 112.7 s on chr20 (previous bullet). Profile by compression level
+  (single runs of `scripts/gate/markdup-level-probe.sh`; a non-default level changes the output
+  bytes, so diagnosis only): level 6 17.3 s, level 1 8.9 s, level 0 (stored, 1.75 GB) 6.8 s.
+  Deflating the output alone takes ~10.5 s on one core, and the remaining 6.8 s (two passes of
+  BGZF inflate, record work, store-only BGZF output) already exceeds 5.7 s.
 - **Memory.** rgatk's peak RSS is below GATK's on every run (GATK at `-Xmx16g`: 4.6–5.7 GB). CRAM
   input runs peak higher than BAM, as expected: at default threads 2.5 GB (→ BAM) and 2.8 GB
   (→ CRAM) on the whole genome vs 0.66 GB for chr20 BAM → BAM. Containers in flight grow with the
