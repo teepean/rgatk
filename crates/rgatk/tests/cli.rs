@@ -811,3 +811,58 @@ fn wrong_cram_reference_fails_cleanly_at_any_thread_count() {
     }
     assert_eq!(seen[0], seen[1]);
 }
+
+/// The BAM output is byte-identical whatever `--RGATK_THREADS` says, in any spelling or not
+/// given: the option is left out of the command line recorded in `@PG CL` (and nothing else
+/// depends on the thread count). Every run uses the same paths, which the command line records.
+#[test]
+fn bam_bytes_do_not_depend_on_thread_option() {
+    let input = golden("basic.sorted.bam");
+    let p = paths();
+    let run = |extra: &[&str]| {
+        let o = rgatk(&wgsextract_args(s(&input), &p, extra));
+        assert!(o.status.success(), "{extra:?}: {}", stderr(&o));
+        std::fs::read(&p.out).unwrap()
+    };
+    let unset = run(&[]);
+    for extra in [
+        &["--RGATK_THREADS", "1"][..],
+        &["--RGATK_THREADS", "4"],
+        &["--RGATK_THREADS=4"],
+        &["-RGATK_THREADS", "3"],
+    ] {
+        assert!(run(extra) == unset, "{extra:?}");
+    }
+
+    // Picard's legacy syntax: `RGATK_THREADS=n` in any case.
+    let legacy = |extra: &[&str]| {
+        let i = format!("I={}", s(&input));
+        let o_ = format!("O={}", s(&p.out));
+        let m = format!("M={}", s(&p.metrics));
+        let t = format!("TMP_DIR={}", s(&p.tmp));
+        let mut args = vec![
+            "MarkDuplicates",
+            &i,
+            &o_,
+            &m,
+            &t,
+            "VALIDATION_STRINGENCY=SILENT",
+            "FLOW_MODE=true",
+            "FLOW_USE_END_IN_UNPAIRED_READS=true",
+            "FLOW_USE_UNPAIRED_CLIPPED_END=true",
+            "FLOW_UNPAIRED_END_UNCERTAINTY=0",
+        ];
+        args.extend_from_slice(extra);
+        let o = rgatk(&args);
+        assert!(o.status.success(), "{extra:?}: {}", stderr(&o));
+        std::fs::read(&p.out).unwrap()
+    };
+    let unset = legacy(&[]);
+    for extra in [
+        &["RGATK_THREADS=1"][..],
+        &["RGATK_THREADS=4"],
+        &["rgatk_threads=2"],
+    ] {
+        assert!(legacy(extra) == unset, "{extra:?}");
+    }
+}

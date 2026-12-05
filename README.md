@@ -47,7 +47,10 @@ given).
 MarkDuplicates) sets how many threads rgatk uses: default all available cores, `1` = no worker
 threads at all. CRAM decoding and encoding, BGZF compression, the per-record work of both passes
 and the read-end sort run in parallel. The output is the same for any thread count: BAM byte for
-byte, CRAM record for record, and the same metrics and errors. On a 10-core Apple M5, a 32.7M-read
+byte, CRAM record for record, and the same metrics and errors. `--RGATK_THREADS` (in any spelling:
+`--RGATK_THREADS N`, `--RGATK_THREADS=N`, `RGATK_THREADS=N`) is left out of the command line
+rgatk records in the `@PG CL` field and the metrics header, so giving it or not, with any value,
+does not change a byte of the BAM. On a 10-core Apple M5, a 32.7M-read
 whole-genome CRAM takes 67 s to BAM and 75 s to CRAM, against GATK's 398 s and 609 s
 (`docs/superpowers/results/2026-12-markdup-cram.md`, "Thread scaling and speed").
 

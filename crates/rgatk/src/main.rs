@@ -47,12 +47,7 @@ fn print_version() -> ExitCode {
 
 fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().collect();
-    let command_line = argv
-        .iter()
-        .map(|a| a.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let call = match cli_compat::split_tool(argv) {
+    let call = match cli_compat::split_tool(argv.clone()) {
         Ok(c) => c,
         Err(CliError::Help) => {
             let _ = Cli::command().print_long_help();
@@ -104,6 +99,23 @@ fn main() -> ExitCode {
         Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
         Err(e) => unreachable!("{e:?}"),
     };
+    // The command line recorded in `@PG CL` and the metrics header: argv as given, without the
+    // thread count, so the output is the same at any thread count (README "Threads").
+    let omitted: Vec<usize> = cli_compat::option_tokens(
+        &call.args,
+        markdup_options::MARKDUP_OPTIONS,
+        "RGATK_THREADS",
+    )
+    .into_iter()
+    .map(|i| call.positions[i])
+    .collect();
+    let command_line = argv
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !omitted.contains(i))
+        .map(|(_, a)| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
     // `--NAME=value`, so clap takes every value verbatim (even one starting with `-`).
     let mut clap_args: Vec<OsString> = vec!["rgatk".into(), call.tool.clone().into()];
     for p in pairs.chunks(2) {

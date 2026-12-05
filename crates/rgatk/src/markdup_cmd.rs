@@ -273,7 +273,9 @@ pub struct MarkDuplicatesArgs {
     )]
     rgatk_read_ends_in_ram: usize,
     /// Threads to use (default: the available parallelism; 1: no worker threads). The output is
-    /// the same for any count. GATK and Picard MarkDuplicates have no thread option.
+    /// the same for any count, BAM byte for byte: this option is left out of the command line
+    /// recorded in @PG CL and the metrics header. GATK and Picard MarkDuplicates have no thread
+    /// option.
     #[arg(long = "RGATK_THREADS", value_parser = parse_threads)]
     rgatk_threads: Option<Threads>,
 }

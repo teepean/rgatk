@@ -76,8 +76,9 @@ GKL library is x86-only).
   and rgatk at each `RGATK_THREADS_LIST` entry (default `1 4 0`, 0 = default), `REPS` (3) times
   interleaved, `GATK_REPS` of them with GATK; it also checks that every rgatk run's output and
   metrics equal the first rgatk run's (BAM: MD5 of the whole file, with a fixed
-  `--PROGRAM_GROUP_COMMAND_LINE` so the `@PG CL` does not differ; CRAM: `bamdiff --strict -R`,
-  first repetition).
+  `--PROGRAM_GROUP_COMMAND_LINE`: when the bench ran, rgatk still recorded `--RGATK_THREADS` in
+  `@PG CL`; it no longer does, so the fixed command line is now redundant; CRAM:
+  `bamdiff --strict -R`, first repetition).
 
 ## Accuracy results
 
@@ -223,7 +224,9 @@ clear error; none changes a record or metric that rgatk writes.
 - **CRAM 3.1 input** is accepted (noodles reads it); GATK (htsjdk 4.2.0) reads only 2.1/3.0.
 - **CRAM output bytes** are not deterministic from run to run (noodles' tag-encoding order comes
   from a `HashMap`), and not equal to GATK's; the records are (compared with `bamdiff --strict -R`,
-  above). BAM output is byte-identical for any thread count.
+  above). BAM output is byte-identical for any thread count, `--RGATK_THREADS` given or not: the
+  option (any spelling) is left out of the command line recorded in `@PG CL` and the metrics
+  header (test `bam_bytes_do_not_depend_on_thread_option`).
 - **CRAM encode refusals:** rgatk stops with an error naming the read (and suggests BAM output)
   for a placed read with SEQ `*` and a read-consuming CIGAR, a CIGAR over 65,535 operations, a
   CIGAR/SEQ length mismatch, or a read past its contig's end; GATK writes the first two. None occurs
