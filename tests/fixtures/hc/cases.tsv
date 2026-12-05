@@ -1,0 +1,45 @@
+# HaplotypeCaller region cases: scripts/oracle/make-hc-region-cases.sh runs GATK on each row and
+# writes tests/golden/hc/regions/<case>.*; crates/rgatk-hc/tests/region_golden.rs checks rgatk.
+# case	fixture	ref	input	ploidy	expect	args
+# input: bam (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram + .crai, CRAM 3.0,
+#   multi_seq_per_slice=1), bam-noindex (inputs/<fixture>.noindex.bam, no index).
+# expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text>).
+# args: `-` or -L tokens (files relative to the repository root).
+reads.p1	reads	ref.fa	bam	1	ok	-
+reads.p2	reads	ref.fa	bam	2	ok	-
+reads.p3	reads	ref.fa	bam	3	ok	-
+pileup.p1	pileup	ref.fa	bam	1	ok	-
+pileup.p2	pileup	ref.fa	bam	2	ok	-
+pileup.p3	pileup	ref.fa	bam	3	ok	-
+downsample.p1	downsample	ref.fa	bam	1	ok	-
+downsample.p2	downsample	ref.fa	bam	2	ok	-
+downsample.p3	downsample	ref.fa	bam	3	ok	-
+synthetic.p1	synthetic	ref.fa	bam	1	ok	-
+synthetic.p2	synthetic	ref.fa	bam	2	ok	-
+synthetic.p3	synthetic	ref.fa	bam	3	ok	-
+dense.p1	dense	ref.fa	bam	1	ok	-
+dense.p2	dense	ref.fa	bam	2	ok	-
+dense.p3	dense	ref.fa	bam	3	ok	-
+adaptor.p1	adaptor	ref.fa	bam	1	ok	-
+adaptor.p2	adaptor	ref.fa	bam	2	ok	-
+adaptor.p3	adaptor	ref.fa	bam	3	ok	-
+iupac.p1	iupac	ref_iupac.fa	bam	1	ok	-
+iupac.p2	iupac	ref_iupac.fa	bam	2	ok	-
+iupac.p3	iupac	ref_iupac.fa	bam	3	ok	-
+synthetic.p4	synthetic	ref.fa	bam	4	ok	-
+synthetic_rev.p2	synthetic_rev	ref.fa	bam	2	ok	-
+synthetic_rev.L	synthetic_rev	ref.fa	bam	2	ok	-L chr1:600-900 -L chr2:300-700
+synthetic.bed	synthetic	ref.fa	bam	2	ok	-L tests/fixtures/hc/gap_two_contigs.bed
+synthetic.intervals	synthetic	ref.fa	bam	2	ok	-L tests/fixtures/hc/gap_two_contigs.intervals
+synthetic.Lmix	synthetic	ref.fa	bam	1	ok	-L tests/fixtures/hc/gap_two_contigs.bed -L chr1:1450-1550 -L chr2:1400-1500
+synthetic.empty	synthetic	ref.fa	bam	2	ok	-L tests/fixtures/hc/empty.bed
+pileup.bed	pileup	ref.fa	bam	2	ok	-L tests/fixtures/hc/gap_two_contigs.bed
+pileup.L	pileup	ref.fa	bam	2	ok	-L chr1:195-300 -L chr1:305-470 -L chr1:490-560 -L chr1:588-760 -L chr2:100-900
+iupac.L	iupac	ref_iupac.fa	bam	2	ok	-L chr1:440-500 -L chr2:1-60
+reads.cram	reads	ref.fa	cram	2	ok	-
+synthetic.cram	synthetic	ref.fa	cram	2	ok	-
+synthetic.cram.bed	synthetic	ref.fa	cram	2	ok	-L tests/fixtures/hc/gap_two_contigs.bed
+adaptor.cram	adaptor	ref.fa	cram	2	ok	-
+bad_base.p2	bad_base	ref.fa	bam	2	fail:non-standard	-
+pileup.noindex	pileup	ref.fa	bam-noindex	2	fail:index	-
+pileup.noindex.L	pileup	ref.fa	bam-noindex	2	fail:index	-L chr1:195-300

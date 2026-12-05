@@ -1,0 +1,18 @@
+[package]
+name = "rgatk-hc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+noodles = { workspace = true, features = ["csi"] }
+rgatk-common = { path = "../rgatk-common" }
+rgatk-java = { path = "../rgatk-java" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "rgatk-hc-regions"
+path = "src/bin/rgatk-hc-regions.rs"

@@ -601,7 +601,7 @@ fn paired_input_fails_without_outputs() {
 }
 
 /// GATK opens `-R` whatever the input format (htsjdk `ReferenceSource`, see
-/// rgatk_markdup::reference::check_path): with BAM input a missing file or a name without a FASTA
+/// rgatk_common::reference::check_path): with BAM input a missing file or a name without a FASTA
 /// extension is a runtime error before any output (GATK exits 3 for both, checked with
 /// scripts/oracle/gatk), and a valid `-R` leaves the BAM output byte-identical to GATK's.
 #[test]

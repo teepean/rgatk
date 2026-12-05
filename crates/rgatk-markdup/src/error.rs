@@ -74,3 +74,26 @@ pub enum MarkDupError {
     #[error("{0}")]
     Unsupported(String),
 }
+
+impl From<rgatk_common::error::RefError> for MarkDupError {
+    /// Keeps every user-visible message of the reference checks.
+    fn from(e: rgatk_common::error::RefError) -> Self {
+        use rgatk_common::error::RefError;
+        match e {
+            RefError::PathIo {
+                action,
+                path,
+                source,
+            } => MarkDupError::PathIo {
+                action,
+                path,
+                source,
+            },
+            RefError::UnsupportedReference { path } => MarkDupError::UnsupportedReference { path },
+            RefError::ReferenceMismatch { contig, detail } => {
+                MarkDupError::ReferenceMismatch { contig, detail }
+            }
+            other => MarkDupError::Unsupported(other.to_string()),
+        }
+    }
+}

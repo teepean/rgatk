@@ -1,0 +1,1777 @@
+kernel	50	3f34686417a1a20c,3f38386dddde7e5f,3f3ca565216326ff,3f40e1b5dfbfd0f0,3f43d4238f3442d3,3f4735abb4a3661e,3f4b12c2c7bdca22,3f4f7893693a934d,3f523a752f8c3e00,3f550b0e2134abc7,3f58357237a42bcd,3f5bc11e71531411,3f5fb59769b3ac3e,3f620d26ff35df10,3f647b402fd66f3b,3f67288bdc3a4833,3f6a18415c1f4ae8,3f6d4d46b3225685,3f70650db1811424,3f7248613d215885,3f745156212f4634,3f76804fff91cc28,3f78d5531ed6f1da,3f7b4ffa1e0af32e,3f7def6c7d5dbd0f,3f80592b2323ae79,3f81cb708f14b741,3f834d57864b007e,3f84dd6b9d22d1db,3f8679f273a4c118,3f8820ec67156951,3f89d0168f41936e,3f8b84ee162a8054,3f8d3cb4f125eedb,3f8ef477fa33af8d,3f90548b2fb6c8a1,3f912ba52aa6af6d,3f91fdd977aacb20,3f92c96f7cdf8b4f,3f938cac533a68fe,3f9445d8ec151e78,3f94f3486800c20b,3f95935e7ea22b43,3f962495d5ae3fbc,3f96a5862455c06e,3f9714ea009b3736,3f9771a43530ff2b,3f97bac48096ddf7,3f97ef8ba1336c89,3f980f6e96025ed0,3f981a19000a73e8,3f980f6e96025ed0,3f97ef8ba1336c89,3f97bac48096ddf7,3f9771a43530ff2b,3f9714ea009b3736,3f96a5862455c06e,3f962495d5ae3fbc,3f95935e7ea22b43,3f94f3486800c20b,3f9445d8ec151e78,3f938cac533a68fe,3f92c96f7cdf8b4f,3f91fdd977aacb20,3f912ba52aa6af6d,3f90548b2fb6c8a1,3f8ef477fa33af8d,3f8d3cb4f125eedb,3f8b84ee162a8054,3f89d0168f41936e,3f8820ec67156951,3f8679f273a4c118,3f84dd6b9d22d1db,3f834d57864b007e,3f81cb708f14b741,3f80592b2323ae79,3f7def6c7d5dbd0f,3f7b4ffa1e0af32e,3f78d5531ed6f1da,3f76804fff91cc28,3f745156212f4634,3f7248613d215885,3f70650db1811424,3f6d4d46b3225685,3f6a18415c1f4ae8,3f67288bdc3a4833,3f647b402fd66f3b,3f620d26ff35df10,3f5fb59769b3ac3e,3f5bc11e71531411,3f58357237a42bcd,3f550b0e2134abc7,3f523a752f8c3e00,3f4f7893693a934d,3f4b12c2c7bdca22,3f4735abb4a3661e,3f43d4238f3442d3,3f40e1b5dfbfd0f0,3f3ca565216326ff,3f38386dddde7e5f,3f34686417a1a20c
+loci	spike_mid	1000	1-1000
+state	spike_mid	500	3ff0000000000000	NONE	-
+region	spike_mid	1	300	false	1	400
+region	spike_mid	301	462	false	201	562
+region	spike_mid	463	537	true	363	637
+region	spike_mid	538	837	false	438	937
+region	spike_mid	838	1000	false	738	1000
+digest	spike_mid	93403412f145644b
+loci	spike_weak	1000	1-1000
+state	spike_weak	500	3fb999999999999a	NONE	-
+region	spike_weak	1	300	false	1	400
+region	spike_weak	301	490	false	201	590
+region	spike_weak	491	509	true	391	609
+region	spike_weak	510	809	false	410	909
+region	spike_weak	810	1000	false	710	1000
+digest	spike_weak	3ad7decb02675b26
+loci	spike_edges	400	1-400
+state	spike_edges	3	3feccccccccccccd	NONE	-
+state	spike_edges	398	3fe0000000000000	NONE	-
+region	spike_edges	1	39	true	1	139
+region	spike_edges	40	339	false	1	400
+region	spike_edges	340	365	false	240	400
+region	spike_edges	366	400	true	266	400
+digest	spike_edges	aeb22f23721f5f8e
+loci	long_active	2000	1-2000
+state	long_active	500	3fe3333333333333	NONE	-
+state	long_active	510	3ff0000000000000	NONE	-
+state	long_active	520	3fe3333333333333	NONE	-
+state	long_active	530	3fe3333333333333	NONE	-
+state	long_active	540	3ff0000000000000	NONE	-
+state	long_active	550	3fe3333333333333	NONE	-
+state	long_active	560	3fe3333333333333	NONE	-
+state	long_active	570	3ff0000000000000	NONE	-
+state	long_active	580	3fe3333333333333	NONE	-
+state	long_active	590	3fe3333333333333	NONE	-
+state	long_active	600	3ff0000000000000	NONE	-
+state	long_active	610	3fe3333333333333	NONE	-
+state	long_active	620	3fe3333333333333	NONE	-
+state	long_active	630	3ff0000000000000	NONE	-
+state	long_active	640	3fe3333333333333	NONE	-
+state	long_active	650	3fe3333333333333	NONE	-
+state	long_active	660	3ff0000000000000	NONE	-
+state	long_active	670	3fe3333333333333	NONE	-
+state	long_active	680	3fe3333333333333	NONE	-
+state	long_active	690	3ff0000000000000	NONE	-
+state	long_active	700	3fe3333333333333	NONE	-
+state	long_active	710	3fe3333333333333	NONE	-
+state	long_active	720	3ff0000000000000	NONE	-
+state	long_active	730	3fe3333333333333	NONE	-
+state	long_active	740	3fe3333333333333	NONE	-
+state	long_active	750	3ff0000000000000	NONE	-
+state	long_active	760	3fe3333333333333	NONE	-
+state	long_active	770	3fe3333333333333	NONE	-
+state	long_active	780	3ff0000000000000	NONE	-
+state	long_active	790	3fe3333333333333	NONE	-
+state	long_active	800	3fe3333333333333	NONE	-
+state	long_active	810	3ff0000000000000	NONE	-
+state	long_active	820	3fe3333333333333	NONE	-
+state	long_active	830	3fe3333333333333	NONE	-
+state	long_active	840	3ff0000000000000	NONE	-
+state	long_active	850	3fe3333333333333	NONE	-
+state	long_active	860	3fe3333333333333	NONE	-
+state	long_active	870	3ff0000000000000	NONE	-
+state	long_active	880	3fe3333333333333	NONE	-
+state	long_active	890	3fe3333333333333	NONE	-
+state	long_active	900	3ff0000000000000	NONE	-
+state	long_active	910	3fe3333333333333	NONE	-
+state	long_active	920	3fe3333333333333	NONE	-
+state	long_active	930	3ff0000000000000	NONE	-
+state	long_active	940	3fe3333333333333	NONE	-
+state	long_active	950	3fe3333333333333	NONE	-
+state	long_active	960	3ff0000000000000	NONE	-
+state	long_active	970	3fe3333333333333	NONE	-
+state	long_active	980	3fe3333333333333	NONE	-
+state	long_active	990	3ff0000000000000	NONE	-
+state	long_active	1000	3fe3333333333333	NONE	-
+state	long_active	1010	3fe3333333333333	NONE	-
+state	long_active	1020	3ff0000000000000	NONE	-
+state	long_active	1030	3fe3333333333333	NONE	-
+state	long_active	1040	3fe3333333333333	NONE	-
+state	long_active	1050	3ff0000000000000	NONE	-
+state	long_active	1060	3fe3333333333333	NONE	-
+state	long_active	1070	3fe3333333333333	NONE	-
+state	long_active	1080	3ff0000000000000	NONE	-
+state	long_active	1090	3fe3333333333333	NONE	-
+state	long_active	1100	3fe3333333333333	NONE	-
+state	long_active	1110	3ff0000000000000	NONE	-
+state	long_active	1120	3fe3333333333333	NONE	-
+state	long_active	1130	3fe3333333333333	NONE	-
+state	long_active	1140	3ff0000000000000	NONE	-
+state	long_active	1150	3fe3333333333333	NONE	-
+state	long_active	1160	3fe3333333333333	NONE	-
+state	long_active	1170	3ff0000000000000	NONE	-
+state	long_active	1180	3fe3333333333333	NONE	-
+state	long_active	1190	3fe3333333333333	NONE	-
+state	long_active	1200	3ff0000000000000	NONE	-
+region	long_active	1	300	false	1	400
+region	long_active	301	463	false	201	563
+region	long_active	464	741	true	364	841
+region	long_active	742	1041	true	642	1141
+region	long_active	1042	1238	true	942	1338
+region	long_active	1239	1538	false	1139	1638
+region	long_active	1539	1838	false	1439	1938
+region	long_active	1839	2000	false	1739	2000
+digest	long_active	cc079011fe943518
+loci	ramp	2000	1-2000
+state	ramp	200	3fc999999999999a	NONE	-
+state	ramp	201	3fc9ba5e353f7cee	NONE	-
+state	ramp	202	3fc9db22d0e56042	NONE	-
+state	ramp	203	3fc9fbe76c8b4396	NONE	-
+state	ramp	204	3fca1cac083126ea	NONE	-
+state	ramp	205	3fca3d70a3d70a3e	NONE	-
+state	ramp	206	3fca5e353f7ced92	NONE	-
+state	ramp	207	3fca7ef9db22d0e6	NONE	-
+state	ramp	208	3fca9fbe76c8b43a	NONE	-
+state	ramp	209	3fcac083126e978d	NONE	-
+state	ramp	210	3fcae147ae147ae1	NONE	-
+state	ramp	211	3fcb020c49ba5e35	NONE	-
+state	ramp	212	3fcb22d0e5604189	NONE	-
+state	ramp	213	3fcb4395810624dd	NONE	-
+state	ramp	214	3fcb645a1cac0831	NONE	-
+state	ramp	215	3fcb851eb851eb85	NONE	-
+state	ramp	216	3fcba5e353f7ced9	NONE	-
+state	ramp	217	3fcbc6a7ef9db22d	NONE	-
+state	ramp	218	3fcbe76c8b439581	NONE	-
+state	ramp	219	3fcc083126e978d5	NONE	-
+state	ramp	220	3fcc28f5c28f5c29	NONE	-
+state	ramp	221	3fcc49ba5e353f7d	NONE	-
+state	ramp	222	3fcc6a7ef9db22d1	NONE	-
+state	ramp	223	3fcc8b4395810625	NONE	-
+state	ramp	224	3fccac083126e979	NONE	-
+state	ramp	225	3fcccccccccccccd	NONE	-
+state	ramp	226	3fcced916872b021	NONE	-
+state	ramp	227	3fcd0e5604189375	NONE	-
+state	ramp	228	3fcd2f1a9fbe76c9	NONE	-
+state	ramp	229	3fcd4fdf3b645a1d	NONE	-
+state	ramp	230	3fcd70a3d70a3d71	NONE	-
+state	ramp	231	3fcd916872b020c5	NONE	-
+state	ramp	232	3fcdb22d0e560419	NONE	-
+state	ramp	233	3fcdd2f1a9fbe76d	NONE	-
+state	ramp	234	3fcdf3b645a1cac1	NONE	-
+state	ramp	235	3fce147ae147ae15	NONE	-
+state	ramp	236	3fce353f7ced9169	NONE	-
+state	ramp	237	3fce5604189374bd	NONE	-
+state	ramp	238	3fce76c8b4395811	NONE	-
+state	ramp	239	3fce978d4fdf3b65	NONE	-
+state	ramp	240	3fceb851eb851eb8	NONE	-
+state	ramp	241	3fced916872b020c	NONE	-
+state	ramp	242	3fcef9db22d0e560	NONE	-
+state	ramp	243	3fcf1a9fbe76c8b4	NONE	-
+state	ramp	244	3fcf3b645a1cac08	NONE	-
+state	ramp	245	3fcf5c28f5c28f5c	NONE	-
+state	ramp	246	3fcf7ced916872b0	NONE	-
+state	ramp	247	3fcf9db22d0e5604	NONE	-
+state	ramp	248	3fcfbe76c8b43958	NONE	-
+state	ramp	249	3fcfdf3b645a1cac	NONE	-
+state	ramp	250	3fd0000000000000	NONE	-
+state	ramp	251	3fd010624dd2f1aa	NONE	-
+state	ramp	252	3fd020c49ba5e354	NONE	-
+state	ramp	253	3fd03126e978d4fe	NONE	-
+state	ramp	254	3fd04189374bc6a8	NONE	-
+state	ramp	255	3fd051eb851eb852	NONE	-
+state	ramp	256	3fd0624dd2f1a9fc	NONE	-
+state	ramp	257	3fd072b020c49ba6	NONE	-
+state	ramp	258	3fd083126e978d50	NONE	-
+state	ramp	259	3fd09374bc6a7efa	NONE	-
+state	ramp	260	3fd0a3d70a3d70a4	NONE	-
+state	ramp	261	3fd0b4395810624e	NONE	-
+state	ramp	262	3fd0c49ba5e353f8	NONE	-
+state	ramp	263	3fd0d4fdf3b645a2	NONE	-
+state	ramp	264	3fd0e5604189374c	NONE	-
+state	ramp	265	3fd0f5c28f5c28f6	NONE	-
+state	ramp	266	3fd10624dd2f1aa0	NONE	-
+state	ramp	267	3fd116872b020c4a	NONE	-
+state	ramp	268	3fd126e978d4fdf4	NONE	-
+state	ramp	269	3fd1374bc6a7ef9e	NONE	-
+state	ramp	270	3fd147ae147ae148	NONE	-
+state	ramp	271	3fd15810624dd2f2	NONE	-
+state	ramp	272	3fd16872b020c49c	NONE	-
+state	ramp	273	3fd178d4fdf3b646	NONE	-
+state	ramp	274	3fd189374bc6a7f0	NONE	-
+state	ramp	275	3fd199999999999a	NONE	-
+state	ramp	276	3fd1a9fbe76c8b44	NONE	-
+state	ramp	277	3fd1ba5e353f7cee	NONE	-
+state	ramp	278	3fd1cac083126e98	NONE	-
+state	ramp	279	3fd1db22d0e56042	NONE	-
+state	ramp	280	3fd1eb851eb851ec	NONE	-
+state	ramp	281	3fd1fbe76c8b4396	NONE	-
+state	ramp	282	3fd20c49ba5e3540	NONE	-
+state	ramp	283	3fd21cac083126ea	NONE	-
+state	ramp	284	3fd22d0e56041894	NONE	-
+state	ramp	285	3fd23d70a3d70a3e	NONE	-
+state	ramp	286	3fd24dd2f1a9fbe8	NONE	-
+state	ramp	287	3fd25e353f7ced92	NONE	-
+state	ramp	288	3fd26e978d4fdf3c	NONE	-
+state	ramp	289	3fd27ef9db22d0e5	NONE	-
+state	ramp	290	3fd28f5c28f5c28f	NONE	-
+state	ramp	291	3fd29fbe76c8b439	NONE	-
+state	ramp	292	3fd2b020c49ba5e3	NONE	-
+state	ramp	293	3fd2c083126e978d	NONE	-
+state	ramp	294	3fd2d0e560418937	NONE	-
+state	ramp	295	3fd2e147ae147ae1	NONE	-
+state	ramp	296	3fd2f1a9fbe76c8b	NONE	-
+state	ramp	297	3fd3020c49ba5e35	NONE	-
+state	ramp	298	3fd3126e978d4fdf	NONE	-
+state	ramp	299	3fd322d0e5604189	NONE	-
+state	ramp	300	3fd3333333333333	NONE	-
+state	ramp	301	3fd34395810624dd	NONE	-
+state	ramp	302	3fd353f7ced91687	NONE	-
+state	ramp	303	3fd3645a1cac0831	NONE	-
+state	ramp	304	3fd374bc6a7ef9db	NONE	-
+state	ramp	305	3fd3851eb851eb85	NONE	-
+state	ramp	306	3fd395810624dd2f	NONE	-
+state	ramp	307	3fd3a5e353f7ced9	NONE	-
+state	ramp	308	3fd3b645a1cac083	NONE	-
+state	ramp	309	3fd3c6a7ef9db22d	NONE	-
+state	ramp	310	3fd3d70a3d70a3d7	NONE	-
+state	ramp	311	3fd3e76c8b439581	NONE	-
+state	ramp	312	3fd3f7ced916872b	NONE	-
+state	ramp	313	3fd4083126e978d5	NONE	-
+state	ramp	314	3fd4189374bc6a7f	NONE	-
+state	ramp	315	3fd428f5c28f5c29	NONE	-
+state	ramp	316	3fd4395810624dd3	NONE	-
+state	ramp	317	3fd449ba5e353f7d	NONE	-
+state	ramp	318	3fd45a1cac083127	NONE	-
+state	ramp	319	3fd46a7ef9db22d1	NONE	-
+state	ramp	320	3fd47ae147ae147b	NONE	-
+state	ramp	321	3fd48b4395810625	NONE	-
+state	ramp	322	3fd49ba5e353f7cf	NONE	-
+state	ramp	323	3fd4ac083126e979	NONE	-
+state	ramp	324	3fd4bc6a7ef9db23	NONE	-
+state	ramp	325	3fd4cccccccccccd	NONE	-
+state	ramp	326	3fd4dd2f1a9fbe77	NONE	-
+state	ramp	327	3fd4ed916872b021	NONE	-
+state	ramp	328	3fd4fdf3b645a1cb	NONE	-
+state	ramp	329	3fd50e5604189375	NONE	-
+state	ramp	330	3fd51eb851eb851f	NONE	-
+state	ramp	331	3fd52f1a9fbe76c9	NONE	-
+state	ramp	332	3fd53f7ced916873	NONE	-
+state	ramp	333	3fd54fdf3b645a1d	NONE	-
+state	ramp	334	3fd5604189374bc7	NONE	-
+state	ramp	335	3fd570a3d70a3d71	NONE	-
+state	ramp	336	3fd5810624dd2f1b	NONE	-
+state	ramp	337	3fd5916872b020c5	NONE	-
+state	ramp	338	3fd5a1cac083126f	NONE	-
+state	ramp	339	3fd5b22d0e560419	NONE	-
+state	ramp	340	3fd5c28f5c28f5c3	NONE	-
+state	ramp	341	3fd5d2f1a9fbe76d	NONE	-
+state	ramp	342	3fd5e353f7ced917	NONE	-
+state	ramp	343	3fd5f3b645a1cac1	NONE	-
+state	ramp	344	3fd604189374bc6b	NONE	-
+state	ramp	345	3fd6147ae147ae15	NONE	-
+state	ramp	346	3fd624dd2f1a9fbf	NONE	-
+state	ramp	347	3fd6353f7ced9169	NONE	-
+state	ramp	348	3fd645a1cac08313	NONE	-
+state	ramp	349	3fd65604189374bd	NONE	-
+state	ramp	350	3fd6666666666667	NONE	-
+state	ramp	351	3fd676c8b4395811	NONE	-
+state	ramp	352	3fd6872b020c49ba	NONE	-
+state	ramp	353	3fd6978d4fdf3b64	NONE	-
+state	ramp	354	3fd6a7ef9db22d0e	NONE	-
+state	ramp	355	3fd6b851eb851eb8	NONE	-
+state	ramp	356	3fd6c8b439581062	NONE	-
+state	ramp	357	3fd6d916872b020c	NONE	-
+state	ramp	358	3fd6e978d4fdf3b6	NONE	-
+state	ramp	359	3fd6f9db22d0e560	NONE	-
+state	ramp	360	3fd70a3d70a3d70a	NONE	-
+state	ramp	361	3fd71a9fbe76c8b4	NONE	-
+state	ramp	362	3fd72b020c49ba5e	NONE	-
+state	ramp	363	3fd73b645a1cac08	NONE	-
+state	ramp	364	3fd74bc6a7ef9db2	NONE	-
+state	ramp	365	3fd75c28f5c28f5c	NONE	-
+state	ramp	366	3fd76c8b43958106	NONE	-
+state	ramp	367	3fd77ced916872b0	NONE	-
+state	ramp	368	3fd78d4fdf3b645a	NONE	-
+state	ramp	369	3fd79db22d0e5604	NONE	-
+state	ramp	370	3fd7ae147ae147ae	NONE	-
+state	ramp	371	3fd7be76c8b43958	NONE	-
+state	ramp	372	3fd7ced916872b02	NONE	-
+state	ramp	373	3fd7df3b645a1cac	NONE	-
+state	ramp	374	3fd7ef9db22d0e56	NONE	-
+state	ramp	375	3fd8000000000000	NONE	-
+state	ramp	376	3fd810624dd2f1aa	NONE	-
+state	ramp	377	3fd820c49ba5e354	NONE	-
+state	ramp	378	3fd83126e978d4fe	NONE	-
+state	ramp	379	3fd84189374bc6a8	NONE	-
+state	ramp	380	3fd851eb851eb852	NONE	-
+state	ramp	381	3fd8624dd2f1a9fc	NONE	-
+state	ramp	382	3fd872b020c49ba6	NONE	-
+state	ramp	383	3fd883126e978d50	NONE	-
+state	ramp	384	3fd89374bc6a7efa	NONE	-
+state	ramp	385	3fd8a3d70a3d70a4	NONE	-
+state	ramp	386	3fd8b4395810624e	NONE	-
+state	ramp	387	3fd8c49ba5e353f8	NONE	-
+state	ramp	388	3fd8d4fdf3b645a2	NONE	-
+state	ramp	389	3fd8e5604189374c	NONE	-
+state	ramp	390	3fd8f5c28f5c28f6	NONE	-
+state	ramp	391	3fd90624dd2f1aa0	NONE	-
+state	ramp	392	3fd916872b020c4a	NONE	-
+state	ramp	393	3fd926e978d4fdf4	NONE	-
+state	ramp	394	3fd9374bc6a7ef9e	NONE	-
+state	ramp	395	3fd947ae147ae148	NONE	-
+state	ramp	396	3fd95810624dd2f2	NONE	-
+state	ramp	397	3fd96872b020c49c	NONE	-
+state	ramp	398	3fd978d4fdf3b646	NONE	-
+state	ramp	399	3fd989374bc6a7f0	NONE	-
+state	ramp	400	3fd999999999999a	NONE	-
+state	ramp	401	3fd9a9fbe76c8b44	NONE	-
+state	ramp	402	3fd9ba5e353f7cee	NONE	-
+state	ramp	403	3fd9cac083126e98	NONE	-
+state	ramp	404	3fd9db22d0e56042	NONE	-
+state	ramp	405	3fd9eb851eb851ec	NONE	-
+state	ramp	406	3fd9fbe76c8b4396	NONE	-
+state	ramp	407	3fda0c49ba5e3540	NONE	-
+state	ramp	408	3fda1cac083126ea	NONE	-
+state	ramp	409	3fda2d0e56041894	NONE	-
+state	ramp	410	3fda3d70a3d70a3e	NONE	-
+state	ramp	411	3fda4dd2f1a9fbe8	NONE	-
+state	ramp	412	3fda5e353f7ced92	NONE	-
+state	ramp	413	3fda6e978d4fdf3c	NONE	-
+state	ramp	414	3fda7ef9db22d0e6	NONE	-
+state	ramp	415	3fda8f5c28f5c290	NONE	-
+state	ramp	416	3fda9fbe76c8b43a	NONE	-
+state	ramp	417	3fdab020c49ba5e3	NONE	-
+state	ramp	418	3fdac083126e978d	NONE	-
+state	ramp	419	3fdad0e560418937	NONE	-
+state	ramp	420	3fdae147ae147ae1	NONE	-
+state	ramp	421	3fdaf1a9fbe76c8b	NONE	-
+state	ramp	422	3fdb020c49ba5e35	NONE	-
+state	ramp	423	3fdb126e978d4fdf	NONE	-
+state	ramp	424	3fdb22d0e5604189	NONE	-
+state	ramp	425	3fdb333333333333	NONE	-
+state	ramp	426	3fdb4395810624dd	NONE	-
+state	ramp	427	3fdb53f7ced91687	NONE	-
+state	ramp	428	3fdb645a1cac0831	NONE	-
+state	ramp	429	3fdb74bc6a7ef9db	NONE	-
+state	ramp	430	3fdb851eb851eb85	NONE	-
+state	ramp	431	3fdb95810624dd2f	NONE	-
+state	ramp	432	3fdba5e353f7ced9	NONE	-
+state	ramp	433	3fdbb645a1cac083	NONE	-
+state	ramp	434	3fdbc6a7ef9db22d	NONE	-
+state	ramp	435	3fdbd70a3d70a3d7	NONE	-
+state	ramp	436	3fdbe76c8b439581	NONE	-
+state	ramp	437	3fdbf7ced916872b	NONE	-
+state	ramp	438	3fdc083126e978d5	NONE	-
+state	ramp	439	3fdc189374bc6a7f	NONE	-
+state	ramp	440	3fdc28f5c28f5c29	NONE	-
+state	ramp	441	3fdc395810624dd3	NONE	-
+state	ramp	442	3fdc49ba5e353f7d	NONE	-
+state	ramp	443	3fdc5a1cac083127	NONE	-
+state	ramp	444	3fdc6a7ef9db22d1	NONE	-
+state	ramp	445	3fdc7ae147ae147b	NONE	-
+state	ramp	446	3fdc8b4395810625	NONE	-
+state	ramp	447	3fdc9ba5e353f7cf	NONE	-
+state	ramp	448	3fdcac083126e979	NONE	-
+state	ramp	449	3fdcbc6a7ef9db23	NONE	-
+state	ramp	450	3fdccccccccccccd	NONE	-
+state	ramp	451	3fdcdd2f1a9fbe77	NONE	-
+state	ramp	452	3fdced916872b021	NONE	-
+state	ramp	453	3fdcfdf3b645a1cb	NONE	-
+state	ramp	454	3fdd0e5604189375	NONE	-
+state	ramp	455	3fdd1eb851eb851f	NONE	-
+state	ramp	456	3fdd2f1a9fbe76c9	NONE	-
+state	ramp	457	3fdd3f7ced916873	NONE	-
+state	ramp	458	3fdd4fdf3b645a1d	NONE	-
+state	ramp	459	3fdd604189374bc7	NONE	-
+state	ramp	460	3fdd70a3d70a3d71	NONE	-
+state	ramp	461	3fdd810624dd2f1b	NONE	-
+state	ramp	462	3fdd916872b020c5	NONE	-
+state	ramp	463	3fdda1cac083126f	NONE	-
+state	ramp	464	3fddb22d0e560419	NONE	-
+state	ramp	465	3fddc28f5c28f5c3	NONE	-
+state	ramp	466	3fddd2f1a9fbe76d	NONE	-
+state	ramp	467	3fdde353f7ced917	NONE	-
+state	ramp	468	3fddf3b645a1cac1	NONE	-
+state	ramp	469	3fde04189374bc6b	NONE	-
+state	ramp	470	3fde147ae147ae15	NONE	-
+state	ramp	471	3fde24dd2f1a9fbf	NONE	-
+state	ramp	472	3fde353f7ced9169	NONE	-
+state	ramp	473	3fde45a1cac08313	NONE	-
+state	ramp	474	3fde5604189374bd	NONE	-
+state	ramp	475	3fde666666666667	NONE	-
+state	ramp	476	3fde76c8b4395811	NONE	-
+state	ramp	477	3fde872b020c49bb	NONE	-
+state	ramp	478	3fde978d4fdf3b65	NONE	-
+state	ramp	479	3fdea7ef9db22d0f	NONE	-
+state	ramp	480	3fdeb851eb851eb8	NONE	-
+state	ramp	481	3fdec8b439581062	NONE	-
+state	ramp	482	3fded916872b020c	NONE	-
+state	ramp	483	3fdee978d4fdf3b6	NONE	-
+state	ramp	484	3fdef9db22d0e560	NONE	-
+state	ramp	485	3fdf0a3d70a3d70a	NONE	-
+state	ramp	486	3fdf1a9fbe76c8b4	NONE	-
+state	ramp	487	3fdf2b020c49ba5e	NONE	-
+state	ramp	488	3fdf3b645a1cac08	NONE	-
+state	ramp	489	3fdf4bc6a7ef9db2	NONE	-
+state	ramp	490	3fdf5c28f5c28f5c	NONE	-
+state	ramp	491	3fdf6c8b43958106	NONE	-
+state	ramp	492	3fdf7ced916872b0	NONE	-
+state	ramp	493	3fdf8d4fdf3b645a	NONE	-
+state	ramp	494	3fdf9db22d0e5604	NONE	-
+state	ramp	495	3fdfae147ae147ae	NONE	-
+state	ramp	496	3fdfbe76c8b43958	NONE	-
+state	ramp	497	3fdfced916872b02	NONE	-
+state	ramp	498	3fdfdf3b645a1cac	NONE	-
+state	ramp	499	3fdfef9db22d0e56	NONE	-
+state	ramp	500	3fe0000000000000	NONE	-
+state	ramp	501	3fe0083126e978d5	NONE	-
+state	ramp	502	3fe010624dd2f1aa	NONE	-
+state	ramp	503	3fe0189374bc6a7f	NONE	-
+state	ramp	504	3fe020c49ba5e354	NONE	-
+state	ramp	505	3fe028f5c28f5c29	NONE	-
+state	ramp	506	3fe03126e978d4fe	NONE	-
+state	ramp	507	3fe0395810624dd3	NONE	-
+state	ramp	508	3fe04189374bc6a8	NONE	-
+state	ramp	509	3fe049ba5e353f7d	NONE	-
+state	ramp	510	3fe051eb851eb852	NONE	-
+state	ramp	511	3fe05a1cac083127	NONE	-
+state	ramp	512	3fe0624dd2f1a9fc	NONE	-
+state	ramp	513	3fe06a7ef9db22d1	NONE	-
+state	ramp	514	3fe072b020c49ba6	NONE	-
+state	ramp	515	3fe07ae147ae147b	NONE	-
+state	ramp	516	3fe083126e978d50	NONE	-
+state	ramp	517	3fe08b4395810625	NONE	-
+state	ramp	518	3fe09374bc6a7efa	NONE	-
+state	ramp	519	3fe09ba5e353f7cf	NONE	-
+state	ramp	520	3fe0a3d70a3d70a4	NONE	-
+state	ramp	521	3fe0ac083126e979	NONE	-
+state	ramp	522	3fe0b4395810624e	NONE	-
+state	ramp	523	3fe0bc6a7ef9db23	NONE	-
+state	ramp	524	3fe0c49ba5e353f8	NONE	-
+state	ramp	525	3fe0cccccccccccd	NONE	-
+state	ramp	526	3fe0d4fdf3b645a2	NONE	-
+state	ramp	527	3fe0dd2f1a9fbe77	NONE	-
+state	ramp	528	3fe0e5604189374c	NONE	-
+state	ramp	529	3fe0ed916872b021	NONE	-
+state	ramp	530	3fe0f5c28f5c28f6	NONE	-
+state	ramp	531	3fe0fdf3b645a1cb	NONE	-
+state	ramp	532	3fe10624dd2f1aa0	NONE	-
+state	ramp	533	3fe10e5604189375	NONE	-
+state	ramp	534	3fe116872b020c4a	NONE	-
+state	ramp	535	3fe11eb851eb851f	NONE	-
+state	ramp	536	3fe126e978d4fdf4	NONE	-
+state	ramp	537	3fe12f1a9fbe76c9	NONE	-
+state	ramp	538	3fe1374bc6a7ef9e	NONE	-
+state	ramp	539	3fe13f7ced916873	NONE	-
+state	ramp	540	3fe147ae147ae148	NONE	-
+state	ramp	541	3fe14fdf3b645a1d	NONE	-
+state	ramp	542	3fe15810624dd2f2	NONE	-
+state	ramp	543	3fe1604189374bc7	NONE	-
+state	ramp	544	3fe16872b020c49c	NONE	-
+state	ramp	545	3fe170a3d70a3d71	NONE	-
+state	ramp	546	3fe178d4fdf3b646	NONE	-
+state	ramp	547	3fe1810624dd2f1b	NONE	-
+state	ramp	548	3fe189374bc6a7f0	NONE	-
+state	ramp	549	3fe1916872b020c5	NONE	-
+state	ramp	550	3fe199999999999a	NONE	-
+state	ramp	551	3fe1a1cac083126f	NONE	-
+state	ramp	552	3fe1a9fbe76c8b44	NONE	-
+state	ramp	553	3fe1b22d0e560419	NONE	-
+state	ramp	554	3fe1ba5e353f7cee	NONE	-
+state	ramp	555	3fe1c28f5c28f5c3	NONE	-
+state	ramp	556	3fe1cac083126e98	NONE	-
+state	ramp	557	3fe1d2f1a9fbe76d	NONE	-
+state	ramp	558	3fe1db22d0e56042	NONE	-
+state	ramp	559	3fe1e353f7ced917	NONE	-
+state	ramp	560	3fe1eb851eb851ec	NONE	-
+state	ramp	561	3fe1f3b645a1cac1	NONE	-
+state	ramp	562	3fe1fbe76c8b4396	NONE	-
+state	ramp	563	3fe204189374bc6b	NONE	-
+state	ramp	564	3fe20c49ba5e3540	NONE	-
+state	ramp	565	3fe2147ae147ae15	NONE	-
+state	ramp	566	3fe21cac083126ea	NONE	-
+state	ramp	567	3fe224dd2f1a9fbf	NONE	-
+state	ramp	568	3fe22d0e56041894	NONE	-
+state	ramp	569	3fe2353f7ced9169	NONE	-
+state	ramp	570	3fe23d70a3d70a3e	NONE	-
+state	ramp	571	3fe245a1cac08313	NONE	-
+state	ramp	572	3fe24dd2f1a9fbe8	NONE	-
+state	ramp	573	3fe25604189374bd	NONE	-
+state	ramp	574	3fe25e353f7ced92	NONE	-
+state	ramp	575	3fe2666666666667	NONE	-
+state	ramp	576	3fe26e978d4fdf3c	NONE	-
+state	ramp	577	3fe276c8b4395810	NONE	-
+state	ramp	578	3fe27ef9db22d0e5	NONE	-
+state	ramp	579	3fe2872b020c49ba	NONE	-
+state	ramp	580	3fe28f5c28f5c28f	NONE	-
+state	ramp	581	3fe2978d4fdf3b64	NONE	-
+state	ramp	582	3fe29fbe76c8b439	NONE	-
+state	ramp	583	3fe2a7ef9db22d0e	NONE	-
+state	ramp	584	3fe2b020c49ba5e3	NONE	-
+state	ramp	585	3fe2b851eb851eb8	NONE	-
+state	ramp	586	3fe2c083126e978d	NONE	-
+state	ramp	587	3fe2c8b439581062	NONE	-
+state	ramp	588	3fe2d0e560418937	NONE	-
+state	ramp	589	3fe2d916872b020c	NONE	-
+state	ramp	590	3fe2e147ae147ae1	NONE	-
+state	ramp	591	3fe2e978d4fdf3b6	NONE	-
+state	ramp	592	3fe2f1a9fbe76c8b	NONE	-
+state	ramp	593	3fe2f9db22d0e560	NONE	-
+state	ramp	594	3fe3020c49ba5e35	NONE	-
+state	ramp	595	3fe30a3d70a3d70a	NONE	-
+state	ramp	596	3fe3126e978d4fdf	NONE	-
+state	ramp	597	3fe31a9fbe76c8b4	NONE	-
+state	ramp	598	3fe322d0e5604189	NONE	-
+state	ramp	599	3fe32b020c49ba5e	NONE	-
+state	ramp	600	3fe3333333333333	NONE	-
+state	ramp	601	3fe33b645a1cac08	NONE	-
+state	ramp	602	3fe34395810624dd	NONE	-
+state	ramp	603	3fe34bc6a7ef9db2	NONE	-
+state	ramp	604	3fe353f7ced91687	NONE	-
+state	ramp	605	3fe35c28f5c28f5c	NONE	-
+state	ramp	606	3fe3645a1cac0831	NONE	-
+state	ramp	607	3fe36c8b43958106	NONE	-
+state	ramp	608	3fe374bc6a7ef9db	NONE	-
+state	ramp	609	3fe37ced916872b0	NONE	-
+state	ramp	610	3fe3851eb851eb85	NONE	-
+state	ramp	611	3fe38d4fdf3b645a	NONE	-
+state	ramp	612	3fe395810624dd2f	NONE	-
+state	ramp	613	3fe39db22d0e5604	NONE	-
+state	ramp	614	3fe3a5e353f7ced9	NONE	-
+state	ramp	615	3fe3ae147ae147ae	NONE	-
+state	ramp	616	3fe3b645a1cac083	NONE	-
+state	ramp	617	3fe3be76c8b43958	NONE	-
+state	ramp	618	3fe3c6a7ef9db22d	NONE	-
+state	ramp	619	3fe3ced916872b02	NONE	-
+state	ramp	620	3fe3d70a3d70a3d7	NONE	-
+state	ramp	621	3fe3df3b645a1cac	NONE	-
+state	ramp	622	3fe3e76c8b439581	NONE	-
+state	ramp	623	3fe3ef9db22d0e56	NONE	-
+state	ramp	624	3fe3f7ced916872b	NONE	-
+state	ramp	625	3fe4000000000000	NONE	-
+state	ramp	626	3fe4083126e978d5	NONE	-
+state	ramp	627	3fe410624dd2f1aa	NONE	-
+state	ramp	628	3fe4189374bc6a7f	NONE	-
+state	ramp	629	3fe420c49ba5e354	NONE	-
+state	ramp	630	3fe428f5c28f5c29	NONE	-
+state	ramp	631	3fe43126e978d4fe	NONE	-
+state	ramp	632	3fe4395810624dd3	NONE	-
+state	ramp	633	3fe44189374bc6a8	NONE	-
+state	ramp	634	3fe449ba5e353f7d	NONE	-
+state	ramp	635	3fe451eb851eb852	NONE	-
+state	ramp	636	3fe45a1cac083127	NONE	-
+state	ramp	637	3fe4624dd2f1a9fc	NONE	-
+state	ramp	638	3fe46a7ef9db22d1	NONE	-
+state	ramp	639	3fe472b020c49ba6	NONE	-
+state	ramp	640	3fe47ae147ae147b	NONE	-
+state	ramp	641	3fe483126e978d50	NONE	-
+state	ramp	642	3fe48b4395810625	NONE	-
+state	ramp	643	3fe49374bc6a7efa	NONE	-
+state	ramp	644	3fe49ba5e353f7cf	NONE	-
+state	ramp	645	3fe4a3d70a3d70a4	NONE	-
+state	ramp	646	3fe4ac083126e979	NONE	-
+state	ramp	647	3fe4b4395810624e	NONE	-
+state	ramp	648	3fe4bc6a7ef9db23	NONE	-
+state	ramp	649	3fe4c49ba5e353f8	NONE	-
+state	ramp	650	3fe4cccccccccccd	NONE	-
+state	ramp	651	3fe4d4fdf3b645a2	NONE	-
+state	ramp	652	3fe4dd2f1a9fbe77	NONE	-
+state	ramp	653	3fe4e5604189374c	NONE	-
+state	ramp	654	3fe4ed916872b021	NONE	-
+state	ramp	655	3fe4f5c28f5c28f6	NONE	-
+state	ramp	656	3fe4fdf3b645a1cb	NONE	-
+state	ramp	657	3fe50624dd2f1aa0	NONE	-
+state	ramp	658	3fe50e5604189375	NONE	-
+state	ramp	659	3fe516872b020c4a	NONE	-
+state	ramp	660	3fe51eb851eb851f	NONE	-
+state	ramp	661	3fe526e978d4fdf4	NONE	-
+state	ramp	662	3fe52f1a9fbe76c9	NONE	-
+state	ramp	663	3fe5374bc6a7ef9e	NONE	-
+state	ramp	664	3fe53f7ced916873	NONE	-
+state	ramp	665	3fe547ae147ae148	NONE	-
+state	ramp	666	3fe54fdf3b645a1d	NONE	-
+state	ramp	667	3fe55810624dd2f2	NONE	-
+state	ramp	668	3fe5604189374bc7	NONE	-
+state	ramp	669	3fe56872b020c49c	NONE	-
+state	ramp	670	3fe570a3d70a3d71	NONE	-
+state	ramp	671	3fe578d4fdf3b646	NONE	-
+state	ramp	672	3fe5810624dd2f1b	NONE	-
+state	ramp	673	3fe589374bc6a7f0	NONE	-
+state	ramp	674	3fe5916872b020c5	NONE	-
+state	ramp	675	3fe599999999999a	NONE	-
+state	ramp	676	3fe5a1cac083126f	NONE	-
+state	ramp	677	3fe5a9fbe76c8b44	NONE	-
+state	ramp	678	3fe5b22d0e560419	NONE	-
+state	ramp	679	3fe5ba5e353f7cee	NONE	-
+state	ramp	680	3fe5c28f5c28f5c3	NONE	-
+state	ramp	681	3fe5cac083126e98	NONE	-
+state	ramp	682	3fe5d2f1a9fbe76d	NONE	-
+state	ramp	683	3fe5db22d0e56042	NONE	-
+state	ramp	684	3fe5e353f7ced917	NONE	-
+state	ramp	685	3fe5eb851eb851ec	NONE	-
+state	ramp	686	3fe5f3b645a1cac1	NONE	-
+state	ramp	687	3fe5fbe76c8b4396	NONE	-
+state	ramp	688	3fe604189374bc6b	NONE	-
+state	ramp	689	3fe60c49ba5e3540	NONE	-
+state	ramp	690	3fe6147ae147ae15	NONE	-
+state	ramp	691	3fe61cac083126ea	NONE	-
+state	ramp	692	3fe624dd2f1a9fbf	NONE	-
+state	ramp	693	3fe62d0e56041894	NONE	-
+state	ramp	694	3fe6353f7ced9169	NONE	-
+state	ramp	695	3fe63d70a3d70a3e	NONE	-
+state	ramp	696	3fe645a1cac08313	NONE	-
+state	ramp	697	3fe64dd2f1a9fbe8	NONE	-
+state	ramp	698	3fe65604189374bd	NONE	-
+state	ramp	699	3fe65e353f7ced92	NONE	-
+state	ramp	700	3fe6666666666667	NONE	-
+state	ramp	701	3fe66e978d4fdf3c	NONE	-
+state	ramp	702	3fe676c8b4395811	NONE	-
+state	ramp	703	3fe67ef9db22d0e6	NONE	-
+state	ramp	704	3fe6872b020c49ba	NONE	-
+state	ramp	705	3fe68f5c28f5c28f	NONE	-
+state	ramp	706	3fe6978d4fdf3b64	NONE	-
+state	ramp	707	3fe69fbe76c8b439	NONE	-
+state	ramp	708	3fe6a7ef9db22d0e	NONE	-
+state	ramp	709	3fe6b020c49ba5e3	NONE	-
+state	ramp	710	3fe6b851eb851eb8	NONE	-
+state	ramp	711	3fe6c083126e978d	NONE	-
+state	ramp	712	3fe6c8b439581062	NONE	-
+state	ramp	713	3fe6d0e560418937	NONE	-
+state	ramp	714	3fe6d916872b020c	NONE	-
+state	ramp	715	3fe6e147ae147ae1	NONE	-
+state	ramp	716	3fe6e978d4fdf3b6	NONE	-
+state	ramp	717	3fe6f1a9fbe76c8b	NONE	-
+state	ramp	718	3fe6f9db22d0e560	NONE	-
+state	ramp	719	3fe7020c49ba5e35	NONE	-
+state	ramp	720	3fe70a3d70a3d70a	NONE	-
+state	ramp	721	3fe7126e978d4fdf	NONE	-
+state	ramp	722	3fe71a9fbe76c8b4	NONE	-
+state	ramp	723	3fe722d0e5604189	NONE	-
+state	ramp	724	3fe72b020c49ba5e	NONE	-
+state	ramp	725	3fe7333333333333	NONE	-
+state	ramp	726	3fe73b645a1cac08	NONE	-
+state	ramp	727	3fe74395810624dd	NONE	-
+state	ramp	728	3fe74bc6a7ef9db2	NONE	-
+state	ramp	729	3fe753f7ced91687	NONE	-
+state	ramp	730	3fe75c28f5c28f5c	NONE	-
+state	ramp	731	3fe7645a1cac0831	NONE	-
+state	ramp	732	3fe76c8b43958106	NONE	-
+state	ramp	733	3fe774bc6a7ef9db	NONE	-
+state	ramp	734	3fe77ced916872b0	NONE	-
+state	ramp	735	3fe7851eb851eb85	NONE	-
+state	ramp	736	3fe78d4fdf3b645a	NONE	-
+state	ramp	737	3fe795810624dd2f	NONE	-
+state	ramp	738	3fe79db22d0e5604	NONE	-
+state	ramp	739	3fe7a5e353f7ced9	NONE	-
+state	ramp	740	3fe7ae147ae147ae	NONE	-
+state	ramp	741	3fe7b645a1cac083	NONE	-
+state	ramp	742	3fe7be76c8b43958	NONE	-
+state	ramp	743	3fe7c6a7ef9db22d	NONE	-
+state	ramp	744	3fe7ced916872b02	NONE	-
+state	ramp	745	3fe7d70a3d70a3d7	NONE	-
+state	ramp	746	3fe7df3b645a1cac	NONE	-
+state	ramp	747	3fe7e76c8b439581	NONE	-
+state	ramp	748	3fe7ef9db22d0e56	NONE	-
+state	ramp	749	3fe7f7ced916872b	NONE	-
+state	ramp	750	3fe8000000000000	NONE	-
+state	ramp	751	3fe8083126e978d5	NONE	-
+state	ramp	752	3fe810624dd2f1aa	NONE	-
+state	ramp	753	3fe8189374bc6a7f	NONE	-
+state	ramp	754	3fe820c49ba5e354	NONE	-
+state	ramp	755	3fe828f5c28f5c29	NONE	-
+state	ramp	756	3fe83126e978d4fe	NONE	-
+state	ramp	757	3fe8395810624dd3	NONE	-
+state	ramp	758	3fe84189374bc6a8	NONE	-
+state	ramp	759	3fe849ba5e353f7d	NONE	-
+state	ramp	760	3fe851eb851eb852	NONE	-
+state	ramp	761	3fe85a1cac083127	NONE	-
+state	ramp	762	3fe8624dd2f1a9fc	NONE	-
+state	ramp	763	3fe86a7ef9db22d1	NONE	-
+state	ramp	764	3fe872b020c49ba6	NONE	-
+state	ramp	765	3fe87ae147ae147b	NONE	-
+state	ramp	766	3fe883126e978d50	NONE	-
+state	ramp	767	3fe88b4395810625	NONE	-
+state	ramp	768	3fe89374bc6a7efa	NONE	-
+state	ramp	769	3fe89ba5e353f7cf	NONE	-
+state	ramp	770	3fe8a3d70a3d70a4	NONE	-
+state	ramp	771	3fe8ac083126e979	NONE	-
+state	ramp	772	3fe8b4395810624e	NONE	-
+state	ramp	773	3fe8bc6a7ef9db23	NONE	-
+state	ramp	774	3fe8c49ba5e353f8	NONE	-
+state	ramp	775	3fe8cccccccccccd	NONE	-
+state	ramp	776	3fe8d4fdf3b645a2	NONE	-
+state	ramp	777	3fe8dd2f1a9fbe77	NONE	-
+state	ramp	778	3fe8e5604189374c	NONE	-
+state	ramp	779	3fe8ed916872b021	NONE	-
+state	ramp	780	3fe8f5c28f5c28f6	NONE	-
+state	ramp	781	3fe8fdf3b645a1cb	NONE	-
+state	ramp	782	3fe90624dd2f1aa0	NONE	-
+state	ramp	783	3fe90e5604189375	NONE	-
+state	ramp	784	3fe916872b020c4a	NONE	-
+state	ramp	785	3fe91eb851eb851f	NONE	-
+state	ramp	786	3fe926e978d4fdf4	NONE	-
+state	ramp	787	3fe92f1a9fbe76c9	NONE	-
+state	ramp	788	3fe9374bc6a7ef9e	NONE	-
+state	ramp	789	3fe93f7ced916873	NONE	-
+state	ramp	790	3fe947ae147ae148	NONE	-
+state	ramp	791	3fe94fdf3b645a1d	NONE	-
+state	ramp	792	3fe95810624dd2f2	NONE	-
+state	ramp	793	3fe9604189374bc7	NONE	-
+state	ramp	794	3fe96872b020c49c	NONE	-
+state	ramp	795	3fe970a3d70a3d71	NONE	-
+state	ramp	796	3fe978d4fdf3b646	NONE	-
+state	ramp	797	3fe9810624dd2f1b	NONE	-
+state	ramp	798	3fe989374bc6a7f0	NONE	-
+state	ramp	799	3fe9916872b020c5	NONE	-
+state	ramp	800	3fe999999999999a	NONE	-
+state	ramp	801	3fe9a1cac083126f	NONE	-
+state	ramp	802	3fe9a9fbe76c8b44	NONE	-
+state	ramp	803	3fe9b22d0e560419	NONE	-
+state	ramp	804	3fe9ba5e353f7cee	NONE	-
+state	ramp	805	3fe9c28f5c28f5c3	NONE	-
+state	ramp	806	3fe9cac083126e98	NONE	-
+state	ramp	807	3fe9d2f1a9fbe76d	NONE	-
+state	ramp	808	3fe9db22d0e56042	NONE	-
+state	ramp	809	3fe9e353f7ced917	NONE	-
+state	ramp	810	3fe9eb851eb851ec	NONE	-
+state	ramp	811	3fe9f3b645a1cac1	NONE	-
+state	ramp	812	3fe9fbe76c8b4396	NONE	-
+state	ramp	813	3fea04189374bc6b	NONE	-
+state	ramp	814	3fea0c49ba5e3540	NONE	-
+state	ramp	815	3fea147ae147ae15	NONE	-
+state	ramp	816	3fea1cac083126ea	NONE	-
+state	ramp	817	3fea24dd2f1a9fbf	NONE	-
+state	ramp	818	3fea2d0e56041894	NONE	-
+state	ramp	819	3fea353f7ced9169	NONE	-
+state	ramp	820	3fea3d70a3d70a3e	NONE	-
+state	ramp	821	3fea45a1cac08313	NONE	-
+state	ramp	822	3fea4dd2f1a9fbe8	NONE	-
+state	ramp	823	3fea5604189374bd	NONE	-
+state	ramp	824	3fea5e353f7ced92	NONE	-
+state	ramp	825	3fea666666666667	NONE	-
+state	ramp	826	3fea6e978d4fdf3c	NONE	-
+state	ramp	827	3fea76c8b4395811	NONE	-
+state	ramp	828	3fea7ef9db22d0e6	NONE	-
+state	ramp	829	3fea872b020c49bb	NONE	-
+state	ramp	830	3fea8f5c28f5c290	NONE	-
+state	ramp	831	3fea978d4fdf3b65	NONE	-
+state	ramp	832	3fea9fbe76c8b43a	NONE	-
+state	ramp	833	3feaa7ef9db22d0e	NONE	-
+state	ramp	834	3feab020c49ba5e3	NONE	-
+state	ramp	835	3feab851eb851eb8	NONE	-
+state	ramp	836	3feac083126e978d	NONE	-
+state	ramp	837	3feac8b439581062	NONE	-
+state	ramp	838	3fead0e560418937	NONE	-
+state	ramp	839	3fead916872b020c	NONE	-
+state	ramp	840	3feae147ae147ae1	NONE	-
+state	ramp	841	3feae978d4fdf3b6	NONE	-
+state	ramp	842	3feaf1a9fbe76c8b	NONE	-
+state	ramp	843	3feaf9db22d0e560	NONE	-
+state	ramp	844	3feb020c49ba5e35	NONE	-
+state	ramp	845	3feb0a3d70a3d70a	NONE	-
+state	ramp	846	3feb126e978d4fdf	NONE	-
+state	ramp	847	3feb1a9fbe76c8b4	NONE	-
+state	ramp	848	3feb22d0e5604189	NONE	-
+state	ramp	849	3feb2b020c49ba5e	NONE	-
+state	ramp	850	3feb333333333333	NONE	-
+state	ramp	851	3feb3b645a1cac08	NONE	-
+state	ramp	852	3feb4395810624dd	NONE	-
+state	ramp	853	3feb4bc6a7ef9db2	NONE	-
+state	ramp	854	3feb53f7ced91687	NONE	-
+state	ramp	855	3feb5c28f5c28f5c	NONE	-
+state	ramp	856	3feb645a1cac0831	NONE	-
+state	ramp	857	3feb6c8b43958106	NONE	-
+state	ramp	858	3feb74bc6a7ef9db	NONE	-
+state	ramp	859	3feb7ced916872b0	NONE	-
+state	ramp	860	3feb851eb851eb85	NONE	-
+state	ramp	861	3feb8d4fdf3b645a	NONE	-
+state	ramp	862	3feb95810624dd2f	NONE	-
+state	ramp	863	3feb9db22d0e5604	NONE	-
+state	ramp	864	3feba5e353f7ced9	NONE	-
+state	ramp	865	3febae147ae147ae	NONE	-
+state	ramp	866	3febb645a1cac083	NONE	-
+state	ramp	867	3febbe76c8b43958	NONE	-
+state	ramp	868	3febc6a7ef9db22d	NONE	-
+state	ramp	869	3febced916872b02	NONE	-
+state	ramp	870	3febd70a3d70a3d7	NONE	-
+state	ramp	871	3febdf3b645a1cac	NONE	-
+state	ramp	872	3febe76c8b439581	NONE	-
+state	ramp	873	3febef9db22d0e56	NONE	-
+state	ramp	874	3febf7ced916872b	NONE	-
+state	ramp	875	3fec000000000000	NONE	-
+state	ramp	876	3fec083126e978d5	NONE	-
+state	ramp	877	3fec10624dd2f1aa	NONE	-
+state	ramp	878	3fec189374bc6a7f	NONE	-
+state	ramp	879	3fec20c49ba5e354	NONE	-
+state	ramp	880	3fec28f5c28f5c29	NONE	-
+state	ramp	881	3fec3126e978d4fe	NONE	-
+state	ramp	882	3fec395810624dd3	NONE	-
+state	ramp	883	3fec4189374bc6a8	NONE	-
+state	ramp	884	3fec49ba5e353f7d	NONE	-
+state	ramp	885	3fec51eb851eb852	NONE	-
+state	ramp	886	3fec5a1cac083127	NONE	-
+state	ramp	887	3fec624dd2f1a9fc	NONE	-
+state	ramp	888	3fec6a7ef9db22d1	NONE	-
+state	ramp	889	3fec72b020c49ba6	NONE	-
+state	ramp	890	3fec7ae147ae147b	NONE	-
+state	ramp	891	3fec83126e978d50	NONE	-
+state	ramp	892	3fec8b4395810625	NONE	-
+state	ramp	893	3fec9374bc6a7efa	NONE	-
+state	ramp	894	3fec9ba5e353f7cf	NONE	-
+state	ramp	895	3feca3d70a3d70a4	NONE	-
+state	ramp	896	3fecac083126e979	NONE	-
+state	ramp	897	3fecb4395810624e	NONE	-
+state	ramp	898	3fecbc6a7ef9db23	NONE	-
+state	ramp	899	3fecc49ba5e353f8	NONE	-
+state	ramp	900	3feccccccccccccd	NONE	-
+state	ramp	901	3fecd4fdf3b645a2	NONE	-
+state	ramp	902	3fecdd2f1a9fbe77	NONE	-
+state	ramp	903	3fece5604189374c	NONE	-
+state	ramp	904	3feced916872b021	NONE	-
+state	ramp	905	3fecf5c28f5c28f6	NONE	-
+state	ramp	906	3fecfdf3b645a1cb	NONE	-
+state	ramp	907	3fed0624dd2f1aa0	NONE	-
+state	ramp	908	3fed0e5604189375	NONE	-
+state	ramp	909	3fed16872b020c4a	NONE	-
+state	ramp	910	3fed1eb851eb851f	NONE	-
+state	ramp	911	3fed26e978d4fdf4	NONE	-
+state	ramp	912	3fed2f1a9fbe76c9	NONE	-
+state	ramp	913	3fed374bc6a7ef9e	NONE	-
+state	ramp	914	3fed3f7ced916873	NONE	-
+state	ramp	915	3fed47ae147ae148	NONE	-
+state	ramp	916	3fed4fdf3b645a1d	NONE	-
+state	ramp	917	3fed5810624dd2f2	NONE	-
+state	ramp	918	3fed604189374bc7	NONE	-
+state	ramp	919	3fed6872b020c49c	NONE	-
+state	ramp	920	3fed70a3d70a3d71	NONE	-
+state	ramp	921	3fed78d4fdf3b646	NONE	-
+state	ramp	922	3fed810624dd2f1b	NONE	-
+state	ramp	923	3fed89374bc6a7f0	NONE	-
+state	ramp	924	3fed916872b020c5	NONE	-
+state	ramp	925	3fed99999999999a	NONE	-
+state	ramp	926	3feda1cac083126f	NONE	-
+state	ramp	927	3feda9fbe76c8b44	NONE	-
+state	ramp	928	3fedb22d0e560419	NONE	-
+state	ramp	929	3fedba5e353f7cee	NONE	-
+state	ramp	930	3fedc28f5c28f5c3	NONE	-
+state	ramp	931	3fedcac083126e98	NONE	-
+state	ramp	932	3fedd2f1a9fbe76d	NONE	-
+state	ramp	933	3feddb22d0e56042	NONE	-
+state	ramp	934	3fede353f7ced917	NONE	-
+state	ramp	935	3fedeb851eb851ec	NONE	-
+state	ramp	936	3fedf3b645a1cac1	NONE	-
+state	ramp	937	3fedfbe76c8b4396	NONE	-
+state	ramp	938	3fee04189374bc6b	NONE	-
+state	ramp	939	3fee0c49ba5e3540	NONE	-
+state	ramp	940	3fee147ae147ae15	NONE	-
+state	ramp	941	3fee1cac083126ea	NONE	-
+state	ramp	942	3fee24dd2f1a9fbf	NONE	-
+state	ramp	943	3fee2d0e56041894	NONE	-
+state	ramp	944	3fee353f7ced9169	NONE	-
+state	ramp	945	3fee3d70a3d70a3e	NONE	-
+state	ramp	946	3fee45a1cac08313	NONE	-
+state	ramp	947	3fee4dd2f1a9fbe8	NONE	-
+state	ramp	948	3fee5604189374bd	NONE	-
+state	ramp	949	3fee5e353f7ced92	NONE	-
+state	ramp	950	3fee666666666667	NONE	-
+state	ramp	951	3fee6e978d4fdf3c	NONE	-
+state	ramp	952	3fee76c8b4395811	NONE	-
+state	ramp	953	3fee7ef9db22d0e6	NONE	-
+state	ramp	954	3fee872b020c49bb	NONE	-
+state	ramp	955	3fee8f5c28f5c290	NONE	-
+state	ramp	956	3fee978d4fdf3b65	NONE	-
+state	ramp	957	3fee9fbe76c8b43a	NONE	-
+state	ramp	958	3feea7ef9db22d0f	NONE	-
+state	ramp	959	3feeb020c49ba5e4	NONE	-
+state	ramp	960	3feeb851eb851eb8	NONE	-
+state	ramp	961	3feec083126e978d	NONE	-
+state	ramp	962	3feec8b439581062	NONE	-
+state	ramp	963	3feed0e560418937	NONE	-
+state	ramp	964	3feed916872b020c	NONE	-
+state	ramp	965	3feee147ae147ae1	NONE	-
+state	ramp	966	3feee978d4fdf3b6	NONE	-
+state	ramp	967	3feef1a9fbe76c8b	NONE	-
+state	ramp	968	3feef9db22d0e560	NONE	-
+state	ramp	969	3fef020c49ba5e35	NONE	-
+state	ramp	970	3fef0a3d70a3d70a	NONE	-
+state	ramp	971	3fef126e978d4fdf	NONE	-
+state	ramp	972	3fef1a9fbe76c8b4	NONE	-
+state	ramp	973	3fef22d0e5604189	NONE	-
+state	ramp	974	3fef2b020c49ba5e	NONE	-
+state	ramp	975	3fef333333333333	NONE	-
+state	ramp	976	3fef3b645a1cac08	NONE	-
+state	ramp	977	3fef4395810624dd	NONE	-
+state	ramp	978	3fef4bc6a7ef9db2	NONE	-
+state	ramp	979	3fef53f7ced91687	NONE	-
+state	ramp	980	3fef5c28f5c28f5c	NONE	-
+state	ramp	981	3fef645a1cac0831	NONE	-
+state	ramp	982	3fef6c8b43958106	NONE	-
+state	ramp	983	3fef74bc6a7ef9db	NONE	-
+state	ramp	984	3fef7ced916872b0	NONE	-
+state	ramp	985	3fef851eb851eb85	NONE	-
+state	ramp	986	3fef8d4fdf3b645a	NONE	-
+state	ramp	987	3fef95810624dd2f	NONE	-
+state	ramp	988	3fef9db22d0e5604	NONE	-
+state	ramp	989	3fefa5e353f7ced9	NONE	-
+state	ramp	990	3fefae147ae147ae	NONE	-
+state	ramp	991	3fefb645a1cac083	NONE	-
+state	ramp	992	3fefbe76c8b43958	NONE	-
+state	ramp	993	3fefc6a7ef9db22d	NONE	-
+state	ramp	994	3fefced916872b02	NONE	-
+state	ramp	995	3fefd70a3d70a3d7	NONE	-
+state	ramp	996	3fefdf3b645a1cac	NONE	-
+state	ramp	997	3fefe76c8b439581	NONE	-
+state	ramp	998	3fefef9db22d0e56	NONE	-
+state	ramp	999	3feff7ced916872b	NONE	-
+state	ramp	1000	3ff0000000000000	NONE	-
+state	ramp	1001	3ff004189374bc6b	NONE	-
+state	ramp	1002	3ff0083126e978d5	NONE	-
+state	ramp	1003	3ff00c49ba5e3540	NONE	-
+state	ramp	1004	3ff010624dd2f1aa	NONE	-
+state	ramp	1005	3ff0147ae147ae15	NONE	-
+state	ramp	1006	3ff0189374bc6a7f	NONE	-
+state	ramp	1007	3ff01cac083126ea	NONE	-
+state	ramp	1008	3ff020c49ba5e354	NONE	-
+state	ramp	1009	3ff024dd2f1a9fbf	NONE	-
+state	ramp	1010	3ff028f5c28f5c29	NONE	-
+state	ramp	1011	3ff02d0e56041894	NONE	-
+state	ramp	1012	3ff03126e978d4fe	NONE	-
+state	ramp	1013	3ff0353f7ced9169	NONE	-
+state	ramp	1014	3ff0395810624dd3	NONE	-
+state	ramp	1015	3ff03d70a3d70a3e	NONE	-
+state	ramp	1016	3ff04189374bc6a8	NONE	-
+state	ramp	1017	3ff045a1cac08313	NONE	-
+state	ramp	1018	3ff049ba5e353f7d	NONE	-
+state	ramp	1019	3ff04dd2f1a9fbe8	NONE	-
+state	ramp	1020	3ff051eb851eb852	NONE	-
+state	ramp	1021	3ff05604189374bd	NONE	-
+state	ramp	1022	3ff05a1cac083127	NONE	-
+state	ramp	1023	3ff05e353f7ced92	NONE	-
+state	ramp	1024	3ff0624dd2f1a9fc	NONE	-
+state	ramp	1025	3ff0666666666666	NONE	-
+state	ramp	1026	3ff06a7ef9db22d1	NONE	-
+state	ramp	1027	3ff06e978d4fdf3b	NONE	-
+state	ramp	1028	3ff072b020c49ba6	NONE	-
+state	ramp	1029	3ff076c8b4395810	NONE	-
+state	ramp	1030	3ff07ae147ae147b	NONE	-
+state	ramp	1031	3ff07ef9db22d0e5	NONE	-
+state	ramp	1032	3ff083126e978d50	NONE	-
+state	ramp	1033	3ff0872b020c49ba	NONE	-
+state	ramp	1034	3ff08b4395810625	NONE	-
+state	ramp	1035	3ff08f5c28f5c28f	NONE	-
+state	ramp	1036	3ff09374bc6a7efa	NONE	-
+state	ramp	1037	3ff0978d4fdf3b64	NONE	-
+state	ramp	1038	3ff09ba5e353f7cf	NONE	-
+state	ramp	1039	3ff09fbe76c8b439	NONE	-
+state	ramp	1040	3ff0a3d70a3d70a4	NONE	-
+state	ramp	1041	3ff0a7ef9db22d0e	NONE	-
+state	ramp	1042	3ff0ac083126e979	NONE	-
+state	ramp	1043	3ff0b020c49ba5e3	NONE	-
+state	ramp	1044	3ff0b4395810624e	NONE	-
+state	ramp	1045	3ff0b851eb851eb8	NONE	-
+state	ramp	1046	3ff0bc6a7ef9db23	NONE	-
+state	ramp	1047	3ff0c083126e978d	NONE	-
+state	ramp	1048	3ff0c49ba5e353f8	NONE	-
+state	ramp	1049	3ff0c8b439581062	NONE	-
+state	ramp	1050	3ff0cccccccccccd	NONE	-
+state	ramp	1051	3ff0d0e560418937	NONE	-
+state	ramp	1052	3ff0d4fdf3b645a2	NONE	-
+state	ramp	1053	3ff0d916872b020c	NONE	-
+state	ramp	1054	3ff0dd2f1a9fbe77	NONE	-
+state	ramp	1055	3ff0e147ae147ae1	NONE	-
+state	ramp	1056	3ff0e5604189374c	NONE	-
+state	ramp	1057	3ff0e978d4fdf3b6	NONE	-
+state	ramp	1058	3ff0ed916872b021	NONE	-
+state	ramp	1059	3ff0f1a9fbe76c8b	NONE	-
+state	ramp	1060	3ff0f5c28f5c28f6	NONE	-
+state	ramp	1061	3ff0f9db22d0e560	NONE	-
+state	ramp	1062	3ff0fdf3b645a1cb	NONE	-
+state	ramp	1063	3ff1020c49ba5e35	NONE	-
+state	ramp	1064	3ff10624dd2f1aa0	NONE	-
+state	ramp	1065	3ff10a3d70a3d70a	NONE	-
+state	ramp	1066	3ff10e5604189375	NONE	-
+state	ramp	1067	3ff1126e978d4fdf	NONE	-
+state	ramp	1068	3ff116872b020c4a	NONE	-
+state	ramp	1069	3ff11a9fbe76c8b4	NONE	-
+state	ramp	1070	3ff11eb851eb851f	NONE	-
+state	ramp	1071	3ff122d0e5604189	NONE	-
+state	ramp	1072	3ff126e978d4fdf4	NONE	-
+state	ramp	1073	3ff12b020c49ba5e	NONE	-
+state	ramp	1074	3ff12f1a9fbe76c9	NONE	-
+state	ramp	1075	3ff1333333333333	NONE	-
+state	ramp	1076	3ff1374bc6a7ef9e	NONE	-
+state	ramp	1077	3ff13b645a1cac08	NONE	-
+state	ramp	1078	3ff13f7ced916873	NONE	-
+state	ramp	1079	3ff14395810624dd	NONE	-
+state	ramp	1080	3ff147ae147ae148	NONE	-
+state	ramp	1081	3ff14bc6a7ef9db2	NONE	-
+state	ramp	1082	3ff14fdf3b645a1d	NONE	-
+state	ramp	1083	3ff153f7ced91687	NONE	-
+state	ramp	1084	3ff15810624dd2f2	NONE	-
+state	ramp	1085	3ff15c28f5c28f5c	NONE	-
+state	ramp	1086	3ff1604189374bc7	NONE	-
+state	ramp	1087	3ff1645a1cac0831	NONE	-
+state	ramp	1088	3ff16872b020c49c	NONE	-
+state	ramp	1089	3ff16c8b43958106	NONE	-
+state	ramp	1090	3ff170a3d70a3d71	NONE	-
+state	ramp	1091	3ff174bc6a7ef9db	NONE	-
+state	ramp	1092	3ff178d4fdf3b646	NONE	-
+state	ramp	1093	3ff17ced916872b0	NONE	-
+state	ramp	1094	3ff1810624dd2f1b	NONE	-
+state	ramp	1095	3ff1851eb851eb85	NONE	-
+state	ramp	1096	3ff189374bc6a7f0	NONE	-
+state	ramp	1097	3ff18d4fdf3b645a	NONE	-
+state	ramp	1098	3ff1916872b020c5	NONE	-
+state	ramp	1099	3ff195810624dd2f	NONE	-
+state	ramp	1100	3ff199999999999a	NONE	-
+state	ramp	1101	3ff19db22d0e5604	NONE	-
+state	ramp	1102	3ff1a1cac083126f	NONE	-
+state	ramp	1103	3ff1a5e353f7ced9	NONE	-
+state	ramp	1104	3ff1a9fbe76c8b44	NONE	-
+state	ramp	1105	3ff1ae147ae147ae	NONE	-
+state	ramp	1106	3ff1b22d0e560419	NONE	-
+state	ramp	1107	3ff1b645a1cac083	NONE	-
+state	ramp	1108	3ff1ba5e353f7cee	NONE	-
+state	ramp	1109	3ff1be76c8b43958	NONE	-
+state	ramp	1110	3ff1c28f5c28f5c3	NONE	-
+state	ramp	1111	3ff1c6a7ef9db22d	NONE	-
+state	ramp	1112	3ff1cac083126e98	NONE	-
+state	ramp	1113	3ff1ced916872b02	NONE	-
+state	ramp	1114	3ff1d2f1a9fbe76d	NONE	-
+state	ramp	1115	3ff1d70a3d70a3d7	NONE	-
+state	ramp	1116	3ff1db22d0e56042	NONE	-
+state	ramp	1117	3ff1df3b645a1cac	NONE	-
+state	ramp	1118	3ff1e353f7ced917	NONE	-
+state	ramp	1119	3ff1e76c8b439581	NONE	-
+state	ramp	1120	3ff1eb851eb851ec	NONE	-
+state	ramp	1121	3ff1ef9db22d0e56	NONE	-
+state	ramp	1122	3ff1f3b645a1cac1	NONE	-
+state	ramp	1123	3ff1f7ced916872b	NONE	-
+state	ramp	1124	3ff1fbe76c8b4396	NONE	-
+state	ramp	1125	3ff2000000000000	NONE	-
+state	ramp	1126	3ff204189374bc6b	NONE	-
+state	ramp	1127	3ff2083126e978d5	NONE	-
+state	ramp	1128	3ff20c49ba5e3540	NONE	-
+state	ramp	1129	3ff210624dd2f1aa	NONE	-
+state	ramp	1130	3ff2147ae147ae15	NONE	-
+state	ramp	1131	3ff2189374bc6a7f	NONE	-
+state	ramp	1132	3ff21cac083126ea	NONE	-
+state	ramp	1133	3ff220c49ba5e354	NONE	-
+state	ramp	1134	3ff224dd2f1a9fbf	NONE	-
+state	ramp	1135	3ff228f5c28f5c29	NONE	-
+state	ramp	1136	3ff22d0e56041894	NONE	-
+state	ramp	1137	3ff23126e978d4fe	NONE	-
+state	ramp	1138	3ff2353f7ced9169	NONE	-
+state	ramp	1139	3ff2395810624dd3	NONE	-
+state	ramp	1140	3ff23d70a3d70a3e	NONE	-
+state	ramp	1141	3ff24189374bc6a8	NONE	-
+state	ramp	1142	3ff245a1cac08313	NONE	-
+state	ramp	1143	3ff249ba5e353f7d	NONE	-
+state	ramp	1144	3ff24dd2f1a9fbe8	NONE	-
+state	ramp	1145	3ff251eb851eb852	NONE	-
+state	ramp	1146	3ff25604189374bd	NONE	-
+state	ramp	1147	3ff25a1cac083127	NONE	-
+state	ramp	1148	3ff25e353f7ced92	NONE	-
+state	ramp	1149	3ff2624dd2f1a9fc	NONE	-
+state	ramp	1150	3ff2666666666667	NONE	-
+state	ramp	1151	3ff26a7ef9db22d1	NONE	-
+state	ramp	1152	3ff26e978d4fdf3c	NONE	-
+state	ramp	1153	3ff272b020c49ba6	NONE	-
+state	ramp	1154	3ff276c8b4395810	NONE	-
+state	ramp	1155	3ff27ae147ae147b	NONE	-
+state	ramp	1156	3ff27ef9db22d0e5	NONE	-
+state	ramp	1157	3ff283126e978d50	NONE	-
+state	ramp	1158	3ff2872b020c49ba	NONE	-
+state	ramp	1159	3ff28b4395810625	NONE	-
+state	ramp	1160	3ff28f5c28f5c28f	NONE	-
+state	ramp	1161	3ff29374bc6a7efa	NONE	-
+state	ramp	1162	3ff2978d4fdf3b64	NONE	-
+state	ramp	1163	3ff29ba5e353f7cf	NONE	-
+state	ramp	1164	3ff29fbe76c8b439	NONE	-
+state	ramp	1165	3ff2a3d70a3d70a4	NONE	-
+state	ramp	1166	3ff2a7ef9db22d0e	NONE	-
+state	ramp	1167	3ff2ac083126e979	NONE	-
+state	ramp	1168	3ff2b020c49ba5e3	NONE	-
+state	ramp	1169	3ff2b4395810624e	NONE	-
+state	ramp	1170	3ff2b851eb851eb8	NONE	-
+state	ramp	1171	3ff2bc6a7ef9db23	NONE	-
+state	ramp	1172	3ff2c083126e978d	NONE	-
+state	ramp	1173	3ff2c49ba5e353f8	NONE	-
+state	ramp	1174	3ff2c8b439581062	NONE	-
+state	ramp	1175	3ff2cccccccccccd	NONE	-
+state	ramp	1176	3ff2d0e560418937	NONE	-
+state	ramp	1177	3ff2d4fdf3b645a2	NONE	-
+state	ramp	1178	3ff2d916872b020c	NONE	-
+state	ramp	1179	3ff2dd2f1a9fbe77	NONE	-
+state	ramp	1180	3ff2e147ae147ae1	NONE	-
+state	ramp	1181	3ff2e5604189374c	NONE	-
+state	ramp	1182	3ff2e978d4fdf3b6	NONE	-
+state	ramp	1183	3ff2ed916872b021	NONE	-
+state	ramp	1184	3ff2f1a9fbe76c8b	NONE	-
+state	ramp	1185	3ff2f5c28f5c28f6	NONE	-
+state	ramp	1186	3ff2f9db22d0e560	NONE	-
+state	ramp	1187	3ff2fdf3b645a1cb	NONE	-
+state	ramp	1188	3ff3020c49ba5e35	NONE	-
+state	ramp	1189	3ff30624dd2f1aa0	NONE	-
+state	ramp	1190	3ff30a3d70a3d70a	NONE	-
+state	ramp	1191	3ff30e5604189375	NONE	-
+state	ramp	1192	3ff3126e978d4fdf	NONE	-
+state	ramp	1193	3ff316872b020c4a	NONE	-
+state	ramp	1194	3ff31a9fbe76c8b4	NONE	-
+state	ramp	1195	3ff31eb851eb851f	NONE	-
+state	ramp	1196	3ff322d0e5604189	NONE	-
+state	ramp	1197	3ff326e978d4fdf4	NONE	-
+state	ramp	1198	3ff32b020c49ba5e	NONE	-
+state	ramp	1199	3ff32f1a9fbe76c9	NONE	-
+state	ramp	1200	3ff3333333333333	NONE	-
+state	ramp	1201	3ff3374bc6a7ef9e	NONE	-
+state	ramp	1202	3ff33b645a1cac08	NONE	-
+state	ramp	1203	3ff33f7ced916873	NONE	-
+state	ramp	1204	3ff34395810624dd	NONE	-
+state	ramp	1205	3ff347ae147ae148	NONE	-
+state	ramp	1206	3ff34bc6a7ef9db2	NONE	-
+state	ramp	1207	3ff34fdf3b645a1d	NONE	-
+state	ramp	1208	3ff353f7ced91687	NONE	-
+state	ramp	1209	3ff35810624dd2f2	NONE	-
+state	ramp	1210	3ff35c28f5c28f5c	NONE	-
+state	ramp	1211	3ff3604189374bc7	NONE	-
+state	ramp	1212	3ff3645a1cac0831	NONE	-
+state	ramp	1213	3ff36872b020c49c	NONE	-
+state	ramp	1214	3ff36c8b43958106	NONE	-
+state	ramp	1215	3ff370a3d70a3d71	NONE	-
+state	ramp	1216	3ff374bc6a7ef9db	NONE	-
+state	ramp	1217	3ff378d4fdf3b646	NONE	-
+state	ramp	1218	3ff37ced916872b0	NONE	-
+state	ramp	1219	3ff3810624dd2f1b	NONE	-
+state	ramp	1220	3ff3851eb851eb85	NONE	-
+state	ramp	1221	3ff389374bc6a7f0	NONE	-
+state	ramp	1222	3ff38d4fdf3b645a	NONE	-
+state	ramp	1223	3ff3916872b020c5	NONE	-
+state	ramp	1224	3ff395810624dd2f	NONE	-
+state	ramp	1225	3ff399999999999a	NONE	-
+state	ramp	1226	3ff39db22d0e5604	NONE	-
+state	ramp	1227	3ff3a1cac083126f	NONE	-
+state	ramp	1228	3ff3a5e353f7ced9	NONE	-
+state	ramp	1229	3ff3a9fbe76c8b44	NONE	-
+state	ramp	1230	3ff3ae147ae147ae	NONE	-
+state	ramp	1231	3ff3b22d0e560419	NONE	-
+state	ramp	1232	3ff3b645a1cac083	NONE	-
+state	ramp	1233	3ff3ba5e353f7cee	NONE	-
+state	ramp	1234	3ff3be76c8b43958	NONE	-
+state	ramp	1235	3ff3c28f5c28f5c3	NONE	-
+state	ramp	1236	3ff3c6a7ef9db22d	NONE	-
+state	ramp	1237	3ff3cac083126e98	NONE	-
+state	ramp	1238	3ff3ced916872b02	NONE	-
+state	ramp	1239	3ff3d2f1a9fbe76d	NONE	-
+state	ramp	1240	3ff3d70a3d70a3d7	NONE	-
+state	ramp	1241	3ff3db22d0e56042	NONE	-
+state	ramp	1242	3ff3df3b645a1cac	NONE	-
+state	ramp	1243	3ff3e353f7ced917	NONE	-
+state	ramp	1244	3ff3e76c8b439581	NONE	-
+state	ramp	1245	3ff3eb851eb851ec	NONE	-
+state	ramp	1246	3ff3ef9db22d0e56	NONE	-
+state	ramp	1247	3ff3f3b645a1cac1	NONE	-
+state	ramp	1248	3ff3f7ced916872b	NONE	-
+state	ramp	1249	3ff3fbe76c8b4396	NONE	-
+state	ramp	1250	3ff4000000000000	NONE	-
+state	ramp	1251	3ff404189374bc6b	NONE	-
+state	ramp	1252	3ff4083126e978d5	NONE	-
+state	ramp	1253	3ff40c49ba5e3540	NONE	-
+state	ramp	1254	3ff410624dd2f1aa	NONE	-
+state	ramp	1255	3ff4147ae147ae15	NONE	-
+state	ramp	1256	3ff4189374bc6a7f	NONE	-
+state	ramp	1257	3ff41cac083126ea	NONE	-
+state	ramp	1258	3ff420c49ba5e354	NONE	-
+state	ramp	1259	3ff424dd2f1a9fbf	NONE	-
+state	ramp	1260	3ff428f5c28f5c29	NONE	-
+state	ramp	1261	3ff42d0e56041894	NONE	-
+state	ramp	1262	3ff43126e978d4fe	NONE	-
+state	ramp	1263	3ff4353f7ced9169	NONE	-
+state	ramp	1264	3ff4395810624dd3	NONE	-
+state	ramp	1265	3ff43d70a3d70a3e	NONE	-
+state	ramp	1266	3ff44189374bc6a8	NONE	-
+state	ramp	1267	3ff445a1cac08313	NONE	-
+state	ramp	1268	3ff449ba5e353f7d	NONE	-
+state	ramp	1269	3ff44dd2f1a9fbe8	NONE	-
+state	ramp	1270	3ff451eb851eb852	NONE	-
+state	ramp	1271	3ff45604189374bd	NONE	-
+state	ramp	1272	3ff45a1cac083127	NONE	-
+state	ramp	1273	3ff45e353f7ced92	NONE	-
+state	ramp	1274	3ff4624dd2f1a9fc	NONE	-
+state	ramp	1275	3ff4666666666667	NONE	-
+state	ramp	1276	3ff46a7ef9db22d1	NONE	-
+state	ramp	1277	3ff46e978d4fdf3c	NONE	-
+state	ramp	1278	3ff472b020c49ba6	NONE	-
+state	ramp	1279	3ff476c8b4395811	NONE	-
+state	ramp	1280	3ff47ae147ae147b	NONE	-
+state	ramp	1281	3ff47ef9db22d0e5	NONE	-
+state	ramp	1282	3ff483126e978d50	NONE	-
+state	ramp	1283	3ff4872b020c49ba	NONE	-
+state	ramp	1284	3ff48b4395810625	NONE	-
+state	ramp	1285	3ff48f5c28f5c28f	NONE	-
+state	ramp	1286	3ff49374bc6a7efa	NONE	-
+state	ramp	1287	3ff4978d4fdf3b64	NONE	-
+state	ramp	1288	3ff49ba5e353f7cf	NONE	-
+state	ramp	1289	3ff49fbe76c8b439	NONE	-
+state	ramp	1290	3ff4a3d70a3d70a4	NONE	-
+state	ramp	1291	3ff4a7ef9db22d0e	NONE	-
+state	ramp	1292	3ff4ac083126e979	NONE	-
+state	ramp	1293	3ff4b020c49ba5e3	NONE	-
+state	ramp	1294	3ff4b4395810624e	NONE	-
+state	ramp	1295	3ff4b851eb851eb8	NONE	-
+state	ramp	1296	3ff4bc6a7ef9db23	NONE	-
+state	ramp	1297	3ff4c083126e978d	NONE	-
+state	ramp	1298	3ff4c49ba5e353f8	NONE	-
+state	ramp	1299	3ff4c8b439581062	NONE	-
+state	ramp	1300	3ff4cccccccccccd	NONE	-
+state	ramp	1301	3ff4d0e560418937	NONE	-
+state	ramp	1302	3ff4d4fdf3b645a2	NONE	-
+state	ramp	1303	3ff4d916872b020c	NONE	-
+state	ramp	1304	3ff4dd2f1a9fbe77	NONE	-
+state	ramp	1305	3ff4e147ae147ae1	NONE	-
+state	ramp	1306	3ff4e5604189374c	NONE	-
+state	ramp	1307	3ff4e978d4fdf3b6	NONE	-
+state	ramp	1308	3ff4ed916872b021	NONE	-
+state	ramp	1309	3ff4f1a9fbe76c8b	NONE	-
+state	ramp	1310	3ff4f5c28f5c28f6	NONE	-
+state	ramp	1311	3ff4f9db22d0e560	NONE	-
+state	ramp	1312	3ff4fdf3b645a1cb	NONE	-
+state	ramp	1313	3ff5020c49ba5e35	NONE	-
+state	ramp	1314	3ff50624dd2f1aa0	NONE	-
+state	ramp	1315	3ff50a3d70a3d70a	NONE	-
+state	ramp	1316	3ff50e5604189375	NONE	-
+state	ramp	1317	3ff5126e978d4fdf	NONE	-
+state	ramp	1318	3ff516872b020c4a	NONE	-
+state	ramp	1319	3ff51a9fbe76c8b4	NONE	-
+state	ramp	1320	3ff51eb851eb851f	NONE	-
+state	ramp	1321	3ff522d0e5604189	NONE	-
+state	ramp	1322	3ff526e978d4fdf4	NONE	-
+state	ramp	1323	3ff52b020c49ba5e	NONE	-
+state	ramp	1324	3ff52f1a9fbe76c9	NONE	-
+state	ramp	1325	3ff5333333333333	NONE	-
+state	ramp	1326	3ff5374bc6a7ef9e	NONE	-
+state	ramp	1327	3ff53b645a1cac08	NONE	-
+state	ramp	1328	3ff53f7ced916873	NONE	-
+state	ramp	1329	3ff54395810624dd	NONE	-
+state	ramp	1330	3ff547ae147ae148	NONE	-
+state	ramp	1331	3ff54bc6a7ef9db2	NONE	-
+state	ramp	1332	3ff54fdf3b645a1d	NONE	-
+state	ramp	1333	3ff553f7ced91687	NONE	-
+state	ramp	1334	3ff55810624dd2f2	NONE	-
+state	ramp	1335	3ff55c28f5c28f5c	NONE	-
+state	ramp	1336	3ff5604189374bc7	NONE	-
+state	ramp	1337	3ff5645a1cac0831	NONE	-
+state	ramp	1338	3ff56872b020c49c	NONE	-
+state	ramp	1339	3ff56c8b43958106	NONE	-
+state	ramp	1340	3ff570a3d70a3d71	NONE	-
+state	ramp	1341	3ff574bc6a7ef9db	NONE	-
+state	ramp	1342	3ff578d4fdf3b646	NONE	-
+state	ramp	1343	3ff57ced916872b0	NONE	-
+state	ramp	1344	3ff5810624dd2f1b	NONE	-
+state	ramp	1345	3ff5851eb851eb85	NONE	-
+state	ramp	1346	3ff589374bc6a7f0	NONE	-
+state	ramp	1347	3ff58d4fdf3b645a	NONE	-
+state	ramp	1348	3ff5916872b020c5	NONE	-
+state	ramp	1349	3ff595810624dd2f	NONE	-
+state	ramp	1350	3ff599999999999a	NONE	-
+state	ramp	1351	3ff59db22d0e5604	NONE	-
+state	ramp	1352	3ff5a1cac083126f	NONE	-
+state	ramp	1353	3ff5a5e353f7ced9	NONE	-
+state	ramp	1354	3ff5a9fbe76c8b44	NONE	-
+state	ramp	1355	3ff5ae147ae147ae	NONE	-
+state	ramp	1356	3ff5b22d0e560419	NONE	-
+state	ramp	1357	3ff5b645a1cac083	NONE	-
+state	ramp	1358	3ff5ba5e353f7cee	NONE	-
+state	ramp	1359	3ff5be76c8b43958	NONE	-
+state	ramp	1360	3ff5c28f5c28f5c3	NONE	-
+state	ramp	1361	3ff5c6a7ef9db22d	NONE	-
+state	ramp	1362	3ff5cac083126e98	NONE	-
+state	ramp	1363	3ff5ced916872b02	NONE	-
+state	ramp	1364	3ff5d2f1a9fbe76d	NONE	-
+state	ramp	1365	3ff5d70a3d70a3d7	NONE	-
+state	ramp	1366	3ff5db22d0e56042	NONE	-
+state	ramp	1367	3ff5df3b645a1cac	NONE	-
+state	ramp	1368	3ff5e353f7ced917	NONE	-
+state	ramp	1369	3ff5e76c8b439581	NONE	-
+state	ramp	1370	3ff5eb851eb851ec	NONE	-
+state	ramp	1371	3ff5ef9db22d0e56	NONE	-
+state	ramp	1372	3ff5f3b645a1cac1	NONE	-
+state	ramp	1373	3ff5f7ced916872b	NONE	-
+state	ramp	1374	3ff5fbe76c8b4396	NONE	-
+state	ramp	1375	3ff6000000000000	NONE	-
+state	ramp	1376	3ff604189374bc6b	NONE	-
+state	ramp	1377	3ff6083126e978d5	NONE	-
+state	ramp	1378	3ff60c49ba5e3540	NONE	-
+state	ramp	1379	3ff610624dd2f1aa	NONE	-
+state	ramp	1380	3ff6147ae147ae15	NONE	-
+state	ramp	1381	3ff6189374bc6a7f	NONE	-
+state	ramp	1382	3ff61cac083126ea	NONE	-
+state	ramp	1383	3ff620c49ba5e354	NONE	-
+state	ramp	1384	3ff624dd2f1a9fbf	NONE	-
+state	ramp	1385	3ff628f5c28f5c29	NONE	-
+state	ramp	1386	3ff62d0e56041894	NONE	-
+state	ramp	1387	3ff63126e978d4fe	NONE	-
+state	ramp	1388	3ff6353f7ced9169	NONE	-
+state	ramp	1389	3ff6395810624dd3	NONE	-
+state	ramp	1390	3ff63d70a3d70a3e	NONE	-
+state	ramp	1391	3ff64189374bc6a8	NONE	-
+state	ramp	1392	3ff645a1cac08313	NONE	-
+state	ramp	1393	3ff649ba5e353f7d	NONE	-
+state	ramp	1394	3ff64dd2f1a9fbe8	NONE	-
+state	ramp	1395	3ff651eb851eb852	NONE	-
+state	ramp	1396	3ff65604189374bd	NONE	-
+state	ramp	1397	3ff65a1cac083127	NONE	-
+state	ramp	1398	3ff65e353f7ced92	NONE	-
+state	ramp	1399	3ff6624dd2f1a9fc	NONE	-
+state	ramp	1400	3ff6666666666667	NONE	-
+region	ramp	1	160	false	1	260
+region	ramp	161	460	true	61	560
+region	ramp	461	760	true	361	860
+region	ramp	761	1060	true	661	1160
+region	ramp	1061	1360	true	961	1460
+region	ramp	1361	1447	true	1261	1547
+region	ramp	1448	1747	false	1348	1847
+region	ramp	1748	2000	false	1648	2000
+digest	ramp	c1c22e5f1040d0d1
+loci	gap	1000	1-200,300-700,702-760
+state	gap	190	3ff0000000000000	NONE	-
+state	gap	310	3ff0000000000000	NONE	-
+state	gap	705	3fe999999999999a	NONE	-
+region	gap	1	152	false	1	252
+region	gap	153	200	true	53	300
+region	gap	300	347	true	200	447
+region	gap	348	647	false	248	747
+region	gap	648	700	false	548	800
+region	gap	702	741	true	602	841
+region	gap	742	760	false	642	860
+digest	gap	e4dab94a2df71992
+loci	alternate	1000	1-1000
+state	alternate	100	3ff0000000000000	NONE	-
+state	alternate	400	3ff0000000000000	NONE	-
+state	alternate	700	3ff0000000000000	NONE	-
+region	alternate	1	62	false	1	162
+region	alternate	63	137	true	1	237
+region	alternate	138	362	false	38	462
+region	alternate	363	437	true	263	537
+region	alternate	438	662	false	338	762
+region	alternate	663	737	true	563	837
+region	alternate	738	1000	false	638	1000
+digest	alternate	bcaecaa9a4a9d9a2
+loci	hq_soft_clips	1000	1-1000
+state	hq_soft_clips	20	3fd3333333333333	HQ	4062c00000000000
+state	hq_soft_clips	500	3fe0000000000000	HQ	401f99999999999a
+state	hq_soft_clips	800	0000000000000000	HQ	4024000000000000
+state	hq_soft_clips	990	3f947ae147ae147b	HQ	401a000000000000
+region	hq_soft_clips	1	70	true	1	170
+region	hq_soft_clips	71	370	false	1	470
+region	hq_soft_clips	371	449	false	271	549
+region	hq_soft_clips	450	550	true	350	650
+region	hq_soft_clips	551	850	false	451	950
+region	hq_soft_clips	851	964	false	751	1000
+region	hq_soft_clips	965	1000	true	865	1000
+digest	hq_soft_clips	6746f0abb207a257
+loci	random	20000	1-6000,6050-6060,6062-6062,6200-14000,19900-20000
+state	random	117	3fc081d377b7bde4	NONE	-
+state	random	145	3fee9b747b708e3c	HQ	405340672e8df44f
+state	random	150	3fc09f24fbaae4d4	NONE	-
+state	random	162	3fe8f63aee221706	HQ	4048c84b9d4f448a
+state	random	166	3fe4b024615b5de6	NONE	-
+state	random	201	3fecb1988a7056f8	NONE	-
+state	random	234	3fb727f4259189f8	NONE	-
+state	random	266	3fd80cd94d794de2	HQ	405b47f9ce3400e4
+state	random	385	3fecdabe499dda1a	NONE	-
+state	random	394	3fecc32831037a11	NONE	-
+state	random	461	3f9ae50695b643a0	HQ	4056a72cce32ce6c
+state	random	532	3feb407e19307c65	NONE	-
+state	random	575	3fd310884170abe2	HQ	4054b58087c8a1be
+state	random	576	3fe517ced1f7bb99	NONE	-
+state	random	592	3fe42ee25bbaffe1	HQ	4052e72689c3b642
+state	random	659	3fcbfb01d75dc0c8	NONE	-
+state	random	665	3fe7bc0b2c36273a	NONE	-
+state	random	674	3fd9a137efda8cd2	NONE	-
+state	random	797	3fc44f0973a20494	NONE	-
+state	random	866	3fceb771d3b96388	NONE	-
+state	random	880	3fcaaf8d61ae66a8	NONE	-
+state	random	921	3fe13d63fdc3d5bf	NONE	-
+state	random	958	3fd40cad10717a8a	HQ	405cc4a75a93c26c
+state	random	1035	3fe125213c7ef826	NONE	-
+state	random	1060	3fed4903cc29c1b1	NONE	-
+state	random	1088	3fc3e659167ebd9c	NONE	-
+state	random	1119	3fe8817d86cc172b	NONE	-
+state	random	1169	3fe6860391c6f716	NONE	-
+state	random	1181	3fe4819970a0b66e	NONE	-
+state	random	1299	3fc7472e6db55324	NONE	-
+state	random	1318	3fe7fc1636e118b9	NONE	-
+state	random	1369	3fddcca22511d144	NONE	-
+state	random	1421	3fe81f3305000f22	HQ	4036992ed25f253c
+state	random	1447	3fdf34d6b6dc221e	NONE	-
+state	random	1554	3fd2d47c0170bfc0	NONE	-
+state	random	1565	3fcf02149708a128	NONE	-
+state	random	1576	3fbb0341fda19068	NONE	-
+state	random	1618	3fe9aeea5e91b8e2	NONE	-
+state	random	1648	3fd53849681696d6	NONE	-
+state	random	1783	3fe11415b4c52bc3	NONE	-
+state	random	2001	3fd5ad0b771098da	NONE	-
+state	random	2008	3fe79fa246174890	NONE	-
+state	random	2065	3fed7ac402913c52	HQ	402d2c2cebf5e740
+state	random	2163	3fd346c538ddf848	NONE	-
+state	random	2211	3fe7188466503a7b	NONE	-
+state	random	2339	3feb6115deb79aa1	NONE	-
+state	random	2364	3fd711cc0fe7b386	NONE	-
+state	random	2430	3fe961cf733bddb6	NONE	-
+state	random	2449	3fae4aab0563c420	NONE	-
+state	random	2469	3fe84ad0bab4bdad	NONE	-
+state	random	2476	3fd1d56ec987889e	NONE	-
+state	random	2540	3fdea7ee5bb4a5ea	NONE	-
+state	random	2610	3fedf80d34f542a6	HQ	401000d1515774a6
+state	random	2678	3fd2cff1ce80e50c	NONE	-
+state	random	2726	3fea3323ebfb8f14	NONE	-
+state	random	2796	3fef9c578612d1ca	HQ	4047bda955daa81f
+state	random	2864	3fcc48279c0289c0	NONE	-
+state	random	2910	3fdbafacf95d2a76	NONE	-
+state	random	2923	3fd5c078fcd526e6	NONE	-
+state	random	2966	3fedb48a7d004952	NONE	-
+state	random	3016	3fea9ed567b1179a	NONE	-
+state	random	3042	3fed57c29ff44d3c	HQ	4049eb3bd54b1792
+state	random	3069	3f7b0578c0e9c980	NONE	-
+state	random	3117	3fe7fa46e36a0b2c	HQ	404fc783d0712fd0
+state	random	3157	3fd007b02d04669e	NONE	-
+state	random	3195	3fe0fe26b358cf0b	NONE	-
+state	random	3227	3fc6bcdce2a80f84	NONE	-
+state	random	3247	3fe475ada1c08736	HQ	40484e698654f251
+state	random	3289	3f9fde6f175acc60	NONE	-
+state	random	3308	3fcd9dfac8c6a6a8	NONE	-
+state	random	3392	3fe52d3c59ccb1ea	NONE	-
+state	random	3396	3fdfe177dc1164be	NONE	-
+state	random	3411	3fd9e2c39e482d5c	NONE	-
+state	random	3424	3fe28ee30947c61c	NONE	-
+state	random	3466	3fe0dd05a36cc095	NONE	-
+state	random	3484	3fd3d296e3479428	NONE	-
+state	random	3517	3fdc914cb96874b2	NONE	-
+state	random	3601	3f856fef2abec500	NONE	-
+state	random	3637	3fdb9f352ceee036	NONE	-
+state	random	3654	3fd7aa3f1efe141a	NONE	-
+state	random	3672	3fe76f2a8637341c	NONE	-
+state	random	3680	3fd3d27bdbebf9ce	NONE	-
+state	random	3742	3fee5d2230ca2bba	NONE	-
+state	random	3743	3fde511491508802	NONE	-
+state	random	3922	3fc4ffcab6acaa0c	NONE	-
+state	random	3935	3fe5379ac3057047	NONE	-
+state	random	4067	3fdb436b75eed43a	NONE	-
+state	random	4071	3fefa533c11a7d49	NONE	-
+state	random	4079	3fee9f771ea15dca	HQ	4031bc4947b848fa
+state	random	4082	3fe11bd155982aea	NONE	-
+state	random	4106	3fecadf70376c7ec	NONE	-
+state	random	4274	3fdf55a7c7e9a2e0	HQ	40545f9daf29a8a2
+state	random	4280	3fd7a3bb243d87c8	NONE	-
+state	random	4298	3fe9454000b4c789	NONE	-
+state	random	4347	3fefe0ceb594c001	NONE	-
+state	random	4437	3f9a71b8474debe0	NONE	-
+state	random	4549	3fad052549924510	NONE	-
+state	random	4558	3f9d16526691f680	HQ	4054660ba5fffb37
+state	random	4684	3fedaa7f0c534705	NONE	-
+state	random	4745	3fe8be9a50d51d40	HQ	405685f84e19781d
+state	random	4890	3feab2498a1903bf	HQ	404459a2de5ff32e
+state	random	4985	3fc5c72e8e2014f4	NONE	-
+state	random	5109	3feaad225279159f	NONE	-
+state	random	5133	3fe709ab19db52b5	NONE	-
+state	random	5149	3f9662f2d8fb0340	NONE	-
+state	random	5159	3fea55e3f2c6174b	NONE	-
+state	random	5162	3fb16f6d0fad2088	NONE	-
+state	random	5180	3fc302ec6f94b738	NONE	-
+state	random	5185	3fe131899f707232	NONE	-
+state	random	5277	3fe987e1fc6a40b2	NONE	-
+state	random	5349	3fe27a7b8d407b7b	HQ	405423d95fd8d99a
+state	random	5354	3fb8dc9a9d0061b0	NONE	-
+state	random	5389	3fecc3bf9f0f73ea	HQ	4055514d6ae0b2e3
+state	random	5394	3feed55afc3e4650	HQ	4031c492668dc5bf
+state	random	5395	3fc2ac116e8aa67c	NONE	-
+state	random	5503	3fd367dd39bb2cf6	NONE	-
+state	random	5716	3fdeecbb53b006a4	HQ	402e1780d10f71f0
+state	random	5773	3fb46dc216d6e1e0	HQ	402e799cd48c9f1e
+state	random	5780	3fe13d659b02af89	NONE	-
+state	random	5996	3fdf922bbb4503f4	HQ	403297d2829fd234
+state	random	6274	3feb383dff9fd2f2	NONE	-
+state	random	6341	3fa2f67376136570	NONE	-
+state	random	6384	3fc619d8c5d94070	HQ	405a07a059135cb2
+state	random	6418	3f897645854ec200	NONE	-
+state	random	6440	3fac8e356d2aff20	NONE	-
+state	random	6547	3fdf457ecb216828	NONE	-
+state	random	6605	3fddbcd00981f6aa	NONE	-
+state	random	6622	3fbc53a1b813a9c8	NONE	-
+state	random	6681	3fec9dba76377f44	NONE	-
+state	random	6712	3fe35a4a4be1c15c	NONE	-
+state	random	6771	3fe4b6dd7ea0eada	HQ	405846efbab4f48c
+state	random	6806	3fde51c597e29da6	NONE	-
+state	random	6821	3feb0505e7f1fdf3	NONE	-
+state	random	6841	3fe87fb52eb30b7d	NONE	-
+state	random	6855	3fcd5bf59a1ef970	NONE	-
+state	random	6898	3fdbfb6332e4e5a8	NONE	-
+state	random	6919	3fed6b448a5438c4	HQ	401d420fcec3e21c
+state	random	6974	3fefd60e454d7ed5	NONE	-
+state	random	6984	3fdb602ad0a7e3fe	HQ	4033f9a98608e61b
+state	random	6999	3fee86e793e1c6f4	NONE	-
+state	random	7024	3fb9cf25aa8b9208	NONE	-
+state	random	7069	3fd3cec4363800c8	NONE	-
+state	random	7084	3fea3d3a4018c60f	NONE	-
+state	random	7115	3fda778f472476b8	NONE	-
+state	random	7202	3fea9f87e6fe522f	HQ	4055d9756920852a
+state	random	7231	3fcd155890841924	NONE	-
+state	random	7245	3fc95feec3909480	NONE	-
+state	random	7334	3fefb6c0bb5e3b82	HQ	40567b8ffeea1888
+state	random	7346	3fe7ac324872e912	NONE	-
+state	random	7434	3fc6dad2c00068f4	NONE	-
+state	random	7445	3fd122c9ae6d2938	NONE	-
+state	random	7473	3fb645fb4db1c8a8	NONE	-
+state	random	7479	3fde99f9e8935252	NONE	-
+state	random	7631	3fb3a4f118695298	NONE	-
+state	random	7635	3f8fe2adfb279ec0	NONE	-
+state	random	7649	3fe54388ef7dfee1	NONE	-
+state	random	7696	3fe0f21313951490	NONE	-
+state	random	7847	3fef773fe5902c93	NONE	-
+state	random	7856	3fdb5232e7bca074	NONE	-
+state	random	8014	3fd1607033c329f8	NONE	-
+state	random	8070	3fed3749f9f00d9b	NONE	-
+state	random	8076	3fe1baeefc610f3e	NONE	-
+state	random	8081	3feea05935dc57bd	NONE	-
+state	random	8195	3feef16ef4e1b6bd	NONE	-
+state	random	8220	3fc812daf7b96ed8	NONE	-
+state	random	8277	3fe79d15c3f82042	NONE	-
+state	random	8371	3fe291c4cc29b1e5	NONE	-
+state	random	8376	3fe42f2ce64a5ea9	NONE	-
+state	random	8397	3fef452383e0ca26	HQ	405033962b9e18ef
+state	random	8410	3fc88cc5ce404f0c	NONE	-
+state	random	8451	3fea24cdcbc8dbd2	NONE	-
+state	random	8562	3fca489edd3e981c	NONE	-
+state	random	8568	3fd9ab6eec8fbb30	NONE	-
+state	random	8715	3fd04adcc8cb8d56	NONE	-
+state	random	8732	3f826eb660a4d580	NONE	-
+state	random	8836	3fec9d0b13b1692a	NONE	-
+state	random	8882	3fde1faeb2d60e14	NONE	-
+state	random	8898	3fd759a73866343a	NONE	-
+state	random	8962	3fdaeef7a2d78f3e	NONE	-
+state	random	8976	3fa940846f459910	NONE	-
+state	random	9003	3fed14546a30ce0b	NONE	-
+state	random	9042	3fadb0fbdbae9060	HQ	4026eb9169891ce4
+state	random	9062	3fe8eb08a510c66f	NONE	-
+state	random	9065	3fecf7adcb76a739	NONE	-
+state	random	9192	3fd296dd757b798a	NONE	-
+state	random	9237	3fdd79197c84a51e	NONE	-
+state	random	9283	3fc541630d8b18b8	NONE	-
+state	random	9318	3fe53703c2fa5ff1	NONE	-
+state	random	9344	3fc791187d65c880	NONE	-
+state	random	9436	3fb5509eaa4af178	NONE	-
+state	random	9491	3fad2b617887cad0	NONE	-
+state	random	9542	3fde0d4a39f60e66	NONE	-
+state	random	9612	3fc18225d24a6170	NONE	-
+state	random	9616	3fcd208a5a7f3ee8	NONE	-
+state	random	9648	3fd500f8078e750e	NONE	-
+state	random	9674	3fc2ea5550178ea4	NONE	-
+state	random	9787	3fe1da54730c5778	NONE	-
+state	random	9788	3fcf6f19b8b05a44	NONE	-
+state	random	9949	3fe65fd455f1da3b	HQ	4049b92b5b349b38
+state	random	9952	3fc1361bdc5e089c	NONE	-
+state	random	9973	3fe025499c3827bb	NONE	-
+state	random	9978	3feb5c6cdfe6fb6b	NONE	-
+state	random	10059	3fe2b717172feee5	NONE	-
+state	random	10168	3feec7658cb9c7d1	NONE	-
+state	random	10197	3fec56ff6591584f	NONE	-
+state	random	10242	3fe3983730dd6203	NONE	-
+state	random	10283	3feb4cbafaf8b8c6	HQ	403f0ce8296e7c09
+state	random	10378	3f9c65003f408e00	NONE	-
+state	random	10399	3fe46f0d46edc30e	NONE	-
+state	random	10401	3fd68c6c8e1b456e	NONE	-
+state	random	10466	3fb009f33f0fea60	NONE	-
+state	random	10557	3fdd44661ee63464	NONE	-
+state	random	10564	3fdc90c97d4e5308	NONE	-
+state	random	10582	3fd40acc1248331c	NONE	-
+state	random	10619	3fea77ea69fbb455	NONE	-
+state	random	10634	3fe516a4eb1fbfa0	HQ	400453a23f9bfe3a
+state	random	10650	3fdfc9a68b8b0fee	NONE	-
+state	random	10748	3fdc6ee7e1d2e7ae	NONE	-
+state	random	10765	3fd1bd331c2591d2	NONE	-
+state	random	10775	3fde1a34623d1f1a	HQ	40523e933ebff3a1
+state	random	10833	3fe1422a8abf8095	NONE	-
+state	random	10889	3fef631047e2249d	NONE	-
+state	random	10922	3feb1319851e3546	HQ	4022ae2125af2daa
+state	random	10999	3fc870483944c940	NONE	-
+state	random	11003	3fd3b783668b6228	NONE	-
+state	random	11011	3fed5e73ef0c8af8	NONE	-
+state	random	11031	3feec2f8f4ed8111	HQ	4059171cc4d345c8
+state	random	11089	3fe38ce4eaaf5c3e	HQ	40461a568c85d566
+state	random	11099	3fec47341d4bfe80	NONE	-
+state	random	11162	3fe4e13f9876da26	NONE	-
+state	random	11312	3fd33c869639286c	NONE	-
+state	random	11339	3fbb48fa1cb25558	NONE	-
+state	random	11365	3feadbdd045b5e0d	HQ	400de7132620970a
+state	random	11377	3fd28b507520287e	NONE	-
+state	random	11509	3fea7ecc57fb4255	NONE	-
+state	random	11531	3fc0db3f550b9a38	NONE	-
+state	random	11542	3fe81e1c1f50cef9	NONE	-
+state	random	11543	3fe0c01ebfa424f4	NONE	-
+state	random	11569	3fdf803c300c2ba2	HQ	405bf7b9d1141cfd
+state	random	11576	3fd494f71b1b1e64	NONE	-
+state	random	11593	3fe468515443fb39	NONE	-
+state	random	11632	3f92d603d73cf040	NONE	-
+state	random	11638	3fee460c08669d69	NONE	-
+state	random	11874	3fa2d4a55f80bb80	NONE	-
+state	random	11898	3fd619331f053988	NONE	-
+state	random	11911	3f8fab73f7c68740	HQ	403279f9da3d497a
+state	random	11956	3fc6ebdf86dfc50c	NONE	-
+state	random	12059	3fa4ceda2ad02240	NONE	-
+state	random	12086	3fef504467608ec6	NONE	-
+state	random	12104	3fe55c0586c097b7	HQ	405bbfa4a98f0d3f
+state	random	12123	3fd3c4abf577b894	NONE	-
+state	random	12173	3f82b4ff7588b700	NONE	-
+state	random	12213	3fdbc71f37f0d22c	NONE	-
+state	random	12557	3fd68b30e946967a	NONE	-
+state	random	12572	3fd0103a055df23e	NONE	-
+state	random	12665	3fe0c0df532d6915	HQ	4052e8578f542108
+state	random	12679	3f63184ac69ad800	HQ	4044f4ada1afe49c
+state	random	12689	3fcc1f4490c3f870	NONE	-
+state	random	12704	3fef73b8b3c46d67	NONE	-
+state	random	12722	3fec4e8172f16959	NONE	-
+state	random	12728	3fe1a911056d4379	NONE	-
+state	random	12755	3fe6e91bbc70b977	NONE	-
+state	random	12786	3fe0f35d98e15504	NONE	-
+state	random	12812	3fb0dac6ad936f78	NONE	-
+state	random	12838	3fdc1c2ee4b964fc	NONE	-
+state	random	13010	3fe991807ba8ff97	NONE	-
+state	random	13127	3fe4f493fc1513a9	NONE	-
+state	random	13207	3fe5185ac9e6048b	NONE	-
+state	random	13225	3fe8997704825389	NONE	-
+state	random	13228	3fed63ab887d0107	NONE	-
+state	random	13279	3fe7b303112c281b	NONE	-
+state	random	13338	3fc0181dbbc45608	NONE	-
+state	random	13389	3fc74abb9425b700	HQ	4056084ebddbae46
+state	random	13549	3febed94d71bbfdf	NONE	-
+state	random	13554	3fdffab01a80a54c	NONE	-
+state	random	13556	3fe75ccad4261b66	NONE	-
+state	random	13566	3fe06acf9a7039c6	NONE	-
+state	random	13628	3febc071c9c8e608	NONE	-
+state	random	13632	3fe8817640dce00e	NONE	-
+state	random	13648	3fe076712836efbf	NONE	-
+state	random	13662	3fe76c900776b28c	NONE	-
+state	random	13728	3fec8fb86b962533	NONE	-
+state	random	13737	3fc97e2c99305de8	NONE	-
+state	random	13948	3feb6acbd82aa0d8	NONE	-
+state	random	13991	3fa4fbec2752c010	NONE	-
+state	random	19929	3fe5438f0007396b	NONE	-
+state	random	19967	3f7591def7837400	NONE	-
+state	random	19974	3fb8943c0ce80260	NONE	-
+state	random	19987	3faf184cd1d87610	NONE	-
+region	random	1	94	false	1	194
+region	random	95	316	true	1	416
+region	random	317	346	false	217	446
+region	random	347	506	true	247	606
+region	random	507	708	true	407	808
+region	random	709	778	false	609	878
+region	random	779	816	true	679	916
+region	random	817	838	false	717	938
+region	random	839	1009	true	739	1109
+region	random	1010	1216	true	910	1316
+region	random	1217	1273	false	1117	1373
+region	random	1274	1478	true	1174	1578
+region	random	1479	1525	false	1379	1625
+region	random	1526	1676	true	1426	1776
+region	random	1677	1750	false	1577	1850
+region	random	1751	1815	true	1651	1915
+region	random	1816	1966	false	1716	2066
+region	random	1967	2115	true	1867	2215
+region	random	2116	2135	false	2016	2235
+region	random	2136	2246	true	2036	2346
+region	random	2247	2302	false	2147	2402
+region	random	2303	2392	true	2203	2492
+region	random	2393	2661	true	2293	2761
+region	random	2662	2847	true	2562	2947
+region	random	2848	2938	true	2748	3038
+region	random	2939	3168	true	2839	3268
+region	random	3169	3332	true	3069	3432
+region	random	3333	3354	false	3233	3454
+region	random	3355	3547	true	3255	3647
+region	random	3548	3604	false	3448	3704
+region	random	3605	3782	true	3505	3882
+region	random	3783	3894	false	3683	3994
+region	random	3895	3969	true	3795	4069
+region	random	3970	4028	false	3870	4128
+region	random	4029	4142	true	3929	4242
+region	random	4143	4223	false	4043	4323
+region	random	4224	4384	true	4124	4484
+region	random	4385	4509	false	4285	4609
+region	random	4510	4606	true	4410	4706
+region	random	4607	4646	false	4507	4746
+region	random	4647	4795	true	4547	4895
+region	random	4796	4839	false	4696	4939
+region	random	4840	4940	true	4740	5040
+region	random	4941	4964	false	4841	5064
+region	random	4965	5005	true	4865	5105
+region	random	5006	5072	false	4906	5172
+region	random	5073	5218	true	4973	5318
+region	random	5219	5241	false	5119	5341
+region	random	5242	5444	true	5142	5544
+region	random	5445	5475	false	5345	5575
+region	random	5476	5530	true	5376	5630
+region	random	5531	5665	false	5431	5765
+region	random	5666	5820	true	5566	5920
+region	random	5821	5945	false	5721	6045
+region	random	5946	6000	true	5846	6100
+region	random	6050	6060	false	5950	6160
+region	random	6062	6062	false	5962	6162
+region	random	6200	6237	false	6100	6337
+region	random	6238	6311	true	6138	6411
+region	random	6312	6333	false	6212	6433
+region	random	6334	6434	true	6234	6534
+region	random	6435	6515	false	6335	6615
+region	random	6516	6642	true	6416	6742
+region	random	6643	6868	true	6543	6968
+region	random	6869	7145	true	6769	7245
+region	random	7146	7151	false	7046	7251
+region	random	7152	7269	true	7052	7369
+region	random	7270	7283	false	7170	7383
+region	random	7284	7384	true	7184	7484
+region	random	7385	7408	false	7285	7508
+region	random	7409	7511	true	7309	7611
+region	random	7512	7609	false	7412	7709
+region	random	7610	7728	true	7510	7828
+region	random	7729	7808	false	7629	7908
+region	random	7809	7891	true	7709	7991
+region	random	7892	7988	false	7792	8088
+region	random	7989	8120	true	7889	8220
+region	random	8121	8157	false	8021	8257
+region	random	8158	8312	true	8058	8412
+region	random	8313	8334	false	8213	8434
+region	random	8335	8487	true	8235	8587
+region	random	8488	8531	false	8388	8631
+region	random	8532	8600	true	8432	8700
+region	random	8601	8689	false	8501	8789
+region	random	8690	8741	true	8590	8841
+region	random	8742	8799	false	8642	8899
+region	random	8800	8930	true	8700	9030
+region	random	8931	9105	true	8831	9205
+region	random	9106	9165	false	9006	9265
+region	random	9166	9366	true	9066	9466
+region	random	9367	9505	false	9267	9605
+region	random	9506	9693	true	9406	9793
+region	random	9694	9751	false	9594	9851
+region	random	9752	9823	true	9652	9923
+region	random	9824	9898	false	9724	9998
+region	random	9899	10092	true	9799	10192
+region	random	10093	10130	false	9993	10230
+region	random	10131	10333	true	10031	10433
+region	random	10334	10360	false	10234	10460
+region	random	10361	10439	true	10261	10539
+region	random	10440	10522	false	10340	10622
+region	random	10523	10684	true	10423	10784
+region	random	10685	10716	false	10585	10816
+region	random	10717	10973	true	10617	11073
+region	random	10974	11196	true	10874	11296
+region	random	11197	11284	false	11097	11384
+region	random	11285	11415	true	11185	11515
+region	random	11416	11472	false	11316	11572
+region	random	11473	11675	true	11373	11775
+region	random	11676	11863	false	11576	11963
+region	random	11864	11976	true	11764	12076
+region	random	11977	12045	false	11877	12145
+region	random	12046	12154	true	11946	12254
+region	random	12155	12181	false	12055	12281
+region	random	12182	12243	true	12082	12343
+region	random	12244	12527	false	12144	12627
+region	random	12528	12599	true	12428	12699
+region	random	12600	12614	false	12500	12714
+region	random	12615	12868	true	12515	12968
+region	random	12869	12974	false	12769	13074
+region	random	12975	13045	true	12875	13145
+region	random	13046	13092	false	12946	13192
+region	random	13093	13165	true	12993	13265
+region	random	13166	13168	false	13066	13268
+region	random	13169	13439	true	13069	13539
+region	random	13440	13508	false	13340	13608
+region	random	13509	13768	true	13409	13868
+region	random	13769	13911	false	13669	14011
+region	random	13912	13989	true	13812	14089
+region	random	13990	14000	false	13890	14100
+region	random	19900	19998	true	19800	20000
+region	random	19999	20000	false	19899	20000
+digest	random	4396a6535c10d935
