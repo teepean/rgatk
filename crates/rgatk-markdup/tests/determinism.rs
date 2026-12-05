@@ -10,7 +10,7 @@ use noodles::sam;
 use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::RecordBuf;
 use rgatk_compare::alignment::AlignmentReader;
-use rgatk_markdup::args::FlowArgs;
+use rgatk_markdup::args::{FlowArgs, TaggingPolicy};
 use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::cram_container::set_record_counters;
 use rgatk_markdup::cram_encode::{prepare, CramRecord};
@@ -96,9 +96,21 @@ fn run_at(input: &Path, out_name: &str, n: usize, index: bool) -> Outcome {
 
 /// `run_at`, holding at most `in_ram` read ends (and duplicate indexes) in memory if given.
 fn run_with(input: &Path, out_name: &str, n: usize, index: bool, in_ram: Option<usize>) -> Outcome {
+    run_configured(input, out_name, n, index, in_ram, &|_| {})
+}
+
+/// `run_with`, with the arguments changed by `configure` last.
+fn run_configured(
+    input: &Path,
+    out_name: &str,
+    n: usize,
+    index: bool,
+    in_ram: Option<usize>,
+    configure: &dyn Fn(&mut MarkDupArgs),
+) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("tmp")).unwrap();
-    let args = MarkDupArgs {
+    let mut args = MarkDupArgs {
         tmp_dirs: vec![dir.path().join("tmp")],
         flow: FlowArgs {
             use_end_in_unpaired_reads: true,
@@ -117,6 +129,7 @@ fn run_with(input: &Path, out_name: &str, n: usize, index: bool, in_ram: Option<
             dir.path().join("out.metrics.txt"),
         )
     };
+    configure(&mut args);
     match run(&args) {
         Err(e) => {
             let left: Vec<_> = std::fs::read_dir(dir.path())
@@ -497,4 +510,144 @@ fn record_counter_patch_roundtrip() {
     let at = damaged.len() - 10;
     damaged[at] ^= 0x40;
     assert!(set_record_counters(&mut damaged, 5).is_err());
+}
+
+/// Writes SAM text as a BAM.
+fn sam_to_bam(path: &Path, text: &str) {
+    let mut r = sam::io::Reader::new(text.as_bytes());
+    let header = r.read_header().unwrap();
+    let mut w = noodles::bam::io::Writer::new(std::fs::File::create(path).unwrap());
+    w.write_header(&header).unwrap();
+    for rec in r.record_bufs(&header) {
+        w.write_alignment_record(&header, &rec.unwrap()).unwrap();
+    }
+    w.try_finish().unwrap();
+}
+
+/// A coordinate-sorted input on the test reference's `chr1` of 20,000 placed records (three per
+/// position: duplicates, unmapped placed ones, secondaries, both strands) in read groups of two
+/// libraries and one without `LB`, some without `RG`, three `PG` values and some `DT`, then 700
+/// unplaced unmapped reads: several pass-2 chunks and CRAM containers.
+fn write_library_bam(path: &Path) {
+    let mut text = String::from(
+        "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+@RG\tID:rg1\tSM:s\tLB:libA\n@RG\tID:rg2\tSM:s\tLB:libB\n@RG\tID:rg3\tSM:s\tLB:libA\n\
+@RG\tID:rg4\tSM:s\n@PG\tID:pgA\tPN:a\n@PG\tID:pgB\tPN:b\n",
+    );
+    for i in 0..20_000 {
+        let flag = match i % 13 {
+            0 => 4,
+            3 => 256,
+            5 | 8 => 16,
+            _ => 0,
+        };
+        let cigar = if flag == 4 { "*" } else { "10M" };
+        let mut tags = String::new();
+        if i % 9 != 4 {
+            tags.push_str(&format!("\tRG:Z:rg{}", 1 + i % 4));
+        }
+        match i % 3 {
+            0 => tags.push_str("\tPG:Z:pgA"),
+            1 => tags.push_str("\tPG:Z:pgB"),
+            _ => {}
+        }
+        if i % 5 == 0 {
+            tags.push_str("\tDT:Z:SQ");
+        }
+        text.push_str(&format!(
+            "r{i}\t{flag}\tchr1\t{}\t60\t{cigar}\t*\t0\t0\tACGTACGTAC\tIIIII#IIII{tags}\n",
+            100 + i / 3
+        ));
+    }
+    for i in 0..700 {
+        text.push_str(&format!(
+            "u{i}\t4\t*\t0\t0\t*\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tRG:Z:rg2\n"
+        ));
+    }
+    sam_to_bam(path, &text);
+}
+
+/// The option sets that change pass 2 (the record edits and header options of the case table,
+/// tests/fixtures/markdup/cases.tsv).
+type Configure = Box<dyn Fn(&mut MarkDupArgs)>;
+
+fn pass2_option_sets() -> Vec<(&'static str, Configure)> {
+    vec![
+        ("defaults", Box::new(|_| {})),
+        (
+            "REMOVE_DUPLICATES",
+            Box::new(|a| a.records.remove_duplicates = true),
+        ),
+        (
+            "TAGGING_POLICY All, CLEAR_DT false",
+            Box::new(|a| {
+                a.records.tagging_policy = TaggingPolicy::All;
+                a.records.clear_dt = false;
+            }),
+        ),
+        (
+            "ADD_PG_TAG_TO_READS false, TAGGING_POLICY OpticalOnly",
+            Box::new(|a| {
+                a.records.add_pg_tag_to_reads = false;
+                a.records.tagging_policy = TaggingPolicy::OpticalOnly;
+            }),
+        ),
+        (
+            "PROGRAM_RECORD_ID null, REMOVE_DUPLICATES, TAGGING_POLICY All",
+            Box::new(|a| {
+                a.program.record_id = None;
+                a.records.remove_duplicates = true;
+                a.records.tagging_policy = TaggingPolicy::All;
+            }),
+        ),
+        (
+            "PROGRAM_GROUP_*, COMMENT, ASSUME_SORTED",
+            Box::new(|a| {
+                a.program.record_id = Some("MD2".to_string());
+                a.program.group_name = "MyMD".to_string();
+                a.program.group_version = Some("9.9".to_string());
+                a.program.group_command_line = Some("custom".to_string());
+                a.comments = vec!["first".to_string(), "@CO\tsecond".to_string()];
+                a.assume_coordinate_sorted = true;
+            }),
+        ),
+    ]
+}
+
+/// Pass 2 (record rewriting in parallel chunks): for every golden fixture and a several-chunk
+/// input with three libraries, under every option set that changes records or the header, the
+/// BAM output bytes and the CRAM output records, with the metrics (or the error), are the same
+/// at 1 and 4 threads.
+#[test]
+fn pass2_identical_across_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let large = dir.path().join("libraries.bam");
+    write_library_bam(&large);
+    let mut inputs = files_ending(&golden_dir(), ".sorted.bam");
+    assert!(inputs.len() >= 16, "{inputs:?}");
+    inputs.push(large);
+    for (name, configure) in pass2_option_sets() {
+        for out_name in ["out.bam", "out.cram"] {
+            let mut last = None;
+            for input in &inputs {
+                let one = run_configured(input, out_name, 1, false, None, configure.as_ref());
+                let four = run_configured(input, out_name, 4, false, None, configure.as_ref());
+                assert!(
+                    four == one,
+                    "{} -> {out_name} with {name}: 4 threads differ from 1",
+                    input.display()
+                );
+                last = Some(one);
+            }
+            // The several-chunk input ran: three libraries in its metrics.
+            match last {
+                Some(Outcome::Bam { metrics, .. } | Outcome::Cram { metrics, .. }) => {
+                    for library in ["libA", "libB", "Unknown Library"] {
+                        assert!(metrics.contains(library), "{name}: {metrics}");
+                    }
+                }
+                other => panic!("{name} {out_name}: {other:?}"),
+            }
+        }
+    }
 }

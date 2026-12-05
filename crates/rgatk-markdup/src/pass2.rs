@@ -2,6 +2,7 @@
 //! removed duplicates.
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use noodles::bam;
 use noodles::sam;
@@ -14,13 +15,16 @@ use noodles::sam::header::record::value::Map;
 use crate::args::{RecordEdits, TaggingPolicy};
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
-use crate::input::{data_offset, OpenedInput};
-use crate::library::LibraryIdGenerator;
+use crate::input::{data_offset, OpenedInput, RecordBlocks};
+use crate::library::{LibraryIdGenerator, LibraryNames};
+use crate::metrics::FlowDuplicationMetrics;
 use crate::output::RecordSink;
+use crate::par::ordered_map;
 use crate::pg::chain_pg_ids;
 use crate::record::{self, BamRecord, HeaderInfo, RecordScratch};
 use crate::run_date::ReadGroupRunDates;
 use crate::tags::{Attributes, TagValue};
+use crate::threads::Threads;
 
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:234 (`NO_SUCH_INDEX`).
 const NO_SUCH_INDEX: i64 = i64::MAX;
@@ -170,6 +174,12 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
     header.comments_mut().push(latin1_bytes(text).into());
 }
 
+/// Records per chunk of pass-2 work handed to a worker thread. Smaller than pass 1's chunks:
+/// each chunk in flight holds its input and its output, and `ordered_map` keeps up to
+/// 2 × threads of them; at 256 records the peak RSS of the 10 Mb gate stays where pass 1 put it
+/// (4096-record chunks raised it from ~150-200 MB to ~330 MB, 1024 to ~250 MB) at the same speed.
+pub const PASS2_CHUNK: usize = 256;
+
 /// Port of picard/src/main/java/picard/sam/markduplicates/MarkDuplicates.java:256 (`doWork`, the
 /// output loop from line 338) for coordinate-sorted input in flow mode (no barcodes,
 /// `TAG_DUPLICATE_SET_MEMBERS=false`, no optical duplicates, so `REMOVE_SEQUENCING_DUPLICATES`
@@ -194,7 +204,669 @@ fn add_comment(header: &mut sam::Header, comment: &str) {
 ///
 /// Unlike Java, placed records must be in non-decreasing (reference, position) order and none
 /// may follow an unplaced one (`NotCoordinateSorted`).
+///
+/// The records are rewritten on `threads` threads in chunks of [`PASS2_CHUNK`]; the output, the
+/// metrics and the error of a bad input are those of the sequential loop for any thread count
+/// (`write_marked_chunked`). `cancel` is polled once per chunk (`Interrupted`).
+#[allow(clippy::too_many_arguments)]
 pub fn write_marked<I>(
+    source: OpenedInput,
+    sink: Box<dyn RecordSink>,
+    duplicate_indexes: I,
+    libraries: &mut LibraryIdGenerator,
+    header_changes: &HeaderChanges,
+    edits: &RecordEdits,
+    threads: Threads,
+    cancel: &CancelFlag,
+) -> Result<Pass2Summary, MarkDupError>
+where
+    I: IntoIterator<Item = Result<i64, MarkDupError>>,
+    I::IntoIter: Send,
+{
+    write_marked_chunked(
+        source,
+        sink,
+        duplicate_indexes,
+        libraries,
+        header_changes,
+        edits,
+        threads,
+        cancel,
+        PASS2_CHUNK,
+    )
+}
+
+/// `write_marked` in chunks of `chunk` records (tests use small chunks).
+///
+/// Chunks of the input go through `par::ordered_map` on `threads` threads. The producer
+/// (`Pass2Chunks`) reads `chunk` record blocks and the duplicate indexes the sequential loop
+/// takes for them (`Pass2Chunk::duplicate_indexes`: the records it flags). A worker
+/// (`rewrite_chunk`) does each record's work that the record alone decides: its library (from
+/// `RG`), metrics, FLAG, tags and output block, into the chunk's own metrics and output buffer,
+/// stopping at the first record with an error. The calling thread (`Collector`) takes the
+/// chunks in file order, checks the coordinate order of their records as the sequential loop
+/// does (before the rest of a record's work), writes the output to the sink, and merges the
+/// metrics by library (`FlowDuplicationMetrics::merge`, plain sums). An error is reported
+/// after the output of every record before it was written, as the sequential loop does, so a
+/// sink's own earlier failure still wins (`RecordSink::abandon`). With one thread nothing is
+/// started.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_marked_chunked<I>(
+    source: OpenedInput,
+    mut sink: Box<dyn RecordSink>,
+    duplicate_indexes: I,
+    libraries: &mut LibraryIdGenerator,
+    header_changes: &HeaderChanges,
+    edits: &RecordEdits,
+    threads: Threads,
+    cancel: &CancelFlag,
+    chunk: usize,
+) -> Result<Pass2Summary, MarkDupError>
+where
+    I: IntoIterator<Item = Result<i64, MarkDupError>>,
+    I::IntoIter: Send,
+{
+    let OpenedInput {
+        header,
+        blocks: input,
+    } = source;
+    // The sink may still be encoding records it was given (CRAM batches on other threads):
+    // on an error, it reports an earlier record's failure first (`RecordSink::abandon`).
+    let written = (|| -> Result<Pass2Summary, MarkDupError> {
+        let info = HeaderInfo::new(&header);
+        let reference_lengths = reference_lengths(&header);
+        let (out_header, chained) = output_header(&header, header_changes)?;
+        sink.write_header(&out_header)?;
+
+        let pool = Pool::default();
+        let ctx = RewriteContext {
+            editor: Editor {
+                edits: *edits,
+                chained: chained.as_ref(),
+                reference_lengths: &reference_lengths,
+            },
+            libraries: libraries.names(),
+            pool: &pool,
+        };
+        let mut collector = Collector {
+            sink: sink.as_mut(),
+            info: &info,
+            order: CoordinateOrder::default(),
+            libraries,
+            summary: Pass2Summary::default(),
+            ctx: &ctx,
+        };
+        let ctx = &ctx;
+        ordered_map(
+            threads,
+            cancel,
+            Pass2Chunks::new(input, duplicate_indexes.into_iter(), chunk, &pool),
+            |chunk| rewrite_chunk(chunk, ctx),
+            |rewritten| collector.collect(rewritten),
+        )?;
+        Ok(collector.summary)
+    })();
+    match written {
+        Ok(mut summary) => {
+            summary.output_md5 = sink.finish()?;
+            Ok(summary)
+        }
+        Err(e) => Err(sink.abandon(e)),
+    }
+}
+
+/// The length of every reference sequence of `header`, by index.
+fn reference_lengths(header: &sam::Header) -> Vec<usize> {
+    header
+        .reference_sequences()
+        .values()
+        .map(|r| r.length().get())
+        .collect()
+}
+
+/// The output header and, unless `program.record_id` is None, the `PG` mapping of its new
+/// `@PG` records. Port of MarkDuplicates.doWork (line 287): the header with an assumed sort
+/// order, then the comments (:305), then the chained @PG records (:308).
+fn output_header(
+    header: &sam::Header,
+    header_changes: &HeaderChanges,
+) -> Result<(sam::Header, Option<ChainedPgIds>), MarkDupError> {
+    let mut out_header = header.clone();
+    if let Some(so) = header_changes.sort_order {
+        set_sort_order(&mut out_header, so);
+    }
+    header_changes.run_dates.apply(&mut out_header);
+    for comment in header_changes.comments {
+        add_comment(&mut out_header, comment);
+    }
+    let chained = match header_changes.program.record_id {
+        Some(id) => Some(add_chained_program_records(
+            &mut out_header,
+            header_changes.pg_ids_seen,
+            header_changes.program,
+            id,
+        )?),
+        None => None,
+    };
+    Ok((out_header, chained))
+}
+
+/// What the metrics need of a record. Port of
+/// picard/src/main/java/picard/sam/markduplicates/util/AbstractMarkDuplicatesCommandLineProgram.java:207
+/// (`addReadToLibraryMetrics`) and MarkDuplicates.java:380 (`addDuplicateReadToMetrics`).
+#[derive(Debug, Clone, Copy)]
+struct ReadFacts {
+    unmapped: bool,
+    secondary_or_supplementary: bool,
+    paired: bool,
+    mate_unmapped: bool,
+    known_fragment: bool,
+}
+
+impl ReadFacts {
+    /// The facts of `rec` (`isSingleEndReadKnownFragment` may fail, as Java's does).
+    fn of(rec: &bam::RecordRef, scratch: &mut RecordScratch) -> Result<ReadFacts, MarkDupError> {
+        let flags = rec.flags();
+        Ok(ReadFacts {
+            unmapped: flags.is_unmapped(),
+            secondary_or_supplementary: flags.is_secondary() || flags.is_supplementary(),
+            paired: flags.is_segmented(),
+            mate_unmapped: flags.is_mate_unmapped(),
+            known_fragment: scratch.is_single_end_read_known_fragment(rec)?,
+        })
+    }
+
+    fn add_read(&self, metrics: &mut FlowDuplicationMetrics) {
+        metrics.add_read(
+            self.unmapped,
+            self.secondary_or_supplementary,
+            self.paired,
+            self.mate_unmapped,
+            self.known_fragment,
+        );
+    }
+
+    fn add_duplicate(&self, metrics: &mut FlowDuplicationMetrics) {
+        metrics.add_duplicate(
+            self.unmapped,
+            self.secondary_or_supplementary,
+            self.paired,
+            self.mate_unmapped,
+            self.known_fragment,
+        );
+    }
+}
+
+/// The record edits of the output loop (MarkDuplicates.java:365-425).
+#[derive(Clone, Copy)]
+struct Editor<'a> {
+    edits: RecordEdits,
+    chained: Option<&'a ChainedPgIds>,
+    reference_lengths: &'a [usize],
+}
+
+impl Editor<'_> {
+    /// Appends the output of record `block` (`data_start` from `input::data_offset`, `rec` over
+    /// it) to `out`, `block_size`-prefixed, with FLAG `flags`: false when it is a removed
+    /// duplicate (nothing appended). On an error nothing is appended.
+    fn write(
+        &self,
+        block: &[u8],
+        data_start: usize,
+        rec: &bam::RecordRef,
+        flags: Flags,
+        is_duplicate: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<bool, MarkDupError> {
+        let edits = &self.edits;
+        let tag_error = |e: String| {
+            MarkDupError::Bam(format!(
+                "record {}: {e}",
+                String::from_utf8_lossy(record::read_name(rec))
+            ))
+        };
+        // htsjdk decodes the attributes (BAMRecord.decodeAttributes, resolving a long CIGAR from
+        // CG), CLEAR_DT removes DT, TAGGING_POLICY sets it, setAttribute(PG, ..) sets or removes
+        // PG, and BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
+        let mut attrs = Attributes::parse(&block[data_start..]).map_err(tag_error)?;
+        // Port of MarkDuplicates.java:365-367.
+        if edits.clear_dt {
+            attrs.remove(DUPLICATE_TYPE_TAG);
+        }
+        // Port of MarkDuplicates.java:369-375. isOpticalDuplicate is always false in flow mode
+        // (no optical duplicate indexes without pairs, MarkDuplicates.java:905), so only `All`
+        // tags, and only with LB.
+        if edits.tagging_policy == TaggingPolicy::All && is_duplicate {
+            attrs.insert(DUPLICATE_TYPE_TAG, TagValue::Str(DUPLICATE_TYPE_LIBRARY));
+        }
+
+        // Port of MarkDuplicates.java:415-419: the index moves on before a removed duplicate is
+        // skipped (its metrics are already counted; the caller counts the index).
+        if edits.remove_duplicates && is_duplicate {
+            return Ok(false);
+        }
+
+        // Port of MarkDuplicates.java:423-425: with PROGRAM_RECORD_ID not null and
+        // ADD_PG_TAG_TO_READS, rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
+        let new_pg = match self.chained {
+            Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(rec)?)),
+            _ => None,
+        };
+        let long_cigar = take_long_cigar(block, &mut attrs).map_err(tag_error)?;
+        match new_pg {
+            Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
+            Some(None) => {
+                attrs.remove(*b"PG");
+            }
+            None => {}
+        }
+        if let Some((count, payload)) = long_cigar {
+            // BinaryCigarCodec.encode gives an int[]: written as a signed array (B:i).
+            attrs.insert(
+                *b"CG",
+                TagValue::Array {
+                    width: 4,
+                    float: false,
+                    unsigned: false,
+                    count,
+                    payload,
+                },
+            );
+        }
+        // The bin of the rewritten record: FLAG's 0x400 and the SEQ / QUAL normalisation do not
+        // change what `indexing_bin` reads.
+        let bin = indexing_bin(&block[..data_start], self.reference_lengths).map_err(tag_error)?;
+
+        let start = out.len();
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&block[..data_start]);
+        let fixed = &mut out[start + 4..];
+        fixed[FLAG_OFFSET..FLAG_OFFSET + 2].copy_from_slice(&flags.bits().to_le_bytes());
+        normalize_sequence_and_qualities(fixed);
+        fixed[BIN_OFFSET..BIN_OFFSET + 2].copy_from_slice(&bin.to_le_bytes());
+        attrs.write(out);
+        let Ok(block_size) = u32::try_from(out.len() - start - 4) else {
+            out.truncate(start);
+            return Err(MarkDupError::Bam("record too large for BAM".to_string()));
+        };
+        out[start..start + 4].copy_from_slice(&block_size.to_le_bytes());
+        Ok(true)
+    }
+}
+
+/// The error of a record block too short for its fields.
+fn malformed(index: i64) -> MarkDupError {
+    MarkDupError::Bam(format!("malformed BAM record #{index}"))
+}
+
+/// The records of a buffer of `block_size`-prefixed record blocks (as `Pass2Chunks` and
+/// `Editor::write` build them).
+fn prefixed_blocks(mut buf: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::from_fn(move || {
+        let (len, rest) = buf.split_first_chunk::<4>()?;
+        let (block, rest) = rest.split_at(u32::from_le_bytes(*len) as usize);
+        buf = rest;
+        Some(block)
+    })
+}
+
+/// Consecutive records of the input, as a worker rewrites them.
+pub(crate) struct Pass2Chunk {
+    /// File index of the first record.
+    first_index: i64,
+    /// The records, each a BAM record block preceded by its `block_size`.
+    blocks: Vec<u8>,
+    /// File indexes of the chunk's records the sequential loop flags as duplicates (ascending,
+    /// each once).
+    duplicate_indexes: Vec<i64>,
+}
+
+/// A chunk rewritten by `rewrite_chunk`.
+pub(crate) struct RewrittenChunk {
+    /// The chunk, handed back for the coordinate-order check and the buffer pool.
+    input: Pass2Chunk,
+    /// The output of its records `..done`, each `block_size`-prefixed (removed duplicates
+    /// left out).
+    out: Vec<u8>,
+    /// Metrics of records `..done`, one per library, in first-seen order.
+    metrics: Vec<FlowDuplicationMetrics>,
+    duplicates: u64,
+    written: u64,
+    removed: u64,
+    /// Records worked on: all of the chunk's, or those before the record with `error`.
+    done: usize,
+    /// The error of record `done` (the first in the chunk; its coordinate order is not checked
+    /// yet).
+    error: Option<MarkDupError>,
+}
+
+/// What a worker needs besides the chunk.
+struct RewriteContext<'a> {
+    editor: Editor<'a>,
+    libraries: LibraryNames,
+    pool: &'a Pool,
+}
+
+/// A worker's part of pass 2: every record of `chunk` as the sequential loop handles it after
+/// its coordinate-order check, stopping at the first error.
+fn rewrite_chunk(chunk: Pass2Chunk, ctx: &RewriteContext) -> RewrittenChunk {
+    let mut rewritten = RewrittenChunk {
+        out: ctx.pool.buffer(),
+        metrics: Vec::new(),
+        duplicates: 0,
+        written: 0,
+        removed: 0,
+        done: 0,
+        error: None,
+        input: Pass2Chunk {
+            first_index: chunk.first_index,
+            blocks: Vec::new(),
+            duplicate_indexes: Vec::new(),
+        },
+    };
+    rewrite_records(&chunk, usize::MAX, ctx, &mut rewritten);
+    rewritten.input = chunk;
+    rewritten
+}
+
+/// Rewrites the first `limit` records of `chunk` into `r` (`out`, `metrics`, counts, `done`,
+/// `error`).
+fn rewrite_records(chunk: &Pass2Chunk, limit: usize, ctx: &RewriteContext, r: &mut RewrittenChunk) {
+    let mut scratch = RecordScratch::new();
+    // RG value -> index in `r.metrics`.
+    let mut libraries: Vec<(Option<Vec<u8>>, usize)> = Vec::new();
+    let mut flagged = chunk.duplicate_indexes.iter().copied().peekable();
+    for (k, block) in prefixed_blocks(&chunk.blocks).take(limit).enumerate() {
+        let index = chunk.first_index + k as i64;
+        let mut record = || -> Result<(), MarkDupError> {
+            let data_start = data_offset(block).ok_or_else(|| malformed(index))?;
+            let rec = bam::RecordRef::new(block).expect("data_offset checked the length");
+            // AbstractMarkDuplicatesCommandLineProgram.addReadToLibraryMetrics (line 207).
+            let rg = record::rg_tag(&rec)?;
+            let library = match libraries.iter().find(|(v, _)| v.as_deref() == rg) {
+                Some(&(_, i)) => i,
+                None => {
+                    let name = ctx.libraries.library_name(rg);
+                    let i = match r.metrics.iter().position(|m| m.library == name) {
+                        Some(i) => i,
+                        None => {
+                            r.metrics.push(FlowDuplicationMetrics {
+                                library: name,
+                                ..Default::default()
+                            });
+                            r.metrics.len() - 1
+                        }
+                    };
+                    libraries.push((rg.map(<[u8]>::to_vec), i));
+                    i
+                }
+            };
+            let facts = ReadFacts::of(&rec, &mut scratch)?;
+            let metrics = &mut r.metrics[library];
+            facts.add_read(metrics);
+
+            // nextIndexIfNeeded (MarkDuplicates.java:935), as `Pass2Chunks` replayed it.
+            while flagged.next_if(|&d| d < index).is_some() {}
+            let is_duplicate = flagged.peek() == Some(&index);
+            let mut flags = rec.flags();
+            if is_duplicate {
+                flags.insert(Flags::DUPLICATE);
+                facts.add_duplicate(metrics);
+                r.duplicates += 1;
+            } else {
+                flags.remove(Flags::DUPLICATE);
+            }
+            if ctx
+                .editor
+                .write(block, data_start, &rec, flags, is_duplicate, &mut r.out)?
+            {
+                r.written += 1;
+            } else {
+                r.removed += 1;
+            }
+            Ok(())
+        };
+        if let Err(e) = record() {
+            r.error = Some(e);
+            return;
+        }
+        r.done = k + 1;
+    }
+}
+
+/// Buffers of chunks and their output the collector is done with, for the next chunks (as
+/// pass 1's pool: allocating them anew for every chunk keeps freed large blocks resident on
+/// macOS).
+#[derive(Default)]
+struct Pool {
+    buffers: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Pool {
+    /// Most buffers kept (more than `ordered_map` has in flight at 16 threads).
+    const KEEP: usize = 40;
+
+    fn buffer(&self) -> Vec<u8> {
+        self.buffers.lock().expect("pool").pop().unwrap_or_default()
+    }
+
+    /// Takes back a buffer (emptied).
+    fn give(&self, mut buffer: Vec<u8>) {
+        buffer.clear();
+        let mut kept = self.buffers.lock().expect("pool");
+        if kept.len() < Self::KEEP {
+            kept.push(buffer);
+        }
+    }
+}
+
+/// The input's records in chunks, each with the duplicate indexes the sequential loop takes
+/// for its records. An error reading the input comes after the chunk of the records read
+/// before it; an error reading the duplicate indexes comes instead of the chunk that needs
+/// them.
+struct Pass2Chunks<'p, D> {
+    input: Box<dyn RecordBlocks>,
+    duplicate_indexes: D,
+    /// The sequential loop's `next_duplicate_index`; None before the first is read.
+    next_duplicate: Option<i64>,
+    size: usize,
+    next_index: i64,
+    block: Vec<u8>,
+    pool: &'p Pool,
+    error: Option<MarkDupError>,
+    done: bool,
+}
+
+impl<'p, D: Iterator<Item = Result<i64, MarkDupError>>> Pass2Chunks<'p, D> {
+    fn new(
+        input: Box<dyn RecordBlocks>,
+        duplicate_indexes: D,
+        size: usize,
+        pool: &'p Pool,
+    ) -> Pass2Chunks<'p, D> {
+        Pass2Chunks {
+            input,
+            duplicate_indexes,
+            next_duplicate: None,
+            size: size.max(1),
+            next_index: 0,
+            block: Vec::new(),
+            pool,
+            error: None,
+            done: false,
+        }
+    }
+
+    /// The next duplicate index (`NO_SUCH_INDEX` after the last).
+    fn read_duplicate_index(&mut self) -> Result<i64, MarkDupError> {
+        self.duplicate_indexes
+            .next()
+            .transpose()
+            .map(|v| v.unwrap_or(NO_SUCH_INDEX))
+    }
+
+    /// The records of `start..end` the sequential loop flags: it reads the first index before
+    /// the first record, then at each record reads the next one if the record's index is past
+    /// the current one (nextIndexIfNeeded, MarkDuplicates.java:935: one index per record), and
+    /// flags the record if its index equals the current one.
+    fn flagged(&mut self, start: i64, end: i64) -> Result<Vec<i64>, MarkDupError> {
+        let mut flagged = Vec::new();
+        let mut current = match self.next_duplicate {
+            Some(d) => d,
+            None => self.read_duplicate_index()?,
+        };
+        let mut i = start;
+        while i < end {
+            if i > current {
+                current = self.read_duplicate_index()?;
+            }
+            if i == current {
+                flagged.push(i);
+            }
+            // Records before `current` neither read an index nor are flagged.
+            i = if current > i { current.min(end) } else { i + 1 };
+        }
+        self.next_duplicate = Some(current);
+        Ok(flagged)
+    }
+}
+
+impl<D: Iterator<Item = Result<i64, MarkDupError>>> Iterator for Pass2Chunks<'_, D> {
+    type Item = Result<Pass2Chunk, MarkDupError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(e) = self.error.take() {
+            return Some(Err(e));
+        }
+        if self.done {
+            return None;
+        }
+        let mut blocks = self.pool.buffer();
+        let mut n = 0usize;
+        while n < self.size {
+            match self.input.next_block(&mut self.block) {
+                Ok(true) => {
+                    // A block's size was read from a 4-byte field.
+                    let size = u32::try_from(self.block.len()).expect("a BAM block size");
+                    blocks.extend_from_slice(&size.to_le_bytes());
+                    blocks.extend_from_slice(&self.block);
+                    n += 1;
+                }
+                Ok(false) => {
+                    self.done = true;
+                    break;
+                }
+                Err(e) => {
+                    self.done = true;
+                    if n == 0 {
+                        self.pool.give(blocks);
+                        return Some(Err(e));
+                    }
+                    self.error = Some(e);
+                    break;
+                }
+            }
+        }
+        if n == 0 {
+            self.pool.give(blocks);
+            return None;
+        }
+        let first_index = self.next_index;
+        self.next_index += n as i64;
+        match self.flagged(first_index, self.next_index) {
+            Ok(duplicate_indexes) => Some(Ok(Pass2Chunk {
+                first_index,
+                blocks,
+                duplicate_indexes,
+            })),
+            Err(e) => {
+                self.done = true;
+                self.error = None;
+                self.pool.give(blocks);
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+/// The sequential part of pass 2, on the calling thread: takes the rewritten chunks in file
+/// order.
+struct Collector<'a> {
+    sink: &'a mut dyn RecordSink,
+    info: &'a HeaderInfo,
+    order: CoordinateOrder,
+    libraries: &'a mut LibraryIdGenerator,
+    summary: Pass2Summary,
+    ctx: &'a RewriteContext<'a>,
+}
+
+impl Collector<'_> {
+    fn collect(&mut self, rewritten: RewrittenChunk) -> Result<(), MarkDupError> {
+        let RewrittenChunk {
+            input,
+            out,
+            metrics,
+            duplicates,
+            written,
+            removed,
+            done,
+            error,
+        } = rewritten;
+        // The sequential loop checks a record's coordinate order after reading it (a block too
+        // short for its fields fails first) and before the rest of its work: so for the
+        // records worked on, and the one with the worker's error.
+        let checked = done + usize::from(error.is_some());
+        for (k, block) in prefixed_blocks(&input.blocks).take(checked).enumerate() {
+            if data_offset(block).is_none() {
+                break; // the worker's error
+            }
+            let rec = bam::RecordRef::new(block).expect("data_offset checked the length");
+            if let Err(e) = self.order.check(&rec, self.info) {
+                // The records before it are written first, as the sequential loop writes them.
+                if k < done {
+                    let mut before = RewrittenChunk {
+                        out: Vec::new(),
+                        metrics: Vec::new(),
+                        duplicates: 0,
+                        written: 0,
+                        removed: 0,
+                        done: 0,
+                        error: None,
+                        input: Pass2Chunk {
+                            first_index: input.first_index,
+                            blocks: Vec::new(),
+                            duplicate_indexes: Vec::new(),
+                        },
+                    };
+                    rewrite_records(&input, k, self.ctx, &mut before);
+                    debug_assert!(before.error.is_none() && before.done == k);
+                    self.sink.write_blocks(&before.out)?;
+                } else {
+                    self.sink.write_blocks(&out)?;
+                }
+                return Err(e);
+            }
+        }
+        self.sink.write_blocks(&out)?;
+        if let Some(e) = error {
+            return Err(e);
+        }
+        for m in &metrics {
+            self.libraries.metrics_for(&m.library).merge(m);
+        }
+        self.summary.duplicates += duplicates;
+        self.summary.records_written += written;
+        self.summary.records_removed += removed;
+        self.ctx.pool.give(input.blocks);
+        self.ctx.pool.give(out);
+        Ok(())
+    }
+}
+
+/// The sequential output loop `write_marked_chunked` must equal: each record read, checked,
+/// counted and written in turn.
+#[cfg(test)]
+fn write_marked_sequential<I>(
     source: OpenedInput,
     mut sink: Box<dyn RecordSink>,
     duplicate_indexes: I,
@@ -210,37 +882,16 @@ where
         header,
         blocks: mut input,
     } = source;
-    // The sink may still be encoding records it was given (CRAM batches on other threads):
-    // on an error, it reports an earlier record's failure first (`RecordSink::abandon`).
     let written = (|| -> Result<Pass2Summary, MarkDupError> {
         let info = HeaderInfo::new(&header);
-        let reference_lengths: Vec<usize> = header
-            .reference_sequences()
-            .values()
-            .map(|r| r.length().get())
-            .collect();
-
-        // MarkDuplicates.doWork (line 287): the header with an assumed sort order, then the
-        // comments (:305), then the chained @PG records (:308).
-        let mut out_header = header.clone();
-        if let Some(so) = header_changes.sort_order {
-            set_sort_order(&mut out_header, so);
-        }
-        header_changes.run_dates.apply(&mut out_header);
-        for comment in header_changes.comments {
-            add_comment(&mut out_header, comment);
-        }
-        let chained = match header_changes.program.record_id {
-            Some(id) => Some(add_chained_program_records(
-                &mut out_header,
-                header_changes.pg_ids_seen,
-                header_changes.program,
-                id,
-            )?),
-            None => None,
-        };
-
+        let reference_lengths = reference_lengths(&header);
+        let (out_header, chained) = output_header(&header, header_changes)?;
         sink.write_header(&out_header)?;
+        let editor = Editor {
+            edits: *edits,
+            chained: chained.as_ref(),
+            reference_lengths: &reference_lengths,
+        };
 
         let mut duplicate_indexes = duplicate_indexes.into_iter();
         let mut next_index = || -> Result<i64, MarkDupError> {
@@ -253,124 +904,42 @@ where
         let mut order = CoordinateOrder::default();
         let mut scratch = RecordScratch::new();
         let mut block: Vec<u8> = Vec::new();
-        let mut out_block: Vec<u8> = Vec::new();
+        let mut out: Vec<u8> = Vec::new();
         let mut summary = Pass2Summary::default();
         let mut record_in_file_index: i64 = 0;
         let mut next_duplicate_index = next_index()?;
 
         while input.next_block(&mut block)? {
             cancel.check_every(record_in_file_index as u64)?;
-            let data_start = data_offset(&block).ok_or_else(|| {
-                MarkDupError::Bam(format!("malformed BAM record #{record_in_file_index}"))
-            })?;
+            let data_start = data_offset(&block).ok_or_else(|| malformed(record_in_file_index))?;
             let rec = bam::RecordRef::new(&block).expect("data_offset checked the length");
             order.check(&rec, &info)?;
 
-            let flags = rec.flags();
-            let unmapped = flags.is_unmapped();
-            let secondary_or_supplementary = flags.is_secondary() || flags.is_supplementary();
-            let paired = flags.is_segmented();
-            let mate_unmapped = flags.is_mate_unmapped();
-
-            // AbstractMarkDuplicatesCommandLineProgram.addReadToLibraryMetrics (line 207).
             let library = libraries.library_name(record::rg_tag(&rec)?);
-            let known_fragment = scratch.is_single_end_read_known_fragment(&rec)?;
+            let facts = ReadFacts::of(&rec, &mut scratch)?;
             let metrics = libraries.metrics_for(&library);
-            metrics.add_read(
-                unmapped,
-                secondary_or_supplementary,
-                paired,
-                mate_unmapped,
-                known_fragment,
-            );
+            facts.add_read(metrics);
 
-            // nextIndexIfNeeded (MarkDuplicates.java:935), coordinate order.
             if record_in_file_index > next_duplicate_index {
                 next_duplicate_index = next_index()?;
             }
             let is_duplicate = record_in_file_index == next_duplicate_index;
-            let mut new_flags = flags;
+            let mut flags = rec.flags();
             if is_duplicate {
-                new_flags.insert(Flags::DUPLICATE);
-                metrics.add_duplicate(
-                    unmapped,
-                    secondary_or_supplementary,
-                    paired,
-                    mate_unmapped,
-                    known_fragment,
-                );
+                flags.insert(Flags::DUPLICATE);
+                facts.add_duplicate(metrics);
                 summary.duplicates += 1;
             } else {
-                new_flags.remove(Flags::DUPLICATE);
+                flags.remove(Flags::DUPLICATE);
             }
-
-            let tag_error = |e: String| {
-                MarkDupError::Bam(format!(
-                    "record {}: {e}",
-                    String::from_utf8_lossy(record::read_name(&rec))
-                ))
-            };
-            // htsjdk decodes the attributes (BAMRecord.decodeAttributes, resolving a long CIGAR from
-            // CG), CLEAR_DT removes DT, TAGGING_POLICY sets it, setAttribute(PG, ..) sets or removes
-            // PG, and BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
-            let mut attrs = Attributes::parse(&block[data_start..]).map_err(tag_error)?;
-            // Port of MarkDuplicates.java:365-367.
-            if edits.clear_dt {
-                attrs.remove(DUPLICATE_TYPE_TAG);
-            }
-            // Port of MarkDuplicates.java:369-375. isOpticalDuplicate is always false in flow mode
-            // (no optical duplicate indexes without pairs, MarkDuplicates.java:905), so only `All`
-            // tags, and only with LB.
-            if edits.tagging_policy == TaggingPolicy::All && is_duplicate {
-                attrs.insert(DUPLICATE_TYPE_TAG, TagValue::Str(DUPLICATE_TYPE_LIBRARY));
-            }
-
-            // Port of MarkDuplicates.java:415-419: the index moves on before a removed duplicate is
-            // skipped (its metrics are already counted).
             record_in_file_index += 1;
-            if edits.remove_duplicates && is_duplicate {
+            out.clear();
+            if editor.write(&block, data_start, &rec, flags, is_duplicate, &mut out)? {
+                sink.write_block(&out[4..])?;
+                summary.records_written += 1;
+            } else {
                 summary.records_removed += 1;
-                continue;
             }
-
-            // Port of MarkDuplicates.java:423-425: with PROGRAM_RECORD_ID not null and
-            // ADD_PG_TAG_TO_READS, rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
-            let new_pg = match &chained {
-                Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(&rec)?)),
-                _ => None,
-            };
-            let long_cigar = take_long_cigar(&block, &mut attrs).map_err(tag_error)?;
-            match new_pg {
-                Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
-                Some(None) => {
-                    attrs.remove(*b"PG");
-                }
-                None => {}
-            }
-            if let Some((count, payload)) = long_cigar {
-                // BinaryCigarCodec.encode gives an int[]: written as a signed array (B:i).
-                attrs.insert(
-                    *b"CG",
-                    TagValue::Array {
-                        width: 4,
-                        float: false,
-                        unsigned: false,
-                        count,
-                        payload,
-                    },
-                );
-            }
-            out_block.clear();
-            out_block.extend_from_slice(&block[..data_start]);
-            out_block[FLAG_OFFSET..FLAG_OFFSET + 2]
-                .copy_from_slice(&new_flags.bits().to_le_bytes());
-            normalize_sequence_and_qualities(&mut out_block);
-            let bin = indexing_bin(&out_block, &reference_lengths).map_err(tag_error)?;
-            out_block[BIN_OFFSET..BIN_OFFSET + 2].copy_from_slice(&bin.to_le_bytes());
-            attrs.write(&mut out_block);
-
-            sink.write_block(&out_block)?;
-            summary.records_written += 1;
         }
         Ok(summary)
     })();
@@ -727,6 +1296,7 @@ mod tests {
                 sort_order,
             },
             edits,
+            crate::threads::Threads::available(),
             &CancelFlag::new(),
         )
         .unwrap();
@@ -1094,5 +1664,551 @@ mod tests {
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
         let mut attrs = Attributes::parse(b"CGZx\0").unwrap();
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
+    }
+
+    // ---- Chunked (parallel) pass 2 against the sequential loop ----
+
+    use std::sync::{Arc, Mutex};
+
+    use crate::args::FlowArgs;
+    use crate::input::InputFormat;
+    use crate::metrics::FlowDuplicationMetrics;
+    use crate::threads::Threads;
+
+    /// Everything a pass-2 run handed its sink.
+    #[derive(Debug, Default, PartialEq)]
+    struct Recorded {
+        header: Option<sam::Header>,
+        /// Every record written, `block_size`-prefixed, in order.
+        records: Vec<u8>,
+        finished: bool,
+        abandoned: bool,
+    }
+
+    /// A sink that keeps what it is given.
+    struct RecordingSink(Arc<Mutex<Recorded>>);
+
+    impl RecordSink for RecordingSink {
+        fn write_header(&mut self, header: &sam::Header) -> Result<(), MarkDupError> {
+            let mut r = self.0.lock().unwrap();
+            assert!(r.header.is_none() && r.records.is_empty());
+            r.header = Some(header.clone());
+            Ok(())
+        }
+
+        fn write_block(&mut self, block: &[u8]) -> Result<(), MarkDupError> {
+            let mut r = self.0.lock().unwrap();
+            r.records
+                .extend_from_slice(&(block.len() as u32).to_le_bytes());
+            r.records.extend_from_slice(block);
+            Ok(())
+        }
+
+        fn write_blocks(&mut self, prefixed: &[u8]) -> Result<(), MarkDupError> {
+            self.0.lock().unwrap().records.extend_from_slice(prefixed);
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>) -> Result<Option<String>, MarkDupError> {
+            self.0.lock().unwrap().finished = true;
+            Ok(None)
+        }
+
+        fn abandon(self: Box<Self>, error: MarkDupError) -> MarkDupError {
+            self.0.lock().unwrap().abandoned = true;
+            error
+        }
+    }
+
+    /// How pass 2 runs: the sequential loop, or in chunks of `chunk` records on `threads`
+    /// threads.
+    #[derive(Debug, Clone, Copy)]
+    enum Mode {
+        Sequential,
+        Chunked { chunk: usize, threads: usize },
+    }
+
+    /// What a pass-2 run gave: the sink's view, and the summary and metrics or the error.
+    #[derive(Debug, PartialEq)]
+    struct Pass2Run {
+        sink: Recorded,
+        result: Result<(Pass2Summary, Vec<FlowDuplicationMetrics>), String>,
+    }
+
+    fn run_pass2(
+        input: &Path,
+        duplicates: &[i64],
+        pg_ids_seen: &[Option<String>],
+        (program, edits): &(ProgramInfo, RecordEdits),
+        mode: Mode,
+    ) -> Pass2Run {
+        let cancel = CancelFlag::new();
+        let threads = match mode {
+            Mode::Sequential => Threads::ONE,
+            Mode::Chunked { threads, .. } => Threads::new(threads).unwrap(),
+        };
+        let source =
+            crate::input::open_input(input, InputFormat::Bam, None, threads, &cancel).unwrap();
+        let run_dates = ReadGroupRunDates::from_header(&source.header).unwrap();
+        let mut libraries =
+            LibraryIdGenerator::new(&HeaderInfo::new(&source.header).library_pairs());
+        let recorded = Arc::new(Mutex::new(Recorded::default()));
+        let sink = Box::new(RecordingSink(Arc::clone(&recorded)));
+        let comments = ["c1".to_string()];
+        let header_changes = HeaderChanges {
+            run_dates: &run_dates,
+            pg_ids_seen: if program.record_id.is_some() {
+                pg_ids_seen
+            } else {
+                &[]
+            },
+            program,
+            comments: &comments,
+            sort_order: None,
+        };
+        let indexes = duplicates.iter().map(|&i| Ok(i));
+        let result = match mode {
+            Mode::Sequential => write_marked_sequential(
+                source,
+                sink,
+                indexes,
+                &mut libraries,
+                &header_changes,
+                edits,
+                &cancel,
+            ),
+            Mode::Chunked { chunk, .. } => write_marked_chunked(
+                source,
+                sink,
+                indexes,
+                &mut libraries,
+                &header_changes,
+                edits,
+                threads,
+                &cancel,
+                chunk,
+            ),
+        };
+        let result = result
+            .map(|s| (s, libraries.into_metrics()))
+            .map_err(|e| e.to_string());
+        let sink = std::mem::take(&mut *recorded.lock().unwrap());
+        Pass2Run { sink, result }
+    }
+
+    /// The option sets that change what pass 2 does to records.
+    fn edit_variants() -> Vec<(ProgramInfo<'static>, RecordEdits)> {
+        let edits = RecordEdits::default();
+        vec![
+            (default_program(), edits),
+            (
+                default_program(),
+                RecordEdits {
+                    remove_duplicates: true,
+                    ..edits
+                },
+            ),
+            (
+                default_program(),
+                RecordEdits {
+                    tagging_policy: TaggingPolicy::All,
+                    clear_dt: false,
+                    ..edits
+                },
+            ),
+            (
+                default_program(),
+                RecordEdits {
+                    add_pg_tag_to_reads: false,
+                    tagging_policy: TaggingPolicy::All,
+                    ..edits
+                },
+            ),
+            (
+                ProgramInfo {
+                    record_id: None,
+                    ..default_program()
+                },
+                RecordEdits {
+                    remove_duplicates: true,
+                    tagging_policy: TaggingPolicy::All,
+                    ..edits
+                },
+            ),
+        ]
+    }
+
+    fn golden_inputs() -> Vec<std::path::PathBuf> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/markdup");
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(".sorted.bam"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn record_count(input: &Path) -> i64 {
+        let mut r = bam::io::Reader::new(File::open(input).unwrap());
+        r.read_header().unwrap();
+        r.records().count() as i64
+    }
+
+    /// Pass 1 and the duplicate sets with the wgsextract arguments: the duplicate indexes and
+    /// the `PG` values seen. None if pass 1 fails on `input`.
+    fn real_duplicates(input: &Path) -> Option<(Vec<i64>, Vec<Option<String>>)> {
+        let cancel = CancelFlag::new();
+        let mut args = crate::MarkDupArgs::new(input.into(), "unused".into(), "unused".into());
+        args.flow = FlowArgs {
+            use_end_in_unpaired_reads: true,
+            use_unpaired_clipped_end: true,
+            ..FlowArgs::default()
+        };
+        args.threads = Threads::ONE;
+        let source =
+            crate::input::open_input(input, InputFormat::Bam, None, Threads::ONE, &cancel).ok()?;
+        let pass1 = crate::pass1::build_read_ends(source, &args).ok()?;
+        let mut sorter = crate::sorting::ExternalSorter::new(
+            1_000_000,
+            &[],
+            i64::cmp as fn(&i64, &i64) -> std::cmp::Ordering,
+        );
+        crate::dupsets::generate_duplicate_indexes(pass1.fragments, &args.flow, &mut sorter)
+            .ok()?;
+        let indexes = sorter.finish().ok()?.collect::<Result<Vec<_>, _>>().ok()?;
+        Some((indexes, pass1.pg_ids_seen))
+    }
+
+    /// Writes SAM text as a BAM.
+    fn sam_to_bam(path: &Path, text: &str) {
+        let mut r = sam::io::Reader::new(text.as_bytes());
+        let h = r.read_header().unwrap();
+        let mut w = bam::io::Writer::new(File::create(path).unwrap());
+        w.write_header(&h).unwrap();
+        for rec in r.record_bufs(&h) {
+            w.write_alignment_record(&h, &rec.unwrap()).unwrap();
+        }
+        w.try_finish().unwrap();
+    }
+
+    /// A coordinate-sorted input of 9,000 placed records (three per position, unmapped placed
+    /// ones, secondaries, both strands) with read groups of two libraries and one without `LB`,
+    /// some without `RG`, three `PG` values and some `DT`, then 600 unplaced unmapped reads:
+    /// several 4096-record chunks.
+    fn synthetic_bam(path: &Path) {
+        let mut text = String::from(
+            "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
+@RG\tID:rg1\tSM:s\tLB:libA\n@RG\tID:rg2\tSM:s\tLB:libB\n@RG\tID:rg3\tSM:s\tLB:libA\n\
+@RG\tID:rg4\tSM:s\n@PG\tID:pgA\tPN:a\n@PG\tID:pgB\tPN:b\n",
+        );
+        for i in 0..9_000 {
+            let flag = match i % 13 {
+                0 => 4,
+                3 => 256,
+                5 | 8 => 16,
+                _ => 0,
+            };
+            let cigar = if flag == 4 { "*" } else { "10M" };
+            let mut tags = String::new();
+            if i % 9 != 4 {
+                tags.push_str(&format!("\tRG:Z:rg{}", 1 + i % 4));
+            }
+            match i % 3 {
+                0 => tags.push_str("\tPG:Z:pgA"),
+                1 => tags.push_str("\tPG:Z:pgB"),
+                _ => {}
+            }
+            if i % 5 == 0 {
+                tags.push_str("\tDT:Z:SQ");
+            }
+            text.push_str(&format!(
+                "r{i}\t{flag}\tchr1\t{}\t60\t{cigar}\t*\t0\t0\tACGTACGTAC\tIIIII#IIII{tags}\n",
+                100 + i / 3
+            ));
+        }
+        for i in 0..600 {
+            text.push_str(&format!(
+                "u{i}\t4\t*\t0\t0\t*\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tRG:Z:rg2\n"
+            ));
+        }
+        sam_to_bam(path, &text);
+    }
+
+    /// Duplicate index streams for an input of `n` records besides the real one: every third
+    /// record, one with repeated values and values past the end (the sequential loop takes one
+    /// value per record), and every record.
+    fn duplicate_patterns(n: i64, real: Vec<i64>) -> Vec<Vec<i64>> {
+        let mut repeats = vec![0, 0, 1, 4, 4, 4, 5, 4095, 4096, 4096, 4097];
+        repeats.extend([n - 2, n - 1, n - 1, n + 5]);
+        repeats.retain(|&i| i >= 0);
+        repeats.sort();
+        vec![
+            real,
+            (0..n).filter(|i| i % 3 == 1).collect(),
+            repeats,
+            (0..n).collect(),
+        ]
+    }
+
+    /// Every golden fixture and a several-chunk input, every option set that changes records,
+    /// several duplicate index streams: pass 2 in chunks of 1, 3, 256 and 4096 records on 1 and 4
+    /// threads gives the sink the same header and records, and the same summary and metrics (or
+    /// the same error), as the sequential loop.
+    #[test]
+    fn rewrite_chunk_equals_sequential() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inputs = golden_inputs();
+        assert!(inputs.len() >= 16, "{inputs:?}");
+        let synthetic = dir.path().join("synthetic.bam");
+        synthetic_bam(&synthetic);
+        inputs.push(synthetic.clone());
+        let variants = edit_variants();
+        let mut compared = 0;
+        for input in &inputs {
+            let n = record_count(input);
+            let (real, pg_ids_seen) = real_duplicates(input).unwrap_or_default();
+            if input == &synthetic {
+                assert!(real.len() > 500, "{}", real.len());
+            }
+            for duplicates in duplicate_patterns(n, real) {
+                for variant in &variants {
+                    let sequential =
+                        run_pass2(input, &duplicates, &pg_ids_seen, variant, Mode::Sequential);
+                    for chunk in [1, 3, PASS2_CHUNK, 4096] {
+                        for threads in [1, 4] {
+                            let mode = Mode::Chunked { chunk, threads };
+                            let chunked =
+                                run_pass2(input, &duplicates, &pg_ids_seen, variant, mode);
+                            assert!(
+                                chunked == sequential,
+                                "{}: {mode:?} {:?} differs: {:?} vs {:?}",
+                                input.display(),
+                                variant.1,
+                                chunked.result,
+                                sequential.result,
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(compared > 1000, "{compared}");
+    }
+
+    /// A record block: `name`, reference 0 at 0-based `pos`, `flag`, CIGAR `ops` (op, len),
+    /// `l_seq` bases (code 1) with qualities 30, then the raw auxiliary data `aux`.
+    fn record_block(
+        name: &str,
+        pos: i32,
+        flag: u16,
+        ops: &[(u32, u32)],
+        l_seq: u32,
+        aux: &[u8],
+    ) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&0i32.to_le_bytes());
+        b.extend_from_slice(&pos.to_le_bytes());
+        b.push(name.len() as u8 + 1);
+        b.push(60);
+        b.extend_from_slice(&4680u16.to_le_bytes());
+        b.extend_from_slice(&(ops.len() as u16).to_le_bytes());
+        b.extend_from_slice(&flag.to_le_bytes());
+        b.extend_from_slice(&l_seq.to_le_bytes());
+        b.extend_from_slice(&(-1i32).to_le_bytes());
+        b.extend_from_slice(&(-1i32).to_le_bytes());
+        b.extend_from_slice(&0i32.to_le_bytes());
+        b.extend_from_slice(name.as_bytes());
+        b.push(0);
+        for (op, len) in ops {
+            b.extend_from_slice(&(len << 4 | op).to_le_bytes());
+        }
+        b.extend(std::iter::repeat_n(0x11u8, l_seq.div_ceil(2) as usize));
+        b.extend(std::iter::repeat_n(30u8, l_seq as usize));
+        b.extend_from_slice(aux);
+        b
+    }
+
+    /// Writes record blocks as a BAM with one 100 kb reference.
+    fn blocks_to_bam(path: &Path, blocks: &[Vec<u8>]) {
+        use std::io::Write as _;
+        let header: sam::Header = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n"
+            .parse()
+            .unwrap();
+        let mut w = bam::io::Writer::new(File::create(path).unwrap());
+        w.write_header(&header).unwrap();
+        for b in blocks {
+            let inner = w.get_mut();
+            inner.write_all(&(b.len() as u32).to_le_bytes()).unwrap();
+            inner.write_all(b).unwrap();
+        }
+        w.try_finish().unwrap();
+    }
+
+    /// The records of an input, cancelling `cancel` once `after` of them were read.
+    struct CancellingBlocks {
+        inner: Box<dyn RecordBlocks>,
+        read: usize,
+        after: usize,
+        cancel: CancelFlag,
+    }
+
+    impl RecordBlocks for CancellingBlocks {
+        fn next_block(&mut self, buf: &mut Vec<u8>) -> Result<bool, MarkDupError> {
+            self.read += 1;
+            if self.read == self.after {
+                self.cancel.cancel();
+            }
+            self.inner.next_block(buf)
+        }
+    }
+
+    /// Ctrl-C in the middle of pass 2: `Interrupted`, the sink abandoned (its temporary file
+    /// is then removed by the run), with any chunk size and thread count.
+    #[test]
+    fn cancel_mid_pass2_is_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("synthetic.bam");
+        synthetic_bam(&input);
+        for (chunk, threads) in [(PASS2_CHUNK, 1), (PASS2_CHUNK, 4), (3, 4), (4096, 2)] {
+            let cancel = CancelFlag::new();
+            let threads = Threads::new(threads).unwrap();
+            let source =
+                crate::input::open_input(&input, InputFormat::Bam, None, threads, &cancel).unwrap();
+            let header = source.header.clone();
+            let source = OpenedInput {
+                header: source.header,
+                blocks: Box::new(CancellingBlocks {
+                    inner: source.blocks,
+                    read: 0,
+                    after: 5_000,
+                    cancel: cancel.clone(),
+                }),
+            };
+            let run_dates = ReadGroupRunDates::from_header(&header).unwrap();
+            let mut libraries = LibraryIdGenerator::new(&HeaderInfo::new(&header).library_pairs());
+            let recorded = Arc::new(Mutex::new(Recorded::default()));
+            let program = default_program();
+            let result = write_marked_chunked(
+                source,
+                Box::new(RecordingSink(Arc::clone(&recorded))),
+                std::iter::empty(),
+                &mut libraries,
+                &HeaderChanges {
+                    run_dates: &run_dates,
+                    pg_ids_seen: &[],
+                    program: &program,
+                    comments: &[],
+                    sort_order: None,
+                },
+                &RecordEdits::default(),
+                threads,
+                &cancel,
+                chunk,
+            );
+            assert!(
+                matches!(result, Err(MarkDupError::Interrupted)),
+                "chunk {chunk}, {threads:?}: {result:?}"
+            );
+            let r = recorded.lock().unwrap();
+            assert!(r.abandoned && !r.finished, "chunk {chunk}, {threads:?}");
+        }
+    }
+
+    /// Faults pass 2 meets in a record, in the order the sequential loop meets them.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Fault {
+        /// A block too short for its fixed fields (before the order check).
+        Malformed,
+        /// Placed before the previous record (the order check).
+        OutOfOrder,
+        /// `RG` not a string (the library, after the order check).
+        RgNotString,
+        /// A long-CIGAR sentinel with a `CG` that is not an integer array (the tags).
+        BadCg,
+        /// Out of order and `RG` not a string: the order check comes first.
+        OutOfOrderRgNotString,
+    }
+
+    /// 9,000 records at increasing positions with `faults` at their indexes.
+    fn faulty_bam(path: &Path, faults: &[(usize, Fault)]) {
+        let blocks: Vec<Vec<u8>> = (0..9_000)
+            .map(|i| {
+                let name = format!("f{i}");
+                let pos = 1_000 + i as i32 / 2;
+                let rg = b"RGZrg1\0".as_slice();
+                match faults.iter().find(|(at, _)| *at == i).map(|(_, f)| *f) {
+                    None => record_block(&name, pos, 0, &[(0, 10)], 10, rg),
+                    Some(Fault::Malformed) => vec![0; 20],
+                    Some(Fault::OutOfOrder) => record_block(&name, 5, 0, &[(0, 10)], 10, rg),
+                    Some(Fault::RgNotString) => {
+                        record_block(&name, pos, 0, &[(0, 10)], 10, b"RGi\x05\0\0\0")
+                    }
+                    Some(Fault::BadCg) => {
+                        record_block(&name, pos, 0, &[(4, 10), (3, 5)], 10, b"CGZx\0")
+                    }
+                    Some(Fault::OutOfOrderRgNotString) => {
+                        record_block(&name, 5, 0, &[(0, 10)], 10, b"RGi\x05\0\0\0")
+                    }
+                }
+            })
+            .collect();
+        blocks_to_bam(path, &blocks);
+    }
+
+    /// Inputs with faults across chunk boundaries, alone and two together in either order:
+    /// chunked pass 2 reports the error the sequential loop reports, after giving the sink the
+    /// same records first (so a CRAM sink's earlier failure would still win, as it does
+    /// sequentially), at every chunk size and thread count, with and without removed
+    /// duplicates.
+    #[test]
+    fn chunked_errors_equal_sequential() {
+        use Fault::*;
+        let dir = tempfile::tempdir().unwrap();
+        let cases: Vec<Vec<(usize, Fault)>> = vec![
+            vec![(5_000, OutOfOrder)],
+            vec![(4_096, BadCg)],
+            vec![(4_097, RgNotString)],
+            vec![(4_500, Malformed)],
+            vec![(1, OutOfOrder), (2, Malformed)],
+            vec![(4_999, OutOfOrder), (5_000, BadCg)],
+            vec![(4_999, BadCg), (5_000, OutOfOrder)],
+            vec![(4_100, OutOfOrder), (8_000, RgNotString)],
+            vec![(4_100, RgNotString), (4_101, OutOfOrder)],
+            vec![(5_000, OutOfOrderRgNotString)],
+            vec![(5_000, Malformed), (5_001, OutOfOrder)],
+            vec![(8_999, OutOfOrder)],
+        ];
+        let variants: Vec<_> = edit_variants().into_iter().take(2).collect();
+        for (k, faults) in cases.iter().enumerate() {
+            let input = dir.path().join(format!("faulty{k}.bam"));
+            faulty_bam(&input, faults);
+            let duplicates: Vec<i64> = (0..9_000).filter(|i| i % 3 == 1).collect();
+            for (v, variant) in variants.iter().enumerate() {
+                let sequential = run_pass2(&input, &duplicates, &[], variant, Mode::Sequential);
+                // Removed duplicates are skipped before their CG is read: a removed BadCg
+                // record is no error.
+                if v == 0 {
+                    assert!(sequential.result.is_err(), "{faults:?}");
+                    assert!(sequential.sink.abandoned && !sequential.sink.finished);
+                }
+                for chunk in [1, 3, PASS2_CHUNK, 4096] {
+                    for threads in [1, 4] {
+                        let mode = Mode::Chunked { chunk, threads };
+                        let chunked = run_pass2(&input, &duplicates, &[], variant, mode);
+                        assert!(
+                            chunked == sequential,
+                            "{faults:?} {mode:?} {:?}: {:?} vs {:?} ({} vs {} bytes written)",
+                            variant.1,
+                            chunked.result,
+                            sequential.result,
+                            chunked.sink.records.len(),
+                            sequential.sink.records.len(),
+                        );
+                    }
+                }
+            }
+        }
     }
 }
