@@ -1,7 +1,7 @@
 # Option cases (scripts/oracle/make-markdup-cases.sh, crates/rgatk/tests/cases.rs). Tab-separated:
 # case fixture input output invocation expect args
 # fixture: tests/fixtures/markdup/<f>.sam or nosort/<f>.sam; * = every tests/fixtures/markdup/*.sam.
-# input: bam | cram | cram-lossy | cram31. output: bam | cram.
+# input: bam | cram | cram-lossy | cram31 | cram-gatk (written by GATK PrintReads). output: bam | cram.
 # invocation: gatk | picard (picard rows spell every argument NAME=value).
 # expect: oracle | reject (no oracle run; rgatk exits 2 naming the first option of args, or
 # REFERENCE_SEQUENCE when args are only @noref) | same:<case>.
@@ -41,6 +41,7 @@ cram_in	*	cram	bam	gatk	oracle
 cram_in_endq	*	cram	bam	gatk	oracle	@raw --VALIDATION_STRINGENCY SILENT --FLOW_MODE true --FLOW_DUP_STRATEGY FLOW_END_QUALITY_STRATEGY --FLOW_USE_END_IN_UNPAIRED_READS true
 cram_in_lossy	cram_edges	cram-lossy	bam	gatk	oracle	
 cram_in_v31	cram_edges	cram31	bam	gatk	same:cram_in	
+cram_in_gatk	cram_edges	cram-gatk	bam	gatk	oracle	
 cram_out	*	bam	cram	gatk	oracle	
 cram_both	*	cram	cram	gatk	oracle	
 cram_out_tag_all	mixed	bam	cram	gatk	oracle	--TAGGING_POLICY All

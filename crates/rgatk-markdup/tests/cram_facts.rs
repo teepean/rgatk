@@ -416,15 +416,65 @@ fn gatk_cram_header_and_tags() {
 }
 
 /// Row "missing SEQ": htsjdk writes a SEQ `*` record with read length 0 and one substitution per
-/// CIGAR base (`CRAMRecordReadFeatures.java:74-79`), which htsjdk decodes back to 40M; noodles
-/// builds the CIGAR from the read length and non-substitution features only (record/cigar.rs:
-/// 28-66), so it decodes no CIGAR.
+/// CIGAR base (`CRAMRecordReadFeatures.java:74-79`), which htsjdk decodes back to 40M. noodles has
+/// two CIGAR paths: `Cigar::try_clone_into_vec` (record/cigar.rs:28-66, used by the `RecordBuf`
+/// conversion here) skips substitution features and gives no CIGAR, while `Cigar::iter`
+/// (record/cigar/iter.rs:37-80) counts each substitution as a 1-base match and gives 40M.
 #[test]
 fn gatk_cram_seq_star_has_no_cigar_in_noodles() {
     let d = decode(&gatk_cram("cram_edges.cram_out.cram"));
     let r = by_name(&d.records, "sec_noseq");
     assert_eq!(cigar(r), "");
     assert_eq!(seq(r), "");
+}
+
+/// Row "missing SEQ", the path rgatk takes: `cram_decode` BAM-encodes the `cram::Record` itself,
+/// and noodles' BAM writer reads the CIGAR through `Cigar::iter`, which keeps htsjdk's 40M (golden
+/// `cram_edges.cram_in_gatk`, a GATK-written CRAM input). If this fails after a noodles upgrade,
+/// rgatk would start dropping the CIGAR of such reads.
+#[test]
+fn gatk_cram_seq_star_keeps_cigar_through_bam_encoding() {
+    use noodles::sam::alignment::Record as _;
+    let mut reader =
+        cram::io::Reader::new(std::fs::File::open(input("cram_edges.gatk.cram")).unwrap());
+    let header = reader.read_header().unwrap();
+    let mut container = cram::io::reader::Container::default();
+    let mut found = Vec::new();
+    while reader.read_container(&mut container).unwrap() != 0 {
+        let compression_header = container.compression_header().unwrap();
+        for slice in container.slices() {
+            let slice = slice.unwrap();
+            let (core, external) = slice.decode_blocks().unwrap();
+            let records = slice
+                .records(repository(), &header, &compression_header, &core, &external)
+                .unwrap();
+            for record in records.iter() {
+                if record.name().map(|n| n.as_ref()) != Some(&b"sec_noseq"[..]) {
+                    continue;
+                }
+                let ops: Vec<_> = record
+                    .cigar()
+                    .iter()
+                    .map(|op| op.unwrap())
+                    .map(|op| (op.kind(), op.len()))
+                    .collect();
+                // BAM-encoded as rgatk does, then read back.
+                let mut writer = bam::io::Writer::from(Vec::new());
+                writer.write_alignment_record(&header, &record).unwrap();
+                let bytes = writer.into_inner();
+                let mut reader = bam::io::Reader::from(&bytes[..]);
+                let mut buf = bam::Record::default();
+                reader.read_record(&mut buf).unwrap();
+                let rec = RecordBuf::try_from_alignment_record(&header, &buf).unwrap();
+                found.push((ops, cigar(&rec), seq(&rec)));
+            }
+        }
+    }
+    use noodles::sam::alignment::record::cigar::op::Kind;
+    assert_eq!(
+        found,
+        [(vec![(Kind::Match, 40)], "40M".to_string(), String::new())]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
