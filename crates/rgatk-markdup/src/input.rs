@@ -272,14 +272,16 @@ impl RecordBlocks for CramBlocks {
 /// hold it; None otherwise.
 fn peek_container_reference(reader: &mut impl BufRead) -> Option<i32> {
     let buf = reader.fill_buf().ok()?;
-    itf8(buf.get(4..)?)
+    itf8(buf.get(4..)?).map(|(v, _)| v)
 }
 
-/// An `itf8` integer (CRAM spec 3.1, section 2.3) from the start of `src`.
-fn itf8(src: &[u8]) -> Option<i32> {
+/// An `itf8` integer (CRAM spec 3.1, section 2.3) from the start of `src`, and its length in
+/// bytes.
+pub(crate) fn itf8(src: &[u8]) -> Option<(i32, usize)> {
     let first = *src.first()?;
     let b0 = u32::from(first);
     let byte = |i: usize| src.get(i).map(|&b| u32::from(b));
+    let len = (first.leading_ones() as usize + 1).min(5);
     let v = match first.leading_ones() {
         0 => b0,
         1 => (b0 & 0x3f) << 8 | byte(1)?,
@@ -289,7 +291,7 @@ fn itf8(src: &[u8]) -> Option<i32> {
             (b0 & 0x0f) << 28 | byte(1)? << 20 | byte(2)? << 12 | byte(3)? << 4 | (byte(4)? & 0x0f)
         }
     };
-    Some(v as i32)
+    Some((v as i32, len))
 }
 
 /// Largest record block accepted (256 MiB): bounds the allocation for a corrupt `block_size`.
@@ -368,12 +370,12 @@ mod tests {
 
     #[test]
     fn itf8_values() {
-        assert_eq!(itf8(&[0x05]), Some(5));
-        assert_eq!(itf8(&[0x81, 0x00]), Some(256));
-        assert_eq!(itf8(&[0xc1, 0x00, 0x00]), Some(1 << 16));
-        assert_eq!(itf8(&[0xe1, 0x00, 0x00, 0x00]), Some(1 << 24));
-        assert_eq!(itf8(&[0xff, 0xff, 0xff, 0xff, 0x0f]), Some(-1));
-        assert_eq!(itf8(&[0xff, 0xff, 0xff, 0xff, 0x0e]), Some(-2));
+        assert_eq!(itf8(&[0x05]), Some((5, 1)));
+        assert_eq!(itf8(&[0x81, 0x00]), Some((256, 2)));
+        assert_eq!(itf8(&[0xc1, 0x00, 0x00]), Some((1 << 16, 3)));
+        assert_eq!(itf8(&[0xe1, 0x00, 0x00, 0x00]), Some((1 << 24, 4)));
+        assert_eq!(itf8(&[0xff, 0xff, 0xff, 0xff, 0x0f]), Some((-1, 5)));
+        assert_eq!(itf8(&[0xff, 0xff, 0xff, 0xff, 0x0e]), Some((-2, 5)));
         assert_eq!(itf8(&[0x81]), None);
         let mut header: &[u8] = &[9, 0, 0, 0, 0x02, 0x00];
         assert_eq!(peek_container_reference(&mut header), Some(2));

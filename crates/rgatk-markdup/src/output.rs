@@ -8,6 +8,9 @@ use std::path::Path;
 use noodles::sam::alignment::io::Write as _;
 use noodles::{cram, fasta, sam};
 
+use noodles::bgzf::io::writer::CompressionLevel;
+
+use crate::companions::Md5Writer;
 use crate::cram_encode::CramRecord;
 use crate::error::MarkDupError;
 use crate::reference::Reference;
@@ -40,6 +43,52 @@ pub fn output_format(path: &Path) -> Result<OutputFormat, MarkDupError> {
     }
 }
 
+/// The file a sink writes: plain, or with every byte hashed for `CREATE_MD5_FILE`
+/// (`OutputFile::with_md5`).
+pub struct OutputFile(FileInner);
+
+enum FileInner {
+    Plain(File),
+    Hashed(Md5Writer<File>),
+}
+
+impl OutputFile {
+    /// Bytes written to `file` are hashed; the sink's `finish` returns their MD5.
+    pub fn with_md5(file: File) -> OutputFile {
+        OutputFile(FileInner::Hashed(Md5Writer::new(file)))
+    }
+
+    /// The MD5 of the bytes written (32 lowercase hex digits), if they were hashed.
+    fn finish(self) -> Option<String> {
+        match self.0 {
+            FileInner::Plain(_) => None,
+            FileInner::Hashed(w) => Some(w.finish().1),
+        }
+    }
+}
+
+impl From<File> for OutputFile {
+    fn from(file: File) -> OutputFile {
+        OutputFile(FileInner::Plain(file))
+    }
+}
+
+impl Write for OutputFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match &mut self.0 {
+            FileInner::Plain(f) => f.write(buf),
+            FileInner::Hashed(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.0 {
+            FileInner::Plain(f) => f.flush(),
+            FileInner::Hashed(w) => w.flush(),
+        }
+    }
+}
+
 /// Where pass 2 writes the output: the header, then record blocks in output order.
 pub trait RecordSink: Send {
     /// Writes the output header; called once, before any record.
@@ -48,21 +97,43 @@ pub trait RecordSink: Send {
     fn write_block(&mut self, block: &[u8]) -> Result<(), MarkDupError>;
     /// Writes a buffer of records, each a BAM record block preceded by its `block_size`.
     fn write_blocks(&mut self, prefixed: &[u8]) -> Result<(), MarkDupError>;
-    /// Writes what is pending and the end-of-file marker.
-    fn finish(self: Box<Self>) -> Result<(), MarkDupError>;
+    /// Writes what is pending and the end-of-file marker. Returns the MD5 of every byte written
+    /// (32 lowercase hex digits) when the file was `OutputFile::with_md5`.
+    fn finish(self: Box<Self>) -> Result<Option<String>, MarkDupError>;
 }
 
 /// A sink writing `format` to `file`. CRAM needs `reference` (the run checks the header's
 /// `@SQ` lines against it first); its contigs are read through a repository of the sink's own.
+///
+/// `compression_level` (`COMPRESSION_LEVEL`, 0 to 9) is the BGZF level of BAM output; None is
+/// noodles' default, 6 (rgatk's default, not GATK's 2). CRAM output ignores it, as htsjdk does:
+/// MarkDuplicates' writer factory takes the level set by `COMPRESSION_LEVEL` and hands it only to
+/// BAM writers (htsjdk/src/main/java/htsjdk/samtools/SAMFileWriterFactory.java:59, :296; the CRAM
+/// writer, :672-678, gets none), and CRAM blocks use
+/// htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMEncodingStrategy.java:48
+/// (`Defaults.COMPRESSION_LEVEL`).
 pub fn create_sink(
-    file: File,
+    file: impl Into<OutputFile>,
     format: OutputFormat,
     reference: Option<&Reference>,
+    compression_level: Option<u8>,
 ) -> Result<Box<dyn RecordSink>, MarkDupError> {
+    let file = file.into();
     match format {
-        OutputFormat::Bam => Ok(Box::new(BamSink {
-            writer: crate::bam_io::writer(file),
-        })),
+        OutputFormat::Bam => {
+            let level = compression_level
+                .map(|n| {
+                    CompressionLevel::new(n).ok_or_else(|| {
+                        MarkDupError::Unsupported(format!(
+                            "compression level {n}: the level must be 0 to 9"
+                        ))
+                    })
+                })
+                .transpose()?;
+            Ok(Box::new(BamSink {
+                writer: crate::bam_io::writer(file, level),
+            }))
+        }
         OutputFormat::Cram => {
             let reference = reference.ok_or_else(|| MarkDupError::ReferenceRequired {
                 what: "CRAM output".to_string(),
@@ -86,7 +157,7 @@ pub fn create_sink(
 /// BAM output: record blocks written as they are (Phase 1's raw copy) through multithreaded
 /// BGZF compression.
 struct BamSink {
-    writer: crate::bam_io::BamWriter,
+    writer: crate::bam_io::BamWriter<OutputFile>,
 }
 
 impl RecordSink for BamSink {
@@ -109,16 +180,15 @@ impl RecordSink for BamSink {
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<(), MarkDupError> {
-        crate::bam_io::finish(self.writer)?;
-        Ok(())
+    fn finish(self: Box<Self>) -> Result<Option<String>, MarkDupError> {
+        Ok(crate::bam_io::finish(self.writer)?.finish())
     }
 }
 
 /// CRAM output through noodles' writer (CRAM 3.0; it adds `M5` to `@SQ` lines without one, the
 /// documented header difference).
 struct CramSink {
-    writer: cram::io::Writer<BufWriter<File>>,
+    writer: cram::io::Writer<BufWriter<OutputFile>>,
     /// The writer's repository (shared cache).
     repository: fasta::Repository,
     /// The output header, set by `write_header`.
@@ -189,10 +259,14 @@ impl RecordSink for CramSink {
         Ok(())
     }
 
-    fn finish(mut self: Box<Self>) -> Result<(), MarkDupError> {
+    fn finish(mut self: Box<Self>) -> Result<Option<String>, MarkDupError> {
         let header = self.header.take().unwrap_or_default();
         self.writer.try_finish(&header).map_err(cram_write_error)?;
-        self.writer.get_mut().flush()?;
-        Ok(())
+        let file = self
+            .writer
+            .into_inner()
+            .into_inner()
+            .map_err(|e| cram_write_error(e.into_error()))?;
+        Ok(file.finish())
     }
 }

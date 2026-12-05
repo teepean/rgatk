@@ -188,6 +188,7 @@ fn cram_edges_records_match_golden_without_sec_noseq() {
         std::fs::File::create(&input).unwrap(),
         OutputFormat::Bam,
         None,
+        None,
     )
     .unwrap();
     sink.write_header(&source.header).unwrap();
@@ -295,6 +296,7 @@ fn write_blocks_equals_write_block() {
         std::fs::File::create(&one).unwrap(),
         OutputFormat::Cram,
         Some(&reference),
+        None,
     )
     .unwrap();
     s.write_header(&header).unwrap();
@@ -306,6 +308,7 @@ fn write_blocks_equals_write_block() {
         std::fs::File::create(&many).unwrap(),
         OutputFormat::Cram,
         Some(&reference),
+        None,
     )
     .unwrap();
     s.write_header(&header).unwrap();

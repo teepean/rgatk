@@ -104,3 +104,6 @@ copy of the reference, not committed.
 - CRAM output of a placed read whose CIGAR and SEQ lengths differ, or that runs past the end of its
   reference sequence: rgatk stops with an error naming the read (noodles' writer would panic).
   Neither is valid SAM.
+- `CREATE_INDEX` with CRAM output: rgatk writes a CRAM index, `<out>.cram.crai`; GATK writes a BAI
+  over the CRAM named `<out>.cram.bai` (`SAMFileWriterFactory.java:650-660`), which only htsjdk
+  reads. samtools and noodles need the `.crai` (golden `basic.index_cram`).

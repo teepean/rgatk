@@ -5,9 +5,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use md5::{Digest, Md5};
 use rgatk::markdup_options::MARKDUP_OPTIONS;
 use rgatk_compare::metrics::diff_metrics;
-use rgatk_compare::{diff_bams_with, BamDiffOptions};
+use rgatk_compare::{check_index, diff_bams_with, BamDiffOptions};
+use rgatk_markdup::companions::{index_path, md5_path};
+use rgatk_markdup::output::OutputFormat;
 
 mod common;
 use common::first_block_difference;
@@ -333,7 +336,80 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
             problems.push(format!("raw record blocks: {d}"));
         }
     }
+    problems.extend(check_companions(case, &golden_stem, dir.path(), &out));
     (!problems.is_empty()).then(|| format!("{id}: {}", problems.join("; ")))
+}
+
+/// `CREATE_INDEX` / `CREATE_MD5_FILE`: rgatk writes an index (at `index_path`) and an MD5 file
+/// (at `md5_path`) exactly when GATK wrote one beside the golden, and nothing else beside the
+/// output. GATK's index of a BAM is `<stem>.bai`, of a CRAM `<stem>.cram.bai` (htsjdk's BAI over
+/// CRAM), where rgatk writes `<out>.cram.crai` (a documented difference); its MD5 file is
+/// `<output>.md5`. rgatk's index must answer queries as a full scan of its output does, and its
+/// MD5 file must hold the MD5 of its output's bytes: CRAM bytes differ from run to run, so the
+/// golden's digest is never compared.
+fn check_companions(case: &Case, golden_stem: &Path, dir: &Path, out: &Path) -> Vec<String> {
+    let with = |p: &Path, ext: &str| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(ext);
+        PathBuf::from(s)
+    };
+    let golden_out = with(golden_stem, &format!(".{}", case.output));
+    let (format, golden_index) = match case.output.as_str() {
+        "cram" => (OutputFormat::Cram, with(&golden_out, ".bai")),
+        _ => (OutputFormat::Bam, with(golden_stem, ".bai")),
+    };
+    let index = golden_index.exists().then(|| index_path(out, format));
+    let md5 = with(&golden_out, ".md5").exists().then(|| md5_path(out));
+
+    let mut problems = Vec::new();
+    let mut expected: Vec<PathBuf> = [
+        Some(out.to_path_buf()),
+        Some(dir.join("out.metrics.txt")),
+        Some(dir.join("tmp")),
+        Some(dir.join(format!(
+            "{}{}",
+            case.invocation,
+            std::env::consts::EXE_SUFFIX
+        ))),
+        index.clone(),
+        md5.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    expected.sort();
+    found.sort();
+    if found != expected {
+        problems.push(format!("files {found:?}, expected {expected:?}"));
+        return problems;
+    }
+    if let Some(index) = &index {
+        let reference = fixtures_dir().join("ref.fa");
+        match check_index(out, index, Some(&reference)) {
+            Ok(p) if p.is_empty() => {}
+            Ok(p) => problems.push(format!("index: {p:?}")),
+            Err(e) => problems.push(format!("index: {e:#}")),
+        }
+    }
+    if let Some(md5) = &md5 {
+        let written = std::fs::read_to_string(md5).unwrap();
+        let actual: String = Md5::digest(std::fs::read(out).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let well_formed = written.len() == 32
+            && written
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !well_formed || written != actual {
+            problems.push(format!("md5 file {written:?}, output MD5 {actual}"));
+        }
+    }
+    problems
 }
 
 fn run_all(extra: &[(&str, &str)]) {

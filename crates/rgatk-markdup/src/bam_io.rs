@@ -4,7 +4,7 @@
 //! inflation and deflation run on worker threads. Only the container bytes depend on this: the
 //! decompressed stream, and so every record, is the same.
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::num::NonZero;
 
 use noodles::bam;
@@ -18,7 +18,7 @@ fn worker_count(cap: usize) -> NonZero<usize> {
 }
 
 pub type BamReader = bam::io::Reader<bgzf::io::MultithreadedReader<BufReader<File>>>;
-pub type BamWriter = bam::io::Writer<bgzf::io::MultithreadedWriter<File>>;
+pub type BamWriter<W = File> = bam::io::Writer<bgzf::io::MultithreadedWriter<W>>;
 
 /// A BAM reader over `file` with multithreaded BGZF decompression.
 pub fn reader(file: File) -> BamReader {
@@ -29,16 +29,24 @@ pub fn reader(file: File) -> BamReader {
     ))
 }
 
-/// A BAM writer to `file` with multithreaded BGZF compression at noodles' default level.
-pub fn writer(file: File) -> BamWriter {
+/// A BAM writer to `file` with multithreaded BGZF compression at `level` (noodles' default, 6,
+/// when None).
+pub fn writer<W>(file: W, level: Option<CompressionLevel>) -> BamWriter<W>
+where
+    W: Write + Send + 'static,
+{
     let inner = bgzf::io::multithreaded_writer::Builder::default()
-        .set_compression_level(CompressionLevel::default())
+        .set_compression_level(level.unwrap_or_default())
         .set_worker_count(worker_count(8))
         .build_from_writer(file);
     bam::io::Writer::from(inner)
 }
 
-/// Writes the remaining blocks and the BGZF EOF marker, reporting any write error.
-pub fn finish(writer: BamWriter) -> io::Result<()> {
-    writer.into_inner().finish().map(drop)
+/// Writes the remaining blocks and the BGZF EOF marker, reporting any write error; returns the
+/// file.
+pub fn finish<W>(writer: BamWriter<W>) -> io::Result<W>
+where
+    W: Write + Send + 'static,
+{
+    writer.into_inner().finish()
 }
