@@ -68,6 +68,18 @@ impl LibraryIdGenerator {
             })
     }
 
+    /// The library ids handed out so far, by id (tests compare generators with it).
+    #[cfg(test)]
+    pub(crate) fn assigned_ids(&self) -> Vec<(i16, String)> {
+        let mut v: Vec<_> = self
+            .library_ids
+            .iter()
+            .map(|(name, &id)| (id, name.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
     /// Metrics in Java `TreeMap<String,..>` order.
     // Port of picard/src/main/java/picard/sam/markduplicates/util/LibraryIdGenerator.java:52
     pub fn into_metrics(self) -> Vec<FlowDuplicationMetrics> {

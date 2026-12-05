@@ -91,6 +91,11 @@ fn decoded(path: &Path) -> (sam::Header, Entries) {
 /// the test reference, on `n` threads, writing `out_name` (BAM, or CRAM for `.cram`; with
 /// `index`, a BAM's index too).
 fn run_at(input: &Path, out_name: &str, n: usize, index: bool) -> Outcome {
+    run_with(input, out_name, n, index, None)
+}
+
+/// `run_at`, holding at most `in_ram` read ends (and duplicate indexes) in memory if given.
+fn run_with(input: &Path, out_name: &str, n: usize, index: bool, in_ram: Option<usize>) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("tmp")).unwrap();
     let args = MarkDupArgs {
@@ -105,6 +110,7 @@ fn run_at(input: &Path, out_name: &str, n: usize, index: bool) -> Outcome {
         reference: Some(test_reference()),
         create_index: index,
         threads: threads(n),
+        max_read_ends_in_ram: in_ram.unwrap_or(rgatk_markdup::DEFAULT_MAX_READ_ENDS_IN_RAM),
         ..MarkDupArgs::new(
             input.to_path_buf(),
             dir.path().join(out_name),
@@ -263,6 +269,67 @@ fn errors_identical_across_threads() {
             "{}",
             input.display()
         );
+    }
+}
+
+/// Read ends and duplicate indexes spilled to disk (sorted on a background thread with more
+/// than one thread) give the bytes, index and metrics of an all-in-memory run, at 1, 2 and 7
+/// threads.
+#[test]
+fn spilled_output_identical_across_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let large = dir.path().join("large.bam");
+    write_large_bam(&large, 200_000);
+    let in_memory = run_at(&large, "out.bam", 1, true);
+    assert!(matches!(in_memory, Outcome::Bam { .. }), "{in_memory:?}");
+    for n in [1, 2, 7] {
+        for in_ram in [7_000, 50_000] {
+            assert!(
+                run_with(&large, "out.bam", n, true, Some(in_ram)) == in_memory,
+                "{n} threads, {in_ram} read ends in RAM"
+            );
+        }
+    }
+}
+
+/// A mapped read without qualities after the unplaced unmapped reads, more than one pass-1
+/// chunk into the file: the same `NotCoordinateSorted` error at every thread count (the
+/// parallel per-record work would see `MissingQualities` first, but pass 1 never builds that
+/// read's ends).
+#[test]
+fn error_after_unmapped_tail_identical_across_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = String::from("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n");
+    for i in 0..9_000 {
+        text.push_str(&format!(
+            "r{i}\t0\tchr1\t{}\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\n",
+            100 + i / 4
+        ));
+    }
+    for i in 0..5_000 {
+        text.push_str(&format!(
+            "u{i}\t4\t*\t0\t0\t*\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\n"
+        ));
+    }
+    text.push_str("late\t0\tchr1\t500\t60\t10M\t*\t0\t0\tACGTACGTAC\t*\n");
+    let input = dir.path().join("late.bam");
+    let mut r = sam::io::Reader::new(text.as_bytes());
+    let header = r.read_header().unwrap();
+    let mut w = noodles::bam::io::Writer::new(std::fs::File::create(&input).unwrap());
+    w.write_header(&header).unwrap();
+    for rec in r.record_bufs(&header) {
+        w.write_alignment_record(&header, &rec.unwrap()).unwrap();
+    }
+    w.try_finish().unwrap();
+    drop(w);
+
+    let one = run_at(&input, "out.bam", 1, false);
+    assert!(
+        matches!(&one, Outcome::Failed(e) if e.contains("record late follows the unplaced")),
+        "{one:?}"
+    );
+    for n in [2, 4, 8] {
+        assert_eq!(run_at(&input, "out.bam", n, false), one, "{n} threads");
     }
 }
 
