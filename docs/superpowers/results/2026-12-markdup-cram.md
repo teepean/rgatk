@@ -1,7 +1,235 @@
-# CRAM I/O and GATK/Picard command-line compatibility: results
+# CRAM I/O, GATK/Picard command-line compatibility and multithreading: results
 
 GATK 4.6.2.0 (Picard 3.4.0, htsjdk 4.2.0). Paths below are relative to `reference/picard/src/main/java/picard/sam/markduplicates/`
 unless they name another repository.
+
+## Verdict
+
+Date: 2026-12-05. rgatk at the commit that adds this section; GATK 4.6.2.0 (Picard 3.4.0, htsjdk
+4.2.0). Real-data gate of the CRAM / command-line / multithreading phase (Task 12).
+
+- **Accuracy gate: PASS.** Six workloads (the user's whole-genome CRAM to BAM and to CRAM, chr20 of
+  the public Ultima HG002 CRAM to BAM and to CRAM, and Phase 1's chr20 and chr20:1-10 Mb BAMs to
+  BAM), each with rgatk at default settings and with forced read-end spilling: all 32 comparisons
+  against GATK (`bamdiff --strict`, `bamdiff --bytes` for BAM output, `metricsdiff`) report zero
+  differences. BAM output from CRAM input is byte-identical to GATK's record for record, 32.7M
+  records on the user's genome. No code change was needed.
+- **Determinism:** every benchmark run (rgatk at 1, 4 and default threads, 3 repetitions, 4
+  workloads) gave the same output as the first: BAM files identical by MD5, CRAM records identical
+  (`bamdiff --strict -R`, first repetition) and metrics identical (every repetition).
+- **Speed gate: PASS on every target but one.** rgatk at default threads beats GATK on every
+  workload: 6.0x on the user CRAM to BAM (66.7 s vs 397.5 s), 8.2x to CRAM (74.6 s vs 608.7 s),
+  5.1x on chr20 BAM to BAM (21.9 s vs 112.7 s; target ≤ 41 s); the 10 Mb gate passes with zero
+  `--bytes` diffs at 2.9 s (target ≤ 5.7 s). **Not met:** the brief's 10 Mb target of ≤ 5.7 s at
+  `--RGATK_THREADS 1` (measured 17.4 s, GATK 16.9 s). It cannot be met without changing the output:
+  with one thread, level-6 BGZF compression of the 1.7 GB of output records alone takes ~10.5 s,
+  and even uncompressed output (level 0) takes 6.8 s. Phase 1's 5.2 s was measured with 4 + 8 BGZF
+  worker threads; "1 thread" now means no worker threads at all (Task 9). See "Thread scaling".
+- **Platform check: PASS** (5 cross targets, `cargo check`).
+
+## Data
+
+| Input | Format | Reference | Records | Primary mapped | Secondary / supplementary | Unmapped | Duplicates, GATK (PERCENT_DUPLICATION) |
+|---|---|---|---:|---:|---:|---:|---:|
+| User CRAM, whole genome | CRAM 3.0 | hs37d5 | 32,659,945 | 30,928,422 | 1,430,856 | 300,667 | 1,123,938 (0.03634) |
+| chr20 CRAM (`ug_chr20.cram`) | CRAM 3.0 | GRCh38 | 10,093,550 | 9,660,446 | 433,104 | 0 | 328,459 (0.034) |
+| chr20 BAM (`ug_chr20.sorted.bam`) | BAM | – | 10,093,550 | 9,660,446 | 433,104 | 0 | 328,459 (0.034) |
+| chr20:1-10 Mb BAM (`ug_chr20_10mb.sorted.bam`) | BAM | – | 1,425,579 | 1,398,471 | 27,108 | 0 | 26,831 (0.019186) |
+
+- **User CRAM** (`~/Downloads/MyHeritage_full_sequencing.cram`, 2.0 GB): Ultima single-end whole
+  genome, CRAM 3.0 (samtools-written), `@HD SO:coordinate`, one `@RG`, 85 `@SQ` (GRCh37 names,
+  each with `M5`, no `UR`). Reference `hs37d5.fa` (+ `.fai`), checked against every `M5` by rgatk.
+  Private: it and every output stay in the git-ignored `data/gate/myheritage*`; this document holds
+  aggregate numbers only.
+- **chr20 CRAM** (`data/ug_chr20.cram`, 1.09 GB): chr20 of the public Ultima HG002 CRAM used in
+  Phase 1 (<https://ultimagen-feb-2024-giab.s3.amazonaws.com/Crams/NA24385-Z0027.cram>, CRAM 3.0,
+  3,366 `@SQ` with `M5` and `UR`), copied byte for byte by `scripts/gate/cram-region-copy.sh`: the
+  file definition and header container, the 1,010 containers holding chr20 (ranged `curl`
+  with offsets from the `.crai`; none of them holds another reference) and the remote file's EOF
+  container. `samtools quickcheck` ok, `samtools view -c` = 10,093,550, the record count of
+  Phase 1's `ug_chr20.sorted.bam` (extracted from the same file). The samtools re-encoding fallback
+  was not needed. Reference: Broad GRCh38 `Homo_sapiens_assembly38.fasta` (+ `.fai`).
+- **chr20 BAM** and **chr20 1-10 Mb BAM**: Phase 1's `ug_chr20.sorted.bam` and
+  `ug_chr20_10mb.sorted.bam` (see `2026-12-phase1-markdup.md`).
+
+## Commands
+
+Both tools get wgsextract-cli's argument list verbatim, plus `-R` for CRAM:
+
+    MarkDuplicates -I <in> -O <out.bam|out.cram> -M <metrics> --TMP_DIR <dir> \
+      --VALIDATION_STRINGENCY SILENT --FLOW_MODE true --FLOW_USE_END_IN_UNPAIRED_READS true \
+      --FLOW_USE_UNPAIRED_CLIPPED_END true --FLOW_UNPAIRED_END_UNCERTAINTY 0 [-R <ref.fa>]
+
+GATK runs through `scripts/oracle/gatk` with `GATK_XMX=16g` (`java -Duser.language=en
+-Duser.country=US -Xmx16g -jar gatk-package-4.6.2.0-local.jar`; JDK deflater/inflater, as the Intel
+GKL library is x86-only).
+
+- Data: `scripts/gate/cram-region-copy.sh <url> chr20 data/ug_chr20.cram`.
+- Gate: `scripts/gate/markdup-real.sh INPUT [-R ref.fa] [--out-format bam|cram] [OUTDIR]` runs GATK,
+  rgatk (default threads) and rgatk with `--RGATK_READ_ENDS_IN_RAM 1000000` (forced read-end
+  spilling), each timed with `/usr/bin/time -l`; fails unless GATK's "Will retain up to N data
+  points" is at least the input's primary mapped count (`samtools view -c -F 0x904`), i.e. GATK did
+  not spill; then compares each rgatk output with GATK's: `bamdiff --strict [-R]` (header, every
+  field, typed tags; CRAM decoded with the same reader on both sides), `metricsdiff`, and for BAM
+  output `bamdiff --bytes` (every record's raw bytes).
+- Benchmark: `scripts/gate/markdup-bench.sh [-R ref.fa] [--out-format bam|cram] INPUT...` runs GATK
+  and rgatk at each `RGATK_THREADS_LIST` entry (default `1 4 0`, 0 = default), `REPS` (3) times
+  interleaved, `GATK_REPS` of them with GATK; it also checks that every rgatk run's output and
+  metrics equal the first rgatk run's (BAM: MD5 of the whole file, with a fixed
+  `--PROGRAM_GROUP_COMMAND_LINE` so the `@PG CL` does not differ; CRAM: `bamdiff --strict -R`,
+  first repetition).
+
+## Accuracy results
+
+`scripts/gate/markdup-real.sh` per workload; "rgatk" is the default run, "spill" the run with
+`--RGATK_READ_ENDS_IN_RAM 1000000`. GATK kept up to 62,245,902 read ends in memory ("Will retain
+up to N data points" at `-Xmx16g`), above every input's primary mapped count, so it did not spill.
+
+| Workload | Records | `bamdiff --strict` (rgatk / spill) | `bamdiff --bytes` (rgatk / spill) | `metricsdiff` (rgatk / spill) |
+|---|---:|---|---|---|
+| User CRAM → BAM (`-R hs37d5.fa`) | 32,659,945 | 0 record, 0 header diffs / same | 0 record diffs / same | identical / identical |
+| User CRAM → CRAM (`-R hs37d5.fa`) | 32,659,945 | 0 record, 0 header diffs / same | – (CRAM) | identical / identical |
+| chr20 CRAM → BAM (`-R` GRCh38) | 10,093,550 | 0 record, 0 header diffs / same | 0 record diffs / same | identical / identical |
+| chr20 CRAM → CRAM (`-R` GRCh38) | 10,093,550 | 0 record, 0 header diffs / same | – (CRAM) | identical / identical |
+| chr20 BAM → BAM (Phase 1 regression) | 10,093,550 | 0 record, 0 header diffs / same | 0 record diffs / same | identical / identical |
+| chr20:1-10 Mb BAM → BAM (Phase 1 regression) | 1,425,579 | 0 record, 0 header diffs / same | 0 record diffs / same | identical / identical |
+
+Every gate printed `GATE PASS: zero differences`. CRAM outputs are compared after decoding both
+with the same reader and the same reference (`bamdiff -R`); CRAM file bytes are not a goal.
+`cargo test --workspace` (no Java needed): 304 tests pass.
+
+## Thread scaling and speed
+
+Machine: Apple M5 (10 cores: 4 performance + 6 efficiency), 32 GB RAM, internal SSD, macOS 27.0.1;
+OpenJDK 17.0.21.1 (Homebrew), GATK at `-Xmx16g`; rustc 1.99.1. Nothing else ran during the timings.
+
+Runs (controller ruling R1, to fit the time budget): GATK on the user's whole genome runs **once
+per output format** (its gate run is its benchmark timing); every other configuration runs 3 times
+(`markdup-bench.sh`), interleaved per repetition, and the table gives median (min–max). chr20 and
+10 Mb have 3 fresh GATK runs each at `-Xmx16g` (Phase 1's 8 GB runs: chr20 118.3 s, 10 Mb 18.4 s).
+"default" = no `--RGATK_THREADS` (10 threads here). Wall = elapsed; CPU = user + sys; RSS =
+`/usr/bin/time -l` maximum resident set size.
+
+| Workload | Config | Wall s | CPU s | Peak RSS MiB | Output MB |
+|---|---|---:|---:|---:|---:|
+| User CRAM → BAM (32.7M records) | GATK 4.6.2.0 (n=1) | 397.5 | 500.9 | 5455 | 5392.8 |
+| | rgatk `--RGATK_THREADS 1` (n=3) | 369.1 (368.4–369.9) | 368.3 | 1402 (1279–1417) | 4709.0 |
+| | rgatk `--RGATK_THREADS 4` (n=3) | 82.4 (82.2–82.7) | 526.2 | 2493 (2122–2600) | 4709.0 |
+| | rgatk default (n=3) | **66.7** (66.4–68.8) | 575.7 | 2532 (2403–2782) | 4709.0 |
+| User CRAM → CRAM | GATK 4.6.2.0 (n=1) | 608.7 | 646.0 | 5171 | 1974.5 |
+| | rgatk `--RGATK_THREADS 1` (n=3) | 391.8 (388.3–395.4) | 390.5 | 1651 (1645–1661) | 2283.0 |
+| | rgatk `--RGATK_THREADS 4` (n=3) | 93.1 (88.8–93.4) | 559.0 | 2835 (2781–2837) | 2283.0 |
+| | rgatk default (n=3) | **74.6** (72.0–79.3) | 623.6 | 2809 (2789–3017) | 2283.0 |
+| chr20 BAM → BAM (10.1M records) | GATK 4.6.2.0 (n=3) | 112.7 (112.4–112.8) | 145.2 | 4638 (4378–5241) | 2556.1 |
+| | rgatk `--RGATK_THREADS 1` (n=3) | 129.5 (129.1–129.9) | 129.2 | 539 (539–540) | 2163.8 |
+| | rgatk `--RGATK_THREADS 4` (n=3) | 26.8 (26.6–26.9) | 170.3 | 585 (584–585) | 2163.8 |
+| | rgatk default (n=3) | **21.9** (21.9–22.6) | 193.9 | 661 (661–662) | 2163.8 |
+| chr20:1-10 Mb BAM → BAM (1.4M records) | GATK 4.6.2.0 (n=3) | 16.9 (16.6–17.1) | 25.3 | 5722 (5559–6000) | 342.4 |
+| | rgatk `--RGATK_THREADS 1` (n=3) | 17.4 (17.3–17.4) | 17.3 | 96 (96–96) | 289.2 |
+| | rgatk `--RGATK_THREADS 4` (n=3) | 3.5 (3.5–3.6) | 22.8 | 139 (139–140) | 289.2 |
+| | rgatk default (n=3) | **2.9** (2.9–3.0) | 25.5 | 186 (159–206) | 289.2 |
+
+Single gate runs (default threads; not repeated) of the other workloads:
+
+| Workload | GATK wall / RSS | rgatk wall / RSS | rgatk forced spill wall / RSS |
+|---|---:|---:|---:|
+| chr20 CRAM → BAM | 202.1 s / 5599 MiB | 37.2 s / 1369 MiB | 38.5 s / 1067 MiB |
+| chr20 CRAM → CRAM | 345.9 s / 5033 MiB | 40.5 s / 2062 MiB | 40.7 s / 1824 MiB |
+| User CRAM → BAM | 397.5 s / 5455 MiB | 68.8 s / 2624 MiB | 68.9 s / 1049 MiB |
+| User CRAM → CRAM | 608.7 s / 5171 MiB | 74.0 s / 2698 MiB | 72.6 s / 2006 MiB |
+| chr20 BAM → BAM | 111.7 s / 5515 MiB | 22.2 s / 664 MiB | 22.0 s / 251 MiB |
+
+Gate targets: rgatk default wall ≤ GATK wall on each workload (6.0x, 8.2x, 5.1x, 5.8x faster:
+met); chr20 BAM → BAM default ≤ 41 s (21.9 s: met; Phase 1 37.3 s); 10 Mb `markdup-real.sh` →
+`GATE PASS` with zero `--bytes` diffs (met) and rgatk ≤ 5.7 s at the default (2.9 s: met) and at
+`--RGATK_THREADS 1` (17.4 s: **not met**, below).
+
+Observations:
+
+- **Scaling.** From 1 to 4 threads rgatk gets 4.5x (user CRAM → BAM), 4.2x (→ CRAM) and 4.8x
+  (chr20 BAM); from 1 to 10 (4 performance + 6 efficiency cores) 5.5x, 5.3x and 5.9x. Total CPU
+  grows with threads (368 s → 576 s on the user CRAM → BAM): coordination, and the slower efficiency
+  cores.
+- **Single thread vs GATK.** On CRAM input rgatk with one thread is faster than GATK (369 s vs
+  398 s to BAM, 392 s vs 609 s to CRAM); on BAM input it is slower, 15% on chr20 (129.5 s vs
+  112.7 s) and 3% on 10 Mb, because it compresses its BAM output at level 6 where GATK uses level 2
+  (and GATK's JVM uses more than one core: 145 s CPU in 113 s).
+- **`--RGATK_THREADS 1` on 10 Mb (target ≤ 5.7 s, measured 17.4 s).** Profiled by compression
+  level (single runs, `--COMPRESSION_LEVEL` changes the output bytes, so diagnosis only): level 6
+  17.3 s, level 1 8.9 s, level 0 (stored, 1.75 GB) 6.8 s. Deflating the output alone takes ~10.5 s
+  on one core, and the remaining 6.8 s (two passes of BGZF inflate, record work, store-only BGZF
+  output) already exceeds 5.7 s. The target dates from Phase 1's 5.2 s, which used up to 4 inflate
+  and 8 deflate worker threads; `--RGATK_THREADS 1` now means no worker threads at all (Task 9),
+  and BAM bytes must be the same for every thread count, so the compression level cannot drop with
+  the thread count. Left as is and reported.
+- **Memory.** rgatk's peak RSS is below GATK's on every run (GATK at `-Xmx16g`: 4.6–5.7 GB). CRAM
+  input runs peak higher than BAM, as expected: at default threads 2.5 GB (→ BAM) and 2.8 GB
+  (→ CRAM) on the whole genome vs 0.66 GB for chr20 BAM → BAM. Containers in flight grow with the
+  thread count (`--RGATK_THREADS 1`: 1.4 / 1.65 GB), and the decoder holds the current contig's
+  upper-cased sequence (hs37d5 chr1: 249 Mb). The default `--RGATK_READ_ENDS_IN_RAM`
+  (16M; the user CRAM has 30.9M read ends) also counts: the forced-spill run peaks at 1.05 GB to BAM.
+- **CRAM output size.** rgatk's CRAM (noodles' default codecs) is 16% larger than GATK's (2,283 MB
+  vs 1,975 MB on the user's genome); records are identical. BAM output is smaller (level 6 vs 2).
+
+Disk: peak extra use during the gate and benchmark was 14.7 GB (67.2 GB free at the start); each
+run's large outputs were deleted once its comparisons were logged.
+
+## Platform check
+
+`rustup target add` + `cargo check --release -p rgatk --target <t>` (rustc 1.99.1): all succeed —
+x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc,
+aarch64-pc-windows-msvc, x86_64-apple-darwin (host aarch64-apple-darwin built and tested natively).
+No C toolchain was needed.
+
+## Command-line compatibility (summary)
+
+Every option of `gatk MarkDuplicates --help --showHidden` (4.6.2.0) and Picard 3.4.0 is in
+`crates/rgatk/src/markdup_options.rs` with one class; enforcement is driven by the class (Task 1).
+Syntax: GATK/Barclay (`--NAME value`, `--NAME=value`, GATK short names incl. multi-letter ones,
+`--arguments_file`), Picard legacy (`NAME=value`, chosen by Picard's own rule), and invocation as
+`rgatk MarkDuplicates`, or as `gatk MarkDuplicates` / `picard MarkDuplicates` through a symlink or
+copy named `gatk` / `picard` (`--java-options` accepted and ignored). Oracle goldens:
+`tests/golden/cli/spellings.{exit,resolved}.tsv` and the case goldens in
+`tests/golden/markdup/cases/`.
+
+| Class | Options | Behaviour |
+|---|---|---|
+| Implemented (same effect as GATK, GATK goldens) | `INPUT`, `OUTPUT`, `METRICS_FILE`, `REFERENCE_SEQUENCE`, `TMP_DIR`, `arguments_file`, all nine `FLOW_*`, `VALIDATION_STRINGENCY` (`SILENT`, `LENIENT`), `ASSUME_SORTED`, `ASSUME_SORT_ORDER` (`coordinate`), `PROGRAM_RECORD_ID`, `PROGRAM_GROUP_NAME` / `_VERSION` / `_COMMAND_LINE`, `COMMENT`, `CLEAR_DT`, `ADD_PG_TAG_TO_READS`, `TAGGING_POLICY`, `REMOVE_DUPLICATES`, `CREATE_INDEX`, `CREATE_MD5_FILE`, `COMPRESSION_LEVEL`, `help`, `version` | Output equals GATK's (records, metrics); values outside what rgatk implements (`FLOW_MODE false`, `VALIDATION_STRINGENCY STRICT`, another sort order, more than one `INPUT`) exit 2 naming the option. |
+| No effect in flow mode (accepted at any value) | `DUPLICATE_SCORING_STRATEGY` (null refused), `OPTICAL_DUPLICATE_PIXEL_DISTANCE`, `MAX_OPTICAL_DUPLICATE_SET_SIZE`, `REMOVE_SEQUENCING_DUPLICATES`, `showHidden` | Cited from the Java source ("Options with no effect in flow mode" below). |
+| Performance (checked, ignored) | `MAX_RECORDS_IN_RAM`, `SORTING_COLLECTION_SIZE_RATIO`, `MAX_FILE_HANDLES_FOR_READ_ENDS_MAP`, `MAX_SEQUENCES_FOR_DISK_READ_ENDS_MAP`, `USE_JDK_DEFLATER`, `USE_JDK_INFLATER`, `VERBOSITY`, `QUIET` | Memory/logging knobs of the JVM implementation; rgatk's output does not depend on them. |
+| Refused unless at the default | `READ_NAME_REGEX`, `TAG_DUPLICATE_SET_MEMBERS`, `DUPLEX_UMI`, `BARCODE_TAG`, `READ_ONE_BARCODE_TAG`, `READ_TWO_BARCODE_TAG`, `MOLECULAR_IDENTIFIER_TAG` | Exit 2 with a message naming the option. |
+| rgatk extensions | `RGATK_THREADS` (default: available parallelism; 1 = no worker threads), `RGATK_READ_ENDS_IN_RAM` | GATK and Picard MarkDuplicates have no thread option (`--help --showHidden` lists none). Neither changes the output. |
+
+## Known differences (all, this phase)
+
+Apart from GATK spilling (a deliberate choice: rgatk equals non-spilling GATK), each is outside the
+accuracy bar (file bytes, exit codes, sidecar names, inputs GATK cannot read) or a refusal with a
+clear error; none changes a record or metric that rgatk writes.
+
+- **GATK spilling** (Phase 1, unchanged): when GATK's read-end sort spills, it drops every read's
+  end coordinate and flags different duplicates; rgatk keeps the non-spilling result at any memory
+  setting (user decision). The gate runs GATK with `GATK_XMX=16g` and fails if GATK's "Will retain
+  up to N data points" is below the input's primary mapped count. Here: 62,245,902 ≥ 30,928,422 for
+  the user CRAM.
+- **Reference index:** GATK fails CRAM input when the FASTA has no `.fai`; rgatk indexes the FASTA
+  in memory (stderr note) and goes on.
+- **`@SQ LN`:** with CRAM input or output, rgatk refuses (exit 1, naming the contig, before any
+  output) an `@SQ` whose `LN` differs from the FASTA's length, even with no `M5` and no reads on
+  that contig; GATK completes such a run (checked with the oracle in Task 6). An `M5` that differs
+  from the FASTA, or an `M5` on a contig the FASTA lacks, is refused the same way.
+- **`COMPRESSION_LEVEL` out of range** (e.g. 10): rgatk exits 2 (usage), GATK exits 3.
+- **CRAM index name:** `CREATE_INDEX true` with CRAM output writes a CRAM index `<out>.cram.crai`;
+  htsjdk writes a BAI over the CRAM named `<out>.cram.bai`, which only htsjdk reads.
+- **CRAM 3.1 input** is accepted (noodles reads it); GATK (htsjdk 4.2.0) reads only 2.1/3.0.
+- **CRAM output bytes** are not deterministic from run to run (noodles' tag-encoding order comes
+  from a `HashMap`), and not equal to GATK's; the records are (compared with `bamdiff --strict -R`,
+  above). BAM output is byte-identical for any thread count.
+- **CRAM encode refusals:** rgatk stops with an error naming the read (and suggests BAM output)
+  for a placed read with SEQ `*` and a read-consuming CIGAR, a CIGAR over 65,535 operations, a
+  CIGAR/SEQ length mismatch, or a read past its contig's end; GATK writes the first two. None occurs
+  in the real-data inputs.
+- The CRAM-specific decode/encode differences (read named `*`, htsjdk-written CRAM inputs, `M5` on
+  BAM→CRAM output) are listed under "Known differences (CRAM)" below.
 
 ## Options with no effect in flow mode
 

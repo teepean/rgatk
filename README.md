@@ -1,6 +1,6 @@
 # rgatk
 
-A pure Rust port of GATK 4.6.2.0 / Picard 3.4.0 `MarkDuplicates` in flow mode. It aims to produce the same duplicate flags, record fields and metrics values as GATK, without any Java or C library dependency.
+A pure Rust port of GATK 4.6.2.0 / Picard 3.4.0 `MarkDuplicates` in flow mode, for BAM and CRAM. It aims to produce the same duplicate flags, record fields and metrics values as GATK, without any Java or C library dependency, and uses every core.
 
 ## Usage
 
@@ -15,8 +15,41 @@ The command line wgsextract-cli uses for GATK works unchanged with `rgatk` in pl
       --VALIDATION_STRINGENCY SILENT --FLOW_MODE true --FLOW_USE_END_IN_UNPAIRED_READS true \
       --FLOW_USE_UNPAIRED_CLIPPED_END true --FLOW_UNPAIRED_END_UNCERTAINTY 0
 
-`rgatk MarkDuplicates --help` lists the supported options. Options outside that list, or listed
-ones at values rgatk does not implement (e.g. `--REMOVE_DUPLICATES true`), are rejected.
+**CRAM.** The input may be a coordinate-sorted BAM or CRAM (3.0 or 3.1, detected by content); the
+output is CRAM 3.0 when `-O` ends in `.cram`, otherwise BAM (SAM output is refused). CRAM input or
+output needs the reference with `-R` / `--REFERENCE_SEQUENCE`, as in GATK:
+
+    rgatk MarkDuplicates -I sample.cram -R hs37d5.fa -O out.cram -M metrics.txt ...
+
+rgatk never downloads a reference. With CRAM, an `@SQ` whose `LN` or `M5` disagrees with the FASTA,
+or that has an `M5` but is not in the FASTA, stops rgatk before it writes anything. A `.fai` beside
+the FASTA is used; without one rgatk indexes the FASTA in memory (GATK needs the `.fai` for CRAM).
+
+**GATK and Picard command lines.** Every GATK 4.6.2.0 / Picard 3.4.0 MarkDuplicates option is
+accepted in GATK syntax (`--NAME value`, `--NAME=value`, short names such as `-I`, `-PG_NAME`,
+`--arguments_file`) and Picard syntax (`NAME=value`). An option either has the same effect as in
+GATK, has no effect on the output in flow mode (and is accepted), is a performance knob (accepted
+and ignored), or is refused by name unless it is at its default; nothing that would change the
+output is silently ignored. Run under the name `gatk` or `picard` (a symlink or copy), rgatk takes
+that tool's command line directly, so existing scripts need no change; `gatk --java-options "..."`
+is accepted and ignored:
+
+    ln -s "$PWD/target/release/rgatk" ~/bin/gatk      # gatk MarkDuplicates -I in.cram -R ref.fa ...
+    ln -s "$PWD/target/release/rgatk" ~/bin/picard    # picard MarkDuplicates I=in.bam O=out.bam M=m.txt ...
+
+`rgatk MarkDuplicates --help` lists every option with what it does. Still refused: `FLOW_MODE
+false`, more than one input, UMI/barcode options (`BARCODE_TAG`, `DUPLEX_UMI`, ...), a non-default
+`READ_NAME_REGEX`, `TAG_DUPLICATE_SET_MEMBERS true`, `ASSUME_SORT_ORDER` other than `coordinate`
+and `VALIDATION_STRINGENCY STRICT` (Picard's default, so wgsextract's `SILENT` or `LENIENT` must be
+given).
+
+**Threads.** `--RGATK_THREADS N` (an rgatk extension; GATK and Picard have no thread option for
+MarkDuplicates) sets how many threads rgatk uses: default all available cores, `1` = no worker
+threads at all. CRAM decoding and encoding, BGZF compression, the per-record work of both passes
+and the read-end sort run in parallel. The output is the same for any thread count: BAM byte for
+byte, CRAM record for record, and the same metrics and errors. On a 10-core Apple M5, a 32.7M-read
+whole-genome CRAM takes 67 s to BAM and 75 s to CRAM, against GATK's 398 s and 609 s
+(`docs/superpowers/results/2026-12-markdup-cram.md`, "Thread scaling and speed").
 
 Memory: the hidden option `--RGATK_READ_ENDS_IN_RAM N` (default 16,000,000) caps how many read ends
 (one per primary mapped read) and duplicate indexes are held in memory before they are spilled to
@@ -42,7 +75,8 @@ Exit codes:
 ## Known differences from GATK
 
 The duplicate flags, records and metrics equal GATK 4.6.2.0's on the test corpus and on real Ultima
-data (see `docs/superpowers/results/2026-12-phase1-markdup.md`), with these known differences:
+data, BAM and CRAM (see `docs/superpowers/results/2026-12-phase1-markdup.md` and
+`docs/superpowers/results/2026-12-markdup-cram.md`), with these known differences:
 
 - **GATK spilling.** When GATK's read-end sort spills to disk (whole genomes at the JVM's default
   heap), Picard's spill codec drops every read's end coordinate, so GATK silently ignores
@@ -51,22 +85,34 @@ data (see `docs/superpowers/results/2026-12-phase1-markdup.md`), with these know
   wgsextract-cli intends). To make GATK match, give it enough heap not to spill: it keeps up to
   floor(maxHeap x `SORTING_COLLECTION_SIZE_RATIO` (default 0.25) / 69) read ends in memory, so
   `--java-options -Xmx<N>g` (and/or a higher `--SORTING_COLLECTION_SIZE_RATIO`) raises the limit.
-  At `-Xmx8g` that is ~31M read ends (enough for chr20, 9.7M); a ~450M-read whole genome would need
-  roughly 124 GB of heap at the default ratio, so on typical machines GATK still spills on WGS. A
-  higher ratio risks running out of memory, as the in-heap objects are larger than the 69 bytes the
-  limit assumes. rgatk needs no such tuning. Details and measurements:
+  At `-Xmx8g` that is ~31M read ends (enough for chr20, 9.7M), at `-Xmx16g` ~62M (enough for a
+  ~31M-read genome); a ~450M-read whole genome would need roughly 124 GB of heap at the default
+  ratio, so on typical machines GATK still spills on deep WGS. A higher ratio risks running out of
+  memory, as the in-heap objects are larger than the 69 bytes the limit assumes. rgatk needs no
+  such tuning. Details and measurements:
   [results, "Known difference: GATK spilling"](docs/superpowers/results/2026-12-phase1-markdup.md#known-difference-gatk-spilling).
-- **Input must be a coordinate-sorted BAM.** SAM and CRAM input, and BAMs whose `@HD SO` is not
+- **Input must be a coordinate-sorted BAM or CRAM.** SAM input, and inputs whose `@HD SO` is not
   `coordinate` (e.g. queryname-sorted) or whose records are out of order, are rejected (exit 1).
+- **CRAM.** CRAM output files are not byte-identical to GATK's (nor from run to run); their records
+  are. CRAM 3.1 input is accepted (GATK reads only 2.1/3.0). With `CREATE_INDEX true` rgatk writes a
+  CRAM index `<out>.cram.crai`, where GATK writes a BAI over the CRAM named `<out>.cram.bai` that
+  only htsjdk reads. BAM→CRAM output carries `M5` on every `@SQ` (GATK's has none). A few rare
+  records cannot be written as CRAM by rgatk (a mapped read with SEQ `*`, a CIGAR over 65,535
+  operations, a CIGAR/SEQ length mismatch, a read past its contig's end): rgatk stops with an error
+  naming the read and suggests BAM output. Full list:
+  [results, "Known differences (CRAM)"](docs/superpowers/results/2026-12-markdup-cram.md#known-differences-cram).
 - **Non-ISO `@RG DT` values that contain digits are rejected.** GATK re-parses `DT` with htsjdk's
   ISO 8601 parser and then Java's `DateFormat` / `Date` parsers; rgatk ports only the first. Values
   without any digit are kept verbatim, as GATK does.
-- **Headers with duplicate `@SQ` / `@RG` / `@PG` IDs are rejected** by noodles, rgatk's BAM library.
+- **Headers with duplicate `@SQ` / `@RG` / `@PG` IDs are rejected** by noodles, rgatk's BAM/CRAM
+  library.
 - **`@RG DT` is rewritten in the local time zone, like GATK** (`TZ`, else the system zone): output
   equals GATK's only when both run in the same zone.
-- **Out-of-scope options exit 2** instead of being honoured (see `rgatk MarkDuplicates --help`).
-- **Compression level differs** (rgatk: 6, GATK: 2), so file sizes and bytes differ; the
-  decompressed records are identical. Log and error messages differ too.
+- **Exit codes and messages.** Refused options exit 2; GATK exits 3 for a bad value such as
+  `--COMPRESSION_LEVEL 10` where rgatk exits 2 (usage). Log and error messages differ.
+- **Compression differs** (BAM: rgatk level 6 by default, GATK 2; a different deflate
+  implementation at any level), so file sizes and bytes differ; the decompressed records are
+  identical.
 
 ## Tests
 
