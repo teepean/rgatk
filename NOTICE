@@ -1,9 +1,51 @@
 Copyright 2026 rgatk contributors
 
-rgatk is licensed under the Apache License 2.0 (see LICENSE) and contains code ported from the MIT-licensed projects below.
+rgatk is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version (SPDX: GPL-3.0-or-later; see LICENSE). It contains code ported
+from, or derived from, the third-party projects below, each used under the licence stated.
+
+Java (OpenJDK) behaviour that rgatk reproduces (java.lang.Math/StrictMath, java.util.Random,
+java.util.HashMap iteration order, Double.toString, String.format, String.hashCode and friends) is
+implemented from the Java SE API specification, black-box testing against a Java runtime, and
+clean-room behaviour specifications. No OpenJDK source code is used.
+
+GATK (https://github.com/broadinstitute/gatk), tag 4.6.2.0
+Copyright 2021 Broad Institute, Inc.
+Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0);
+a copy is in LICENSE-APACHE-2.0.
+rgatk matches GATK 4.6.2.0 behaviour and, from Phase 3 on, ports GATK code.
+
+Apache Commons Math (https://commons.apache.org/proper/commons-math/), release 3.5
+Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0);
+a copy is in LICENSE-APACHE-2.0.
+crates/rgatk-java/src/commons_math/ is a Rust port of parts of it (FastMath, Gamma, Erf,
+CombinatoricsUtils, HypergeometricDistribution, NormalDistribution). Its NOTICE file reads:
+
+    Apache Commons Math
+    Copyright 2001-2015 The Apache Software Foundation
+
+    This product includes software developed at
+    The Apache Software Foundation (http://www.apache.org/).
+
+    This product includes software developed for Orekit by
+    CS Systèmes d'Information (http://www.c-s.fr/)
+    Copyright 2010-2012 CS Systèmes d'Information
+
+Changes: translated from Java to Rust.
+
+fdlibm 5.3 (http://www.netlib.org/fdlibm/)
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. (e_log.c, e_log10.c, s_log1p.c,
+s_scalbn.c, s_copysign.c)
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved. (e_exp.c, e_pow.c, fdlibm.h)
+Permission to use, copy, modify, and distribute this software is freely granted, provided that this
+notice is preserved.
+crates/rgatk-java/src/jmath.rs is written from it (and from the Java SE specification of
+StrictMath, which requires fdlibm results).
 
 Picard (https://github.com/broadinstitute/picard), tag 3.4.0
-Copyright (c) The Broad Institute
+Copyright (c) 2017-2021 Broad Institute
 Licensed under the MIT License.
 
 htsjdk (https://github.com/samtools/htsjdk), tag 4.2.0

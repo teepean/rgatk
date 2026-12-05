@@ -127,10 +127,14 @@ every behaviour is pinned by an oracle test before it is relied on.
 
 ### Java compatibility layer (new crate)
 
-A crate with no HaplotypeCaller knowledge, so later phases reuse it:
+A crate with no HaplotypeCaller knowledge, so later phases reuse it. Licence rule (Plan 1b): Java
+behaviour is reproduced from permissively licensed sources (netlib fdlibm 5.3, Apache Commons
+Math, htsjdk/Picard MIT), the Java SE API specification, black-box testing against the JVM, and
+clean-room behaviour specs written by someone else. Implementers never read OpenJDK source
+(GPLv2-only, incompatible with rgatk's GPL-3.0-or-later).
 
-- **fdlibm** — `log10`, `pow`, `exp`, `log`, `log1p` transliterated from OpenJDK 17's
-  `FdLibm`/`StrictMath` (the recon measured Java on this JVM bit-identical to fdlibm in every JIT
+- **fdlibm** — `log10`, `pow`, `exp`, `log`, `log1p` written from netlib fdlibm 5.3 and the Java
+  SE `StrictMath` specification, which requires fdlibm results (the recon measured Java on this JVM bit-identical to fdlibm in every JIT
   mode, and Rust's std versions on macOS off by 1–2 ulp on 0.2–10% of inputs). Rust's std float
   functions are not used anywhere in numeric paths that reach output.
 - **Apache Commons Math** pieces that are reached (`FastMath` calls, gamma/digamma, the
@@ -141,8 +145,8 @@ A crate with no HaplotypeCaller knowledge, so later phases reuse it:
   (haplotypes hashed by `Arrays.hashCode(bases)`, etc.): same `hashCode`, same spread function,
   same table growth, same bucket order including treeification thresholds if they can be hit.
 - **Java number printing** — `Double.toString` and `String.format("%.2f"/"%.3f")` (half-up on
-  the digits JDK 17's `FloatingDecimal` produces, which on JDK ≤ 18 are occasionally not the
-  shortest: port `FloatingDecimal` itself, not a shortest-digits algorithm), and htsjdk's VCF
+  the digits JDK 17 produces, which on JDK ≤ 18 are occasionally not the shortest: implement
+  that digit generation from a clean-room behaviour spec, not a shortest-digits algorithm), and htsjdk's VCF
   encoder rules for INFO/FORMAT values.
 - Java `Math.max`/`min` NaN semantics.
 

@@ -1,34 +1,26 @@
-use crate::hash::string_hash_code;
+//! Iteration order of `new HashSet<String>()` after adds.
+//!
+//! Written from docs/superpowers/research/2026-12-05-java-behaviour-specs/hashmap-order.md and the
+//! Java SE 17 API documentation; no OpenJDK source consulted.
 
-/// Iteration order of a default `java.util.HashSet<String>` (initial capacity 16, load factor
-/// 0.75) after adding the (unique) items in `insertion_order`. `None` models `null` (hash 0).
+use crate::hash::string_hash_code;
+use crate::hash_order::JavaHashOrder;
+
+/// Iteration order of a `HashSet<String>` built with `new HashSet<>()` and `add` in the given
+/// order. `None` is the null element (hash 0). Duplicates are ignored, as `HashSet.add` does
+/// (the first occurrence keeps its position).
 ///
-/// Models `new HashSet<>()` followed by `add` in order. Limitation: a bin reaching 8 entries
-/// triggers resize-or-treeify in Java; that is not modelled.
-// Port of java/util/HashMap.java (JDK 17): `hash`, `putVal`, `resize`.
+/// # Panics
+/// If a bin would become a tree bin (not modelled).
 pub fn hash_set_iteration_order(insertion_order: &[Option<String>]) -> Vec<Option<String>> {
-    let mut buckets: Vec<Vec<(u32, &Option<String>)>> = vec![Vec::new(); 16];
-    let mut size = 0usize;
-    for item in insertion_order {
-        let h = item.as_deref().map_or(0, |s| string_hash_code(s) as u32);
-        let h = h ^ (h >> 16);
-        let idx = (h as usize) & (buckets.len() - 1);
-        buckets[idx].push((h, item));
-        size += 1;
-        if size > buckets.len() * 3 / 4 {
-            // Resize: walking old bins in order and appending preserves the relative order
-            // of the lo/hi split that Java performs.
-            let mut grown: Vec<Vec<(u32, &Option<String>)>> = vec![Vec::new(); buckets.len() * 2];
-            let mask = grown.len() - 1;
-            for e in buckets.into_iter().flatten() {
-                grown[(e.0 as usize) & mask].push(e);
-            }
-            buckets = grown;
+    let mut m: JavaHashOrder<Option<String>> = JavaHashOrder::new();
+    for e in insertion_order {
+        let h = e.as_deref().map_or(0, string_hash_code);
+        if m.insert(h, e.clone()).is_err() {
+            panic!(
+                "hash_set_iteration_order: a bin would become a tree bin, which is not modelled"
+            );
         }
     }
-    buckets
-        .into_iter()
-        .flatten()
-        .map(|(_, v)| v.clone())
-        .collect()
+    m.iter().cloned().collect()
 }
