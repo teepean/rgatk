@@ -143,6 +143,7 @@ fn input_path(fixture: &str, kind: &str) -> PathBuf {
         "cram" => inputs.join(format!("{fixture}.cram")),
         "cram-lossy" => inputs.join(format!("{fixture}.lossy.cram")),
         "cram31" => inputs.join(format!("{fixture}.v31.cram")),
+        "cram-gatk" => inputs.join(format!("{fixture}.gatk.cram")),
         other => panic!("unknown input kind {other:?}"),
     }
 }

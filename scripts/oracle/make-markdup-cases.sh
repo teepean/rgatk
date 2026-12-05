@@ -13,6 +13,10 @@
 #   `lossy_names=1`; CRAM 3.1; cram_multiref also `multi_seq_per_slice=1`), then `UR` removed from
 #   every @SQ (`samtools reheader`) so only `M5` names the reference, as in the user's file. Built
 #   for every row that names them, `reject` and `same:` rows included (rgatk's test reads them).
+# - input `cram-gatk`: inputs/<fixture>.gatk.cram, a CRAM written by GATK (htsjdk) from
+#   <fixture>.sorted.bam: `gatk PrintReads -R ref.fa --disable-tool-default-read-filters true
+#   --add-output-sam-program-record false` (every record, header unchanged). PrintReads needs
+#   ref.dict, made with `samtools dict` in a temporary copy of the reference (not committed).
 # - expect `oracle`: runs scripts/oracle/<invocation> MarkDuplicates with the harness's I/O
 #   (`-I -O -M --TMP_DIR`, `-R tests/fixtures/markdup/ref.fa` when input or output is not BAM
 #   and args lack @noref; legacy `NAME=value` in `picard` rows), then @wgse (unless args start
@@ -84,6 +88,23 @@ input_for() { # fixture input-kind -> input path (built if needed), or empty wit
           samtools reheader --no-PG "$out.hdr" "$out.tmp" >"$out" ||
           { echo "CRAM conversion failed: $fx $kind" >&2; rm -f "$out" "$out.tmp" "$out.hdr"; return 1; }
         rm -f "$out.tmp" "$out.hdr"
+      fi
+      echo "$out"
+      ;;
+    cram-gatk)
+      local out="$INPUTS/$fx.gatk.cram"
+      if [ ! -f "$out" ]; then
+        local rd
+        rd="$(mktemp -d)"
+        cp "$REF" "$REF.fai" "$rd/" &&
+          samtools dict -o "$rd/ref.dict" "$rd/ref.fa" &&
+          "$ROOT/scripts/oracle/gatk" PrintReads -R "$rd/ref.fa" -I "$GOLD/$fx.sorted.bam" \
+            -O "$out" --disable-tool-default-read-filters true \
+            --add-output-sam-program-record false >"$LOGS/$fx.gatk-cram.log" 2>&1 </dev/null ||
+          { echo "GATK CRAM conversion failed: $fx" >&2; rm -f "$out"; rm -rf "${rd:?}"; return 1; }
+        rm -rf "${rd:?}"
+        # GATK writes no index we want to commit.
+        rm -f "$out.crai" "$out.bai"
       fi
       echo "$out"
       ;;
