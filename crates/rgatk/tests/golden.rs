@@ -167,3 +167,9 @@ fn golden_matches_gatk() {
 fn golden_with_spills() {
     run_all(&["--RGATK_READ_ENDS_IN_RAM", "3"]);
 }
+
+/// Same cases on one thread (`--RGATK_THREADS 1`: no worker threads at all).
+#[test]
+fn golden_single_thread() {
+    run_all(&["--RGATK_THREADS", "1"]);
+}

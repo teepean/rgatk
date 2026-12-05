@@ -182,6 +182,8 @@ fn cram_edges_records_match_golden_without_sec_noseq() {
         &bam_input("cram_edges"),
         rgatk_markdup::input::InputFormat::Bam,
         None,
+        rgatk_markdup::threads::Threads::available(),
+        &rgatk_markdup::cancel::CancelFlag::new(),
     )
     .unwrap();
     let mut sink = create_sink(
@@ -189,6 +191,8 @@ fn cram_edges_records_match_golden_without_sec_noseq() {
         OutputFormat::Bam,
         None,
         None,
+        rgatk_markdup::threads::Threads::available(),
+        &rgatk_markdup::cancel::CancelFlag::new(),
     )
     .unwrap();
     sink.write_header(&source.header).unwrap();
@@ -278,6 +282,8 @@ fn write_blocks_equals_write_block() {
         &bam_input("mixed"),
         rgatk_markdup::input::InputFormat::Bam,
         None,
+        rgatk_markdup::threads::Threads::available(),
+        &rgatk_markdup::cancel::CancelFlag::new(),
     )
     .unwrap();
     let header = input.header.clone();
@@ -297,6 +303,8 @@ fn write_blocks_equals_write_block() {
         OutputFormat::Cram,
         Some(&reference),
         None,
+        rgatk_markdup::threads::Threads::available(),
+        &rgatk_markdup::cancel::CancelFlag::new(),
     )
     .unwrap();
     s.write_header(&header).unwrap();
@@ -309,6 +317,8 @@ fn write_blocks_equals_write_block() {
         OutputFormat::Cram,
         Some(&reference),
         None,
+        rgatk_markdup::threads::Threads::available(),
+        &rgatk_markdup::cancel::CancelFlag::new(),
     )
     .unwrap();
     s.write_header(&header).unwrap();

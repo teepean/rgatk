@@ -293,8 +293,15 @@ fn cancel_during_indexing_leaves_nothing() {
         let cancel = CancelFlag::new();
         cancel.cancel();
         let dst = dir.path().join("index");
-        let err =
-            write_index(&a.output, format, Some(&reference), &dst, &cancel).expect_err("cancelled");
+        let err = write_index(
+            &a.output,
+            format,
+            Some(&reference),
+            &dst,
+            rgatk_markdup::threads::Threads::available(),
+            &cancel,
+        )
+        .expect_err("cancelled");
         assert!(matches!(err, MarkDupError::Interrupted), "{ext}: {err}");
         assert!(!dst.exists(), "{ext}");
         // Not cancelled: the same call writes a good index.
@@ -303,6 +310,7 @@ fn cancel_during_indexing_leaves_nothing() {
             format,
             Some(&reference),
             &dst,
+            rgatk_markdup::threads::Threads::available(),
             &CancelFlag::new(),
         )
         .unwrap();

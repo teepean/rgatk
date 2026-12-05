@@ -210,166 +210,177 @@ where
         header,
         blocks: mut input,
     } = source;
-    let info = HeaderInfo::new(&header);
-    let reference_lengths: Vec<usize> = header
-        .reference_sequences()
-        .values()
-        .map(|r| r.length().get())
-        .collect();
+    // The sink may still be encoding records it was given (CRAM batches on other threads):
+    // on an error, it reports an earlier record's failure first (`RecordSink::abandon`).
+    let written = (|| -> Result<Pass2Summary, MarkDupError> {
+        let info = HeaderInfo::new(&header);
+        let reference_lengths: Vec<usize> = header
+            .reference_sequences()
+            .values()
+            .map(|r| r.length().get())
+            .collect();
 
-    // MarkDuplicates.doWork (line 287): the header with an assumed sort order, then the
-    // comments (:305), then the chained @PG records (:308).
-    let mut out_header = header.clone();
-    if let Some(so) = header_changes.sort_order {
-        set_sort_order(&mut out_header, so);
-    }
-    header_changes.run_dates.apply(&mut out_header);
-    for comment in header_changes.comments {
-        add_comment(&mut out_header, comment);
-    }
-    let chained = match header_changes.program.record_id {
-        Some(id) => Some(add_chained_program_records(
-            &mut out_header,
-            header_changes.pg_ids_seen,
-            header_changes.program,
-            id,
-        )?),
-        None => None,
-    };
-
-    sink.write_header(&out_header)?;
-
-    let mut duplicate_indexes = duplicate_indexes.into_iter();
-    let mut next_index = || -> Result<i64, MarkDupError> {
-        duplicate_indexes
-            .next()
-            .transpose()
-            .map(|v| v.unwrap_or(NO_SUCH_INDEX))
-    };
-
-    let mut order = CoordinateOrder::default();
-    let mut scratch = RecordScratch::new();
-    let mut block: Vec<u8> = Vec::new();
-    let mut out_block: Vec<u8> = Vec::new();
-    let mut summary = Pass2Summary::default();
-    let mut record_in_file_index: i64 = 0;
-    let mut next_duplicate_index = next_index()?;
-
-    while input.next_block(&mut block)? {
-        cancel.check_every(record_in_file_index as u64)?;
-        let data_start = data_offset(&block).ok_or_else(|| {
-            MarkDupError::Bam(format!("malformed BAM record #{record_in_file_index}"))
-        })?;
-        let rec = bam::RecordRef::new(&block).expect("data_offset checked the length");
-        order.check(&rec, &info)?;
-
-        let flags = rec.flags();
-        let unmapped = flags.is_unmapped();
-        let secondary_or_supplementary = flags.is_secondary() || flags.is_supplementary();
-        let paired = flags.is_segmented();
-        let mate_unmapped = flags.is_mate_unmapped();
-
-        // AbstractMarkDuplicatesCommandLineProgram.addReadToLibraryMetrics (line 207).
-        let library = libraries.library_name(record::rg_tag(&rec)?);
-        let known_fragment = scratch.is_single_end_read_known_fragment(&rec)?;
-        let metrics = libraries.metrics_for(&library);
-        metrics.add_read(
-            unmapped,
-            secondary_or_supplementary,
-            paired,
-            mate_unmapped,
-            known_fragment,
-        );
-
-        // nextIndexIfNeeded (MarkDuplicates.java:935), coordinate order.
-        if record_in_file_index > next_duplicate_index {
-            next_duplicate_index = next_index()?;
+        // MarkDuplicates.doWork (line 287): the header with an assumed sort order, then the
+        // comments (:305), then the chained @PG records (:308).
+        let mut out_header = header.clone();
+        if let Some(so) = header_changes.sort_order {
+            set_sort_order(&mut out_header, so);
         }
-        let is_duplicate = record_in_file_index == next_duplicate_index;
-        let mut new_flags = flags;
-        if is_duplicate {
-            new_flags.insert(Flags::DUPLICATE);
-            metrics.add_duplicate(
+        header_changes.run_dates.apply(&mut out_header);
+        for comment in header_changes.comments {
+            add_comment(&mut out_header, comment);
+        }
+        let chained = match header_changes.program.record_id {
+            Some(id) => Some(add_chained_program_records(
+                &mut out_header,
+                header_changes.pg_ids_seen,
+                header_changes.program,
+                id,
+            )?),
+            None => None,
+        };
+
+        sink.write_header(&out_header)?;
+
+        let mut duplicate_indexes = duplicate_indexes.into_iter();
+        let mut next_index = || -> Result<i64, MarkDupError> {
+            duplicate_indexes
+                .next()
+                .transpose()
+                .map(|v| v.unwrap_or(NO_SUCH_INDEX))
+        };
+
+        let mut order = CoordinateOrder::default();
+        let mut scratch = RecordScratch::new();
+        let mut block: Vec<u8> = Vec::new();
+        let mut out_block: Vec<u8> = Vec::new();
+        let mut summary = Pass2Summary::default();
+        let mut record_in_file_index: i64 = 0;
+        let mut next_duplicate_index = next_index()?;
+
+        while input.next_block(&mut block)? {
+            cancel.check_every(record_in_file_index as u64)?;
+            let data_start = data_offset(&block).ok_or_else(|| {
+                MarkDupError::Bam(format!("malformed BAM record #{record_in_file_index}"))
+            })?;
+            let rec = bam::RecordRef::new(&block).expect("data_offset checked the length");
+            order.check(&rec, &info)?;
+
+            let flags = rec.flags();
+            let unmapped = flags.is_unmapped();
+            let secondary_or_supplementary = flags.is_secondary() || flags.is_supplementary();
+            let paired = flags.is_segmented();
+            let mate_unmapped = flags.is_mate_unmapped();
+
+            // AbstractMarkDuplicatesCommandLineProgram.addReadToLibraryMetrics (line 207).
+            let library = libraries.library_name(record::rg_tag(&rec)?);
+            let known_fragment = scratch.is_single_end_read_known_fragment(&rec)?;
+            let metrics = libraries.metrics_for(&library);
+            metrics.add_read(
                 unmapped,
                 secondary_or_supplementary,
                 paired,
                 mate_unmapped,
                 known_fragment,
             );
-            summary.duplicates += 1;
-        } else {
-            new_flags.remove(Flags::DUPLICATE);
-        }
 
-        let tag_error = |e: String| {
-            MarkDupError::Bam(format!(
-                "record {}: {e}",
-                String::from_utf8_lossy(record::read_name(&rec))
-            ))
-        };
-        // htsjdk decodes the attributes (BAMRecord.decodeAttributes, resolving a long CIGAR from
-        // CG), CLEAR_DT removes DT, TAGGING_POLICY sets it, setAttribute(PG, ..) sets or removes
-        // PG, and BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
-        let mut attrs = Attributes::parse(&block[data_start..]).map_err(tag_error)?;
-        // Port of MarkDuplicates.java:365-367.
-        if edits.clear_dt {
-            attrs.remove(DUPLICATE_TYPE_TAG);
-        }
-        // Port of MarkDuplicates.java:369-375. isOpticalDuplicate is always false in flow mode
-        // (no optical duplicate indexes without pairs, MarkDuplicates.java:905), so only `All`
-        // tags, and only with LB.
-        if edits.tagging_policy == TaggingPolicy::All && is_duplicate {
-            attrs.insert(DUPLICATE_TYPE_TAG, TagValue::Str(DUPLICATE_TYPE_LIBRARY));
-        }
-
-        // Port of MarkDuplicates.java:415-419: the index moves on before a removed duplicate is
-        // skipped (its metrics are already counted).
-        record_in_file_index += 1;
-        if edits.remove_duplicates && is_duplicate {
-            summary.records_removed += 1;
-            continue;
-        }
-
-        // Port of MarkDuplicates.java:423-425: with PROGRAM_RECORD_ID not null and
-        // ADD_PG_TAG_TO_READS, rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
-        let new_pg = match &chained {
-            Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(&rec)?)),
-            _ => None,
-        };
-        let long_cigar = take_long_cigar(&block, &mut attrs).map_err(tag_error)?;
-        match new_pg {
-            Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
-            Some(None) => {
-                attrs.remove(*b"PG");
+            // nextIndexIfNeeded (MarkDuplicates.java:935), coordinate order.
+            if record_in_file_index > next_duplicate_index {
+                next_duplicate_index = next_index()?;
             }
-            None => {}
-        }
-        if let Some((count, payload)) = long_cigar {
-            // BinaryCigarCodec.encode gives an int[]: written as a signed array (B:i).
-            attrs.insert(
-                *b"CG",
-                TagValue::Array {
-                    width: 4,
-                    float: false,
-                    unsigned: false,
-                    count,
-                    payload,
-                },
-            );
-        }
-        out_block.clear();
-        out_block.extend_from_slice(&block[..data_start]);
-        out_block[FLAG_OFFSET..FLAG_OFFSET + 2].copy_from_slice(&new_flags.bits().to_le_bytes());
-        normalize_sequence_and_qualities(&mut out_block);
-        let bin = indexing_bin(&out_block, &reference_lengths).map_err(tag_error)?;
-        out_block[BIN_OFFSET..BIN_OFFSET + 2].copy_from_slice(&bin.to_le_bytes());
-        attrs.write(&mut out_block);
+            let is_duplicate = record_in_file_index == next_duplicate_index;
+            let mut new_flags = flags;
+            if is_duplicate {
+                new_flags.insert(Flags::DUPLICATE);
+                metrics.add_duplicate(
+                    unmapped,
+                    secondary_or_supplementary,
+                    paired,
+                    mate_unmapped,
+                    known_fragment,
+                );
+                summary.duplicates += 1;
+            } else {
+                new_flags.remove(Flags::DUPLICATE);
+            }
 
-        sink.write_block(&out_block)?;
-        summary.records_written += 1;
+            let tag_error = |e: String| {
+                MarkDupError::Bam(format!(
+                    "record {}: {e}",
+                    String::from_utf8_lossy(record::read_name(&rec))
+                ))
+            };
+            // htsjdk decodes the attributes (BAMRecord.decodeAttributes, resolving a long CIGAR from
+            // CG), CLEAR_DT removes DT, TAGGING_POLICY sets it, setAttribute(PG, ..) sets or removes
+            // PG, and BAMRecordCodec.encode puts a long CIGAR back into CG and re-encodes every tag.
+            let mut attrs = Attributes::parse(&block[data_start..]).map_err(tag_error)?;
+            // Port of MarkDuplicates.java:365-367.
+            if edits.clear_dt {
+                attrs.remove(DUPLICATE_TYPE_TAG);
+            }
+            // Port of MarkDuplicates.java:369-375. isOpticalDuplicate is always false in flow mode
+            // (no optical duplicate indexes without pairs, MarkDuplicates.java:905), so only `All`
+            // tags, and only with LB.
+            if edits.tagging_policy == TaggingPolicy::All && is_duplicate {
+                attrs.insert(DUPLICATE_TYPE_TAG, TagValue::Str(DUPLICATE_TYPE_LIBRARY));
+            }
+
+            // Port of MarkDuplicates.java:415-419: the index moves on before a removed duplicate is
+            // skipped (its metrics are already counted).
+            record_in_file_index += 1;
+            if edits.remove_duplicates && is_duplicate {
+                summary.records_removed += 1;
+                continue;
+            }
+
+            // Port of MarkDuplicates.java:423-425: with PROGRAM_RECORD_ID not null and
+            // ADD_PG_TAG_TO_READS, rec.setAttribute("PG", chainedPgIds.get(rec.getStringAttribute("PG"))).
+            let new_pg = match &chained {
+                Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(&rec)?)),
+                _ => None,
+            };
+            let long_cigar = take_long_cigar(&block, &mut attrs).map_err(tag_error)?;
+            match new_pg {
+                Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
+                Some(None) => {
+                    attrs.remove(*b"PG");
+                }
+                None => {}
+            }
+            if let Some((count, payload)) = long_cigar {
+                // BinaryCigarCodec.encode gives an int[]: written as a signed array (B:i).
+                attrs.insert(
+                    *b"CG",
+                    TagValue::Array {
+                        width: 4,
+                        float: false,
+                        unsigned: false,
+                        count,
+                        payload,
+                    },
+                );
+            }
+            out_block.clear();
+            out_block.extend_from_slice(&block[..data_start]);
+            out_block[FLAG_OFFSET..FLAG_OFFSET + 2]
+                .copy_from_slice(&new_flags.bits().to_le_bytes());
+            normalize_sequence_and_qualities(&mut out_block);
+            let bin = indexing_bin(&out_block, &reference_lengths).map_err(tag_error)?;
+            out_block[BIN_OFFSET..BIN_OFFSET + 2].copy_from_slice(&bin.to_le_bytes());
+            attrs.write(&mut out_block);
+
+            sink.write_block(&out_block)?;
+            summary.records_written += 1;
+        }
+        Ok(summary)
+    })();
+    match written {
+        Ok(mut summary) => {
+            summary.output_md5 = sink.finish()?;
+            Ok(summary)
+        }
+        Err(e) => Err(sink.abandon(e)),
     }
-    summary.output_md5 = sink.finish()?;
-    Ok(summary)
 }
 
 /// Offset of FLAG in a BAM record block (after `block_size`).
@@ -688,10 +699,19 @@ mod tests {
             crate::output::OutputFormat::Bam,
             None,
             None,
+            crate::threads::Threads::available(),
+            &crate::cancel::CancelFlag::new(),
         )
         .unwrap();
         let summary = write_marked(
-            crate::input::open_input(input, crate::input::InputFormat::Bam, None).unwrap(),
+            crate::input::open_input(
+                input,
+                crate::input::InputFormat::Bam,
+                None,
+                crate::threads::Threads::available(),
+                &crate::cancel::CancelFlag::new(),
+            )
+            .unwrap(),
             sink,
             duplicates.iter().map(|&i| Ok(i)),
             &mut libraries,

@@ -3,6 +3,7 @@ pub mod args;
 pub mod bam_io;
 pub mod cancel;
 pub mod companions;
+pub mod cram_container;
 pub mod cram_decode;
 pub mod cram_encode;
 pub mod dupsets;
@@ -13,6 +14,7 @@ pub mod input;
 pub mod library;
 pub mod metrics;
 pub mod output;
+pub mod par;
 pub mod pass1;
 pub mod pass2;
 pub mod pg;
@@ -23,6 +25,7 @@ pub mod reference;
 pub mod run_date;
 pub mod sorting;
 pub mod tags;
+pub mod threads;
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -38,6 +41,7 @@ use crate::pass1::{build_read_ends, Pass1};
 use crate::pass2::{HeaderChanges, ProgramInfo};
 use crate::run_date::ReadGroupRunDates;
 use crate::sorting::ExternalSorter;
+use crate::threads::Threads;
 
 /// One MarkDuplicates run.
 #[derive(Debug, Clone)]
@@ -74,6 +78,10 @@ pub struct MarkDupArgs {
     /// `COMPRESSION_LEVEL` (0 to 9): the BGZF level of BAM output; None: noodles' default, 6.
     /// CRAM output ignores it (`output::create_sink`).
     pub compression_level: Option<u8>,
+    /// `--RGATK_THREADS`: threads for BGZF (de)compression, indexing and CRAM container
+    /// decoding and encoding (`threads`); one runs everything on the calling thread. The output
+    /// is the same for any count.
+    pub threads: Threads,
     /// Polled during the run; once set, `run` stops with `Interrupted` and removes its
     /// temporary files.
     pub cancel: CancelFlag,
@@ -99,6 +107,7 @@ impl MarkDupArgs {
             create_index: false,
             create_md5_file: false,
             compression_level: None,
+            threads: Threads::available(),
             cancel: CancelFlag::new(),
         }
     }
@@ -240,7 +249,13 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         None => None,
         Some(missing) => Some(reference::open(args.reference.as_deref().ok_or(missing)?)?),
     };
-    let source = open_input(&args.input, format, reference.as_ref())?;
+    let source = open_input(
+        &args.input,
+        format,
+        reference.as_ref(),
+        args.threads,
+        &args.cancel,
+    )?;
     if let Some(reference) = &reference {
         // A wrong reference would silently give wrong bases: refuse it before reading a record.
         reference.verify_header_md5s(&source.header)?;
@@ -299,12 +314,20 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
         OutputFile::from(out_file)
     };
     let summary = pass2::write_marked(
-        open_input(&args.input, format, reference.as_ref())?,
+        open_input(
+            &args.input,
+            format,
+            reference.as_ref(),
+            args.threads,
+            &args.cancel,
+        )?,
         create_sink(
             out_file,
             output_format,
             reference.as_ref(),
             args.compression_level,
+            args.threads,
+            &args.cancel,
         )?,
         duplicate_indexes,
         &mut libraries,
@@ -340,6 +363,7 @@ pub fn run(args: &MarkDupArgs) -> Result<RunSummary, MarkDupError> {
             output_format,
             reference.as_ref(),
             tmp.path(),
+            args.threads,
             &args.cancel,
         )?;
     }

@@ -15,10 +15,12 @@ use noodles::core::Position;
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram};
 
+use crate::bam_io::BgzfReader;
 use crate::cancel::CancelFlag;
 use crate::error::MarkDupError;
 use crate::output::OutputFormat;
 use crate::reference::Reference;
+use crate::threads::Threads;
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s = OsString::from(path.as_os_str());
@@ -111,14 +113,15 @@ pub fn set_index_start_hook(hook: Option<Box<dyn Fn()>>) {
 }
 
 /// Builds the index of the finished `output` and writes it to `dst`: a BAI for BAM
-/// (`bam_index`), a CRAI for CRAM (`cram_index`; it decodes the records of multi-reference
-/// slices with `reference`). Both read the whole output again and poll `cancel`
-/// (`Interrupted`, nothing written to `dst`).
+/// (`bam_index`, decompressing with `threads` threads), a CRAI for CRAM (`cram_index`; it
+/// decodes the records of multi-reference slices with `reference`). Both read the whole output
+/// again and poll `cancel` (`Interrupted`, nothing written to `dst`).
 pub fn write_index(
     output: &Path,
     format: OutputFormat,
     reference: Option<&Reference>,
     dst: &Path,
+    threads: Threads,
     cancel: &CancelFlag,
 ) -> Result<(), MarkDupError> {
     INDEX_START_HOOK.with(|h| {
@@ -132,7 +135,7 @@ pub fn write_index(
         source: e,
     };
     match format {
-        OutputFormat::Bam => match bam_index(output, cancel)? {
+        OutputFormat::Bam => match bam_index(output, threads, cancel)? {
             bam::index::Index::Bai(index) => bam::bai::fs::write(dst, &index).map_err(write_error),
             // The indexer switches to CSI for a reference sequence longer than 2^29 - 1, which
             // a BAI cannot index.
@@ -153,14 +156,24 @@ pub fn write_index(
 
 /// The BAI (or, for a reference sequence longer than 2^29 - 1, CSI) of a coordinate-sorted BAM
 /// file. Port of noodles-bam 0.100 `fs::index` (src/fs/index.rs:32-114, `index_inner`), polling
-/// `cancel` every `cancel::CHECK_INTERVAL` records.
-fn bam_index(path: &Path, cancel: &CancelFlag) -> Result<bam::index::Index, MarkDupError> {
+/// `cancel` every `cancel::CHECK_INTERVAL` records. The file is decompressed with `threads`
+/// threads (`bam_io::BgzfReader`); the virtual positions, and so the index, are the same for any
+/// count.
+fn bam_index(
+    path: &Path,
+    threads: Threads,
+    cancel: &CancelFlag,
+) -> Result<bam::index::Index, MarkDupError> {
     let err = |e: io::Error| MarkDupError::PathIo {
         action: "cannot index",
         path: path.to_path_buf(),
         source: e,
     };
-    let mut reader = File::open(path).map(bam::io::Reader::new).map_err(err)?;
+    let file = File::open(path).map_err(err)?;
+    let mut reader = bam::io::Reader::from(BgzfReader::new(
+        BufReader::with_capacity(1 << 20, file),
+        threads,
+    ));
     let header = reader.read_header().map_err(err)?;
     let max_length = header
         .reference_sequences()

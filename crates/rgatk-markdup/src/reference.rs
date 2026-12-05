@@ -14,10 +14,10 @@ use noodles::sam::header::record::value::map::reference_sequence::tag as sq_key;
 use crate::error::MarkDupError;
 
 /// An indexed FASTA (`<path>.fai`, or an index built in memory when there is none).
+#[derive(Clone)]
 pub struct Reference {
     path: PathBuf,
     index: fai::Index,
-    repository: fasta::Repository,
 }
 
 /// Port of htsjdk/src/main/java/htsjdk/samtools/util/FileExtensions.java:38-48 (`FASTA`).
@@ -88,27 +88,22 @@ pub fn open(path: &Path) -> Result<Reference, MarkDupError> {
             })
         }
     };
-    let reader = fasta::io::indexed_reader::Builder::default()
+    // Fails now, not at the first CRAM slice, if the FASTA cannot be opened.
+    fasta::io::indexed_reader::Builder::default()
         .set_index(index.clone())
         .build_from_path(path)
         .map_err(read_error)?;
     Ok(Reference {
         path: path.to_path_buf(),
         index,
-        repository: fasta::Repository::new(UppercaseContigs { reader }),
     })
 }
 
 impl Reference {
-    /// The repository CRAM slices take their reference bases from. It caches every contig it
-    /// loads until `clear()` (shared by every clone): the CRAM reader clears it when the
-    /// container reference changes.
-    pub fn repository(&self) -> fasta::Repository {
-        self.repository.clone()
-    }
-
-    /// A repository over the same FASTA with its own cache (and its own file handle), for a
-    /// CRAM writer that clears its cache independently of the reader's.
+    /// A repository over the FASTA with its own cache (and its own file handle): CRAM slices
+    /// take their reference bases from one. It caches every contig it loads until `clear()` or
+    /// until it and every clone are dropped; the CRAM reader and writer give each run of
+    /// containers on one contig a repository of its own.
     pub fn new_repository(&self) -> Result<fasta::Repository, MarkDupError> {
         let reader = fasta::io::indexed_reader::Builder::default()
             .set_index(self.index.clone())

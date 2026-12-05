@@ -309,4 +309,6 @@ pub const MARKDUP_OPTIONS: &[OptionSpec] = &[
     // Only changes what --help lists.
     opt("showHidden", &[], Flag, NoEffect, Is("false")),
     opt("RGATK_READ_ENDS_IN_RAM", &[], Value, Rgatk, Is("16000000")),
+    // Default: the available parallelism (`rgatk_markdup::threads::Threads::available`).
+    opt("RGATK_THREADS", &[], Value, Rgatk, Null),
 ];

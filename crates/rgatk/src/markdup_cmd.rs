@@ -9,6 +9,7 @@ use rgatk_markdup::args::{
 use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::output::output_format;
+use rgatk_markdup::threads::Threads;
 use rgatk_markdup::{run, MarkDupArgs};
 
 /// Exit status after an interrupted run: 128 + SIGINT, the shell convention for Ctrl-C. The
@@ -118,6 +119,14 @@ fn log_level(s: &str) -> Result<String, String> {
         "ERROR" | "WARNING" | "INFO" | "DEBUG" => Ok(s.to_string()),
         _ => Err(format!("expected ERROR, WARNING, INFO or DEBUG, got {s:?}")),
     }
+}
+
+/// `--RGATK_THREADS`: a positive number of threads.
+fn parse_threads(s: &str) -> Result<Threads, String> {
+    s.parse::<usize>()
+        .ok()
+        .and_then(Threads::new)
+        .ok_or_else(|| format!("expected a number of threads, 1 or more, got {s:?}"))
 }
 
 /// Flags duplicate reads in a coordinate-sorted BAM or CRAM (GATK 4.6.2.0 / Picard 3.4.0
@@ -263,6 +272,10 @@ pub struct MarkDuplicatesArgs {
         default_value_t = rgatk_markdup::DEFAULT_MAX_READ_ENDS_IN_RAM
     )]
     rgatk_read_ends_in_ram: usize,
+    /// Threads to use (default: the available parallelism; 1: no worker threads). The output is
+    /// the same for any count. GATK and Picard MarkDuplicates have no thread option.
+    #[arg(long = "RGATK_THREADS", value_parser = parse_threads)]
+    rgatk_threads: Option<Threads>,
 }
 
 const SUPPORTS_ONLY: &str = "rgatk MarkDuplicates supports only";
@@ -384,6 +397,7 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         create_index: args.create_index,
         create_md5_file: args.create_md5_file,
         compression_level: args.compression_level,
+        threads: args.rgatk_threads.unwrap_or_else(Threads::available),
         ..MarkDupArgs::new(args.input[0].clone(), args.output, args.metrics_file)
     };
     install_cancel_handler(&run_args.cancel);
