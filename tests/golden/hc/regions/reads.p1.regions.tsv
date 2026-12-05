@@ -1,0 +1,16 @@
+chr1:1-92	false	7
+chr1:93-345	true	12
+chr1:346-645	false	5
+chr1:646-945	false	0
+chr1:946-1245	false	0
+chr1:1246-1545	false	0
+chr1:1546-1845	false	0
+chr1:1846-2145	false	0
+chr1:2146-2445	false	0
+chr1:2446-2745	false	0
+chr1:2746-3000	false	0
+chr2:1-300	false	1
+chr2:301-600	false	0
+chr2:601-900	false	0
+chr2:901-1200	false	0
+chr2:1201-1500	false	0

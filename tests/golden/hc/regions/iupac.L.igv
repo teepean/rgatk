@@ -1,0 +1,6 @@
+#track graphType=line
+Chromosome	Start	End	Feature	AssemblyRegions
+chr1	439	440	end-marker	0.00000
+chr1	439	500	size=61	1.00000
+chr2	0	1	end-marker	0.00000
+chr2	0	60	size=60	1.00000

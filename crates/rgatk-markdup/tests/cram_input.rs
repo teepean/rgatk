@@ -345,7 +345,7 @@ fn sq_length_checked_without_m5() {
     let short = header("@SQ\tSN:ctg01\tLN:2000\n@SQ\tSN:chr2\tLN:100001\n");
     let err = reference.verify_header_md5s(&short).unwrap_err();
     assert!(
-        matches!(&err, MarkDupError::ReferenceMismatch { contig, .. } if contig == "chr2"),
+        matches!(&err, rgatk_common::error::RefError::ReferenceMismatch { contig, .. } if contig == "chr2"),
         "{err:?}"
     );
     assert!(err.to_string().contains("LN 100001"), "{err}");

@@ -1,0 +1,14 @@
+#track graphType=line
+Chromosome	Start	End	Feature	AssemblyRegions
+chr1	599	600	end-marker	0.00000
+chr1	599	662	size=63	-1.00000
+chr1	662	663	end-marker	0.00000
+chr1	662	737	size=75	1.00000
+chr1	737	738	end-marker	0.00000
+chr1	737	900	size=163	-1.00000
+chr2	299	300	end-marker	0.00000
+chr2	299	349	size=50	1.00000
+chr2	349	350	end-marker	0.00000
+chr2	349	649	size=300	-1.00000
+chr2	649	650	end-marker	0.00000
+chr2	649	700	size=51	-1.00000

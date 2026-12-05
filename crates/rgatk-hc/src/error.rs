@@ -1,0 +1,66 @@
+// Ported from GATK 4.6.2.0 IntervalUtils.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java and AlignmentStateMachine.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+//! Error type shared by the rgatk-hc modules; later tasks add variants.
+
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HcError {
+    /// A `-L` argument could not be parsed or does not fit the reference (GATK `UserException`).
+    #[error("invalid interval: {0}")]
+    Interval(String),
+    #[error("cannot read {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The reference FASTA, or its agreement with the reads' `@SQ` lines.
+    #[error(transparent)]
+    Reference(#[from] rgatk_common::error::RefError),
+    /// The reads file is neither BAM nor CRAM.
+    #[error("{}: not a BAM or CRAM file", path.display())]
+    NotBamOrCram { path: PathBuf },
+    /// No index beside the reads file and none given (GATK needs one to query by interval).
+    #[error(
+        "{}: no index found (a .bai or .csi beside a BAM, a .crai beside a CRAM, or \
+         --read-index); HaplotypeCaller needs an indexed input",
+        path.display()
+    )]
+    MissingIndex { path: PathBuf },
+    /// A read could not be decoded from the reads file.
+    #[error("{}: {message}", path.display())]
+    Reads { path: PathBuf, message: String },
+    /// `IntervalUtils.convertSimpleIntervalToQueryInterval`: the contig is not in the reads'
+    /// sequence dictionary.
+    #[error("Contig {contig} not present in reads sequence dictionary")]
+    ContigNotInReads { contig: String },
+    /// `BaseUtils.convertIUPACtoN` in strict mode (`IUPACReadTransformer(true)`): Java prints the
+    /// offending byte as a signed number.
+    #[error(
+        "We encountered a non-standard non-IUPAC base in the provided input sequence: '{}' \
+         (read {read})",
+        *base as i8
+    )]
+    BadReadBase { read: String, base: u8 },
+    /// `PositionalDownsampler.handlePositionalChange`: a read starts before the previous one.
+    #[error("Reads must be coordinate sorted (earlier {earlier} later {later})")]
+    UnsortedReads { earlier: String, later: String },
+    /// `PositionalDownsampler.finalizeReservoir`: GATK's `ShouldNeverReachHereException`.
+    #[error("Expected downsampled items to be present when none are")]
+    DownsamplerState,
+    /// `UserException.MalformedRead` (`AlignmentStateMachine.stepForwardOnGenome`: a read that
+    /// starts or ends with a deletion).
+    #[error("Read {read} is malformed: {message}")]
+    MalformedRead { read: String, message: String },
+    /// The reads header names more than one sample (`@RG SM`); only GATK's single-sample
+    /// `isActive` path is ported.
+    #[error(
+        "the reads header has {} samples ({}); rgatk HaplotypeCaller supports one sample",
+        samples.len(),
+        samples.join(", ")
+    )]
+    MultipleSamples { samples: Vec<String> },
+    /// A contig of the reads header is not in the reference dictionary.
+    #[error("Contig {contig} of the reads is not present in the reference sequence dictionary")]
+    ContigNotInReference { contig: String },
+}

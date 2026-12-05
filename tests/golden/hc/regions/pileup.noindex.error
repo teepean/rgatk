@@ -1,0 +1,6 @@
+A USER ERROR has occurred: Traversal by intervals was requested but some input files are not indexed.
+Please index all input files:
+
+samtools index tests/golden/hc/inputs/pileup.noindex.bam
+
+

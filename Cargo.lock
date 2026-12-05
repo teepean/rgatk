@@ -566,6 +566,7 @@ dependencies = [
  "noodles-bgzf",
  "noodles-core",
  "noodles-cram",
+ "noodles-csi",
  "noodles-fasta",
  "noodles-sam",
 ]
@@ -783,12 +784,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rgatk-common"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "noodles",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "rgatk-compare"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "noodles",
  "tempfile",
+]
+
+[[package]]
+name = "rgatk-hc"
+version = "0.1.0"
+dependencies = [
+ "noodles",
+ "rgatk-common",
+ "rgatk-java",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -803,6 +825,7 @@ dependencies = [
  "jiff",
  "md-5",
  "noodles",
+ "rgatk-common",
  "rgatk-compare",
  "rgatk-java",
  "tempfile",
