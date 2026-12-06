@@ -12,7 +12,8 @@
 //! `AssemblyRegionIterator.next` loads region i+1 before the walker applies region i.
 //!
 //! Memory is bounded by the reads overlapping the profile window (about 400 loci) plus the padded
-//! spans of the pending regions; the reference is held one contig at a time.
+//! spans of the pending regions; the reference is held one contig at a time, shared by the
+//! contig's regions (`AssemblyRegion::contig_ref`).
 
 use std::collections::VecDeque;
 use std::iter::Peekable;
@@ -41,7 +42,7 @@ pub const ASSEMBLY_REGION_PADDING: i32 = 100;
 pub const MIN_BASE_QUALITY_SCORE: u8 = 10;
 
 /// An assembly region with its reads (GATK `AssemblyRegion` as the iterator hands it out).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AssemblyRegion {
     pub span: RegionSpan,
     /// The span padded by 100 on both sides, clipped to the contig
@@ -51,11 +52,28 @@ pub struct AssemblyRegion {
     /// The reads overlapping the padded span: those of the previous region first, then the newly
     /// read ones, each in arrival order (AssemblyRegionIterator.java:192-225).
     pub reads: Vec<Arc<HcRead>>,
+    /// The whole contig as `Reference::contig_bases` gives it (index 0 is position 1;
+    /// upper-cased, IUPAC codes as `N`, as GATK's walker reference and `referenceReader`, both
+    /// `CachingIndexedFastaSequenceFile`s, present it), shared by the contig's regions; empty
+    /// for a region built with [`AssemblyRegion::new`].
+    pub contig_ref: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for AssemblyRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssemblyRegion")
+            .field("span", &self.span)
+            .field("padded_start", &self.padded_start)
+            .field("padded_end", &self.padded_end)
+            .field("reads", &self.reads)
+            .field("contig_ref_len", &self.contig_ref.len())
+            .finish()
+    }
 }
 
 impl AssemblyRegion {
-    /// A region without reads, padded by [`ASSEMBLY_REGION_PADDING`] within a contig of
-    /// `contig_len` bases.
+    /// A region without reads or reference, padded by [`ASSEMBLY_REGION_PADDING`] within a
+    /// contig of `contig_len` bases.
     pub fn new(span: RegionSpan, contig_len: i32) -> Self {
         AssemblyRegion {
             span,
@@ -65,7 +83,15 @@ impl AssemblyRegion {
                 .saturating_add(ASSEMBLY_REGION_PADDING)
                 .min(contig_len),
             reads: Vec::new(),
+            contig_ref: Arc::from(Vec::new()),
         }
+    }
+
+    /// A region without reads on the contig `contig_ref` (its length is the contig's).
+    pub fn with_reference(span: RegionSpan, contig_ref: Arc<[u8]>) -> Self {
+        let mut region = AssemblyRegion::new(span, contig_ref.len() as i32);
+        region.contig_ref = contig_ref;
+        region
     }
 
     /// `getPaddedSpan().overlaps(read)` for a read of the region's contig.
@@ -182,6 +208,7 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
 /// the previous one to the sink (`AssemblyRegionIterator.next` / `fillNextAssemblyRegionWithReads`).
 struct RegionLoader<'s> {
     contig_len: i32,
+    contig_ref: Arc<[u8]>,
     /// `readCache` plus `ReadCachingIterator`'s cache: every read the locus iterator has taken
     /// and no region has consumed yet, in arrival order.
     cache: VecDeque<Arc<HcRead>>,
@@ -196,6 +223,7 @@ struct RegionLoader<'s> {
 impl RegionLoader<'_> {
     fn load(&mut self, span: RegionSpan) -> Result<(), HcError> {
         let mut region = AssemblyRegion::new(span, self.contig_len);
+        region.contig_ref = Arc::clone(&self.contig_ref);
         if let Some(previous) = &self.previous_reads {
             for read in previous {
                 if region.overlaps(read) {
@@ -308,7 +336,7 @@ fn run_shard(
     // MultiIntervalLocalReadShard.java:48-62: the intervals sorted and merged, and padded by 100.
     let intervals = padded(shard, 0, contig_len);
     let padded_intervals = padded(&intervals, ASSEMBLY_REGION_PADDING, contig_len);
-    let ref_bases = reference.contig_bases(name)?;
+    let ref_bases: Arc<[u8]> = Arc::from(reference.contig_bases(name)?);
     let last_locus = intervals.last().expect("non-empty shard").end;
 
     let query = source.query(contig, &padded_intervals)?;
@@ -326,6 +354,7 @@ fn run_shard(
     let mut pending: VecDeque<RegionSpan> = VecDeque::new();
     let mut loader = RegionLoader {
         contig_len,
+        contig_ref: Arc::clone(&ref_bases),
         cache: VecDeque::new(),
         previous_reads: None,
         held: None,

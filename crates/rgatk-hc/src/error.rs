@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 IntervalUtils.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java and AlignmentStateMachine.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 IntervalUtils.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java and Event.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Error type shared by the rgatk-hc modules; later tasks add variants.
 
 use std::path::PathBuf;
@@ -63,4 +63,31 @@ pub enum HcError {
     /// A contig of the reads header is not in the reference dictionary.
     #[error("Contig {contig} of the reads is not present in the reference sequence dictionary")]
     ContigNotInReference { contig: String },
+    /// A GATK `IllegalArgumentException` / `IllegalStateException` from the CIGAR utilities
+    /// (`CigarBuilder`, `AlignmentUtils`, `CigarUtils`), message reproduced.
+    #[error("{0}")]
+    Cigar(String),
+    /// A GATK exception from read clipping or overlapping-mate correction
+    /// (`GATKException`, `IllegalArgumentException`, `NullPointerException`, array bounds).
+    #[error("{0}")]
+    ReadClipping(String),
+    /// A GATK `IllegalStateException` from the assembly graphs (`BaseGraph`:
+    /// `removePathsNotConnectedToRef` without a reference source or sink, or with several sinks
+    /// or sources left; `SeqGraph.simplifyGraph` past 100 rounds; `KBestHaplotypeFinder` when
+    /// cutting cycles leaves no path), message reproduced (vertex lists print sequences, not
+    /// GATK's identity-hashed names); also where GATK would loop forever
+    /// (`SharedSequenceMerger` on a self-looped vertex).
+    #[error("{0}")]
+    Graph(String),
+    /// A GATK exception from local assembly (`ReadThreadingAssembler`: a reference graph that
+    /// does not spell the reference haplotype, a Smith-Waterman alignment whose reference length
+    /// the indel strategy cannot fix; `AssemblyResultSet`: two reference haplotypes), message
+    /// reproduced.
+    #[error("{0}")]
+    Assembly(String),
+    /// A GATK `IllegalArgumentException` / `GATKException` from the haplotype event maps
+    /// (`EventMap`: an unsupported CIGAR operator or same-start combination; `Event`: identical
+    /// or null alleles; htsjdk `Allele.create`: a base other than `ACGTN`), message reproduced.
+    #[error("{0}")]
+    Event(String),
 }

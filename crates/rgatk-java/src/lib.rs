@@ -22,6 +22,9 @@
 //! | `new NormalDistribution(mean, sd)` `.cumulativeProbability` / `.inverseCumulativeProbability` | [`commons_math::distribution::NormalDistribution`]`::new` / `cumulative_probability` / `inverse_cumulative_probability` |
 //! | `new Random(seed)`, `nextInt()`, `nextInt(bound)`, `nextLong()`, `nextBoolean()`, `nextDouble()`, `nextGaussian()` | [`random::JavaRandom`]`::new` / `next_int` / `next_int_bounded` / `next_long` / `next_boolean` / `next_double` / `next_gaussian` |
 //! | `HashMap` / `HashSet` iteration order (keys by Java hash code) | [`hash_order::JavaHashOrder`], [`hash_set_iteration_order`] |
+//! | `new PriorityQueue<>(cmp)` `add` / `addAll` / `poll` / `peek` / `remove(Object)` / iteration order | [`priority_queue::JavaPriorityQueue`]`::new` / `add` / `add_all` / `poll` / `peek` / `remove_first` / `iter` |
+//! | `Stream.max(cmp)` / `Collections.max` (first of equal maxima) | [`priority_queue::stream_max_by`] |
+//! | `Stream.min(cmp)` / `Collections.min` (first of equal minima) | [`priority_queue::stream_min_by`] |
 //! | `String.hashCode` | [`string_hash_code`] |
 //! | `Arrays.hashCode(byte[])` | [`arrays_hash_code_bytes`] |
 //! | `Integer.hashCode` / `Long.hashCode` / `Double.hashCode` | [`int_hash_code`] / [`long_hash_code`] / [`double_hash_code`] |
@@ -41,6 +44,7 @@ pub mod hash_order;
 mod hash_set_order;
 pub mod jformat;
 pub mod jmath;
+pub mod priority_queue;
 pub mod random;
 
 pub use base36::positive_four_digit_base36;

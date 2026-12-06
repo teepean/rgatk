@@ -1,0 +1,7 @@
+@HD	VN:1.0	SO:unsorted
+@SQ	SN:chrA	LN:4000	M5:57f6732a66626ce14598451c1d90b6b1	UR:ref_asm.fa
+@SQ	SN:chrB	LN:1500	M5:9588946abbbd0016eaead00a643c81bf	UR:ref_asm.fa
+@SQ	SN:str1	LN:4000	M5:17afa2c164378a02a7eb8fc5af496f06	UR:ref_asm.fa
+@SQ	SN:edge1	LN:700	M5:9e24d36614874656442efdeac57da16b	UR:ref_asm.fa
+@SQ	SN:edge2	LN:260	M5:7b4fe10b46205f93e1999b71c5529331	UR:ref_asm.fa
+@SQ	SN:nref	LN:1500	M5:43f16e9d28912dd95345c2b397a9f08e	UR:ref_asm.fa
