@@ -9,8 +9,8 @@
 // through toArray(), i.e. iteration order) after every operation.
 //
 // Run:  $(brew --prefix openjdk@17)/bin/jshell -q scripts/oracle/java-fixtures-pq.jsh
-// Optional: PQ_FIXTURE_OUT=/path/pq_order.tsv writes 2000 generated cases (format in the spec, section 10).
-// Optional: PQ_FIXTURE_CASES=N number of explicit cases written by PQ_FIXTURE_OUT (default 2000; committed file uses 300).
+// Optional: PQ_FIXTURE_OUT=/path/pq_order.tsv writes 150 generated cases (format in the spec, section 10).
+// Optional: PQ_FIXTURE_CASES=N number of explicit cases written by PQ_FIXTURE_OUT (default 150, as the committed file).
 // Optional: PQ_DIGEST_OUT=/path/priority_queue_digest.tsv drives the REAL java.util.PriorityQueue with
 //   100000 XorShift64-generated sequences and writes the Fnv64 digest (Rust twin: crates/rgatk-java/tests/priority_queue.rs).
 // Optional: PQ_SEQUENCES=N overrides the number of random sequences (default 100000).
@@ -188,7 +188,7 @@ String fxOut = System.getenv("PQ_FIXTURE_OUT");
 if (fxOut != null) {
     Random fr = new Random(7L); StringBuilder sb = new StringBuilder();
     sb.append("#ctor\tops\toutputs\tfinal_array\n");
-    int fcases = Integer.parseInt(Optional.ofNullable(System.getenv("PQ_FIXTURE_CASES")).orElse("2000"));
+    int fcases = Integer.parseInt(Optional.ofNullable(System.getenv("PQ_FIXTURE_CASES")).orElse("150"));
     for (int i = 0; i < fcases; i++) if (runOne(fr, sb) != null) throw new IllegalStateException("fixture mismatch");
     try (Writer w = new FileWriter(fxOut)) { w.write(sb.toString()); }
     System.out.println("wrote " + fxOut);

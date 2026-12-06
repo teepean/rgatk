@@ -86,15 +86,25 @@ pub fn assemble_region(
         return Ok(None);
     }
     let untrimmed = assemble_reads(region, &region.contig_ref, header)?;
+    finish_region(region, untrimmed).map(Some)
+}
+
+/// The steps of `callRegion` after local assembly (`untrimmed` is `assemble_reads`' result for
+/// `region`): the assembled events, trimming and the trimmed region. Split from
+/// [`assemble_region`] so a caller can write GATK's debug output between the two, as GATK does.
+pub fn finish_region(
+    region: &AssemblyRegion,
+    untrimmed: AssemblyResultSet,
+) -> Result<RegionAssembly, HcError> {
     let events = variation_events(&untrimmed)?;
     let trim = trimmer::trim(region, &events)?;
     let trimmed = trim_assembly(region, &untrimmed, &trim)?;
-    Ok(Some(RegionAssembly {
+    Ok(RegionAssembly {
         span: region.span,
         untrimmed,
         events,
         trimmed,
-    }))
+    })
 }
 
 /// The steps of `callRegion` after trimming: `None` without variation; otherwise the trimmed

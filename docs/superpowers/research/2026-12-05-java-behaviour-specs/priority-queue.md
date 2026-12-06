@@ -247,8 +247,8 @@ spec and a driver). Run with `$(brew --prefix openjdk@17)/bin/jshell -q scripts/
   The test therefore separates every alternative tie rule. Running sift-up unconditionally after
   `removeAt` matched 10000, which confirms the equivalence noted in section 5.
 
-Fixture generation: `PQ_FIXTURE_OUT=/path/pq_order.tsv` makes the script also write 2000 cases (seed
-7), one per line, tab-separated, after a `#` header:
+Fixture generation: `PQ_FIXTURE_OUT=/path/pq_order.tsv` makes the script also write 150 cases (seed
+7; `PQ_FIXTURE_CASES=N` changes the count), one per line, tab-separated, after a `#` header:
 
 1. constructor: `-` (no args), `cap=N`, `cmp` (comparator by key), or `cap=N,cmp`. Natural order and
    the comparator order are both "by key".

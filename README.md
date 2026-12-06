@@ -25,10 +25,14 @@ What "checked against GATK" means for HaplotypeCaller so far:
 - **Local assembly**: each stage (clipping, Smith-Waterman, the assembly graphs, k-best
   haplotypes, events, trimming) equals GATK's own Java classes on tens of thousands of generated
   cases; the haplotypes of 3,000 generated regions equal GATK's `assembleReads` and trimming. The
-  real-data assembly gate (GATK `--debug-assembly-region-state` and `-bamout`) is running.
+  real-data assembly gate (GATK `--debug-assembly-region-state` and `-bamout`, compared on the
+  per-region assembly state and every haplotype record) **passed** on all 24 goldens and 4 real-data
+  runs (private WGS CRAM chr20, X outside the PARs, X PARs; Ultima HG002 chr20:1-10 Mb). See
+  `docs/superpowers/results/2026-12-hc-assembly.md`.
 
 Developer tool for the gates (not the final CLI): `rgatk-hc-regions -R ref.fa -I in.cram -L x
-[--sample-ploidy N] --assembly-region-out regions.igv`.
+[--sample-ploidy N] --assembly-region-out regions.igv [--debug-assembly-region-state state.txt]
+[--haplotypes-out haplotypes.tsv]`.
 
 ## Benchmarks
 
@@ -54,6 +58,20 @@ speed-up; it shows the front end is not a bottleneck:
 | Private WGS CRAM, chr20 | 474,146 | 1155 s, 968 MiB | 16.2 s, 253 MiB |
 | Private WGS CRAM, X outside the PARs (ploidy 1) | 965,306 | 1978 s, 1062 MiB | 21.6 s, 522 MiB |
 | Ultima HG002 chr20:1-10 Mb (~30–40x) | 63,187 | 554 s, 595 MiB | 16.9 s, 73 MiB |
+
+**HaplotypeCaller assembly** (`docs/superpowers/results/2026-12-hc-assembly.md`). rgatk's front end
+plus local assembly (`rgatk-hc-regions`, one thread, release build, including the reference MD5
+check) against a full GATK HaplotypeCaller run with `--debug-assembly-region-state` and
+`-bamout`. Not like-for-like: GATK's time includes PairHMM, genotyping and writing the bamout, and
+the five GATK runs were executed concurrently (5 JVMs on 10 cores), so its times are inflated;
+rgatk ran one at a time on the idle machine. Peak RSS is for the same runs:
+
+| Run | Assembled regions | GATK HaplotypeCaller (full) | rgatk assembly, 1 thread |
+|---|---:|---:|---:|
+| Private WGS CRAM, chr20 (`-AX QualByDepth`) | 215,814 | 404 s, 1,685 MiB | 101.8 s, 368 MiB |
+| Private WGS CRAM, X outside the PARs (ploidy 1, `-AX QualByDepth`) | 373,358 | 585 s, 1,448 MiB | 106.7 s, 679 MiB |
+| Private WGS CRAM, X PARs (ploidy 2) | 9,283 | 20.7 s, 1,211 MiB | 10.8 s, 491 MiB |
+| Ultima HG002 chr20:1-10 Mb (~30–40x) | 24,185 | 542 s, 2,129 MiB | 75.6 s, 147 MiB |
 
 Whole HaplotypeCaller timings come with plan 5.
 
