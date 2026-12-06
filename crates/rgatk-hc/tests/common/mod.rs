@@ -101,3 +101,6 @@ pub fn hex(v: f64) -> String {
 pub fn same_f64(a: f64, b: f64) -> bool {
     (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
 }
+
+pub mod asmgen;
+pub mod clipgen;

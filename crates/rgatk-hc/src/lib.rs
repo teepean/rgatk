@@ -1,16 +1,28 @@
 //! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal mode) in Rust.
 
 pub mod activity;
+pub mod assembler;
+pub mod cigar;
+pub mod cigar_utils;
+pub mod clipping;
 pub mod downsample;
 pub mod error;
+pub mod events;
 pub mod filters;
+pub mod finalize;
 pub mod gatk_math;
+pub mod graph;
+pub mod haplotype;
 pub mod intervals;
 pub mod pileup;
 pub mod profile;
+pub mod read_order;
 pub mod reads;
+pub mod region_assembly;
 pub mod region_out;
 pub mod regions;
+pub mod sw;
+pub mod trimmer;
 
 pub use activity::{is_active, ActivityKind, ActivityState};
 pub use downsample::{DownsampleEvent, PositionalDownsampler};

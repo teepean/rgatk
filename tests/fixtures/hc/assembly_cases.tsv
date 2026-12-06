@@ -1,0 +1,31 @@
+# HaplotypeCaller assembly cases: scripts/oracle/make-hc-assembly-cases.sh runs GATK on each row and
+# writes tests/golden/hc/assembly/<case>.*; crates/rgatk-hc/tests/assembly_golden.rs checks rgatk.
+# case	fixture	ref	input	ploidy	expect	args
+# Columns as in cases.tsv. input: bam (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram
+#   + .crai, CRAM 3.0, multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
+# expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text>).
+# args: `-` or -L tokens (files relative to the repository root).
+snv_indel.p1	snv_indel	ref_asm.fa	bam	1	ok	-
+snv_indel.p2	snv_indel	ref_asm.fa	bam	2	ok	-
+str.p1	str	ref_asm.fa	bam	1	ok	-
+str.p2	str	ref_asm.fa	bam	2	ok	-
+softclip.p1	softclip	ref_asm.fa	bam	1	ok	-
+softclip.p2	softclip	ref_asm.fa	bam	2	ok	-
+pairs.p1	pairs	ref_asm.fa	bam	1	ok	-
+pairs.p2	pairs	ref_asm.fa	bam	2	ok	-
+edge.p1	edge	ref_asm.fa	bam	1	ok	-
+edge.p2	edge	ref_asm.fa	bam	2	ok	-
+ns.p1	ns	ref_asm.fa	bam	1	ok	-
+ns.p2	ns	ref_asm.fa	bam	2	ok	-
+dense_haps.p1	dense_haps	ref_asm.fa	bam	1	ok	-
+dense_haps.p2	dense_haps	ref_asm.fa	bam	2	ok	-
+synthetic.p1	synthetic	ref.fa	bam	1	ok	-
+synthetic.p2	synthetic	ref.fa	bam	2	ok	-
+pileup.p1	pileup	ref.fa	bam	1	ok	-
+pileup.p2	pileup	ref.fa	bam	2	ok	-
+adaptor.p1	adaptor	ref.fa	bam	1	ok	-
+adaptor.p2	adaptor	ref.fa	bam	2	ok	-
+iupac.p1	iupac	ref_iupac.fa	bam	1	ok	-
+iupac.p2	iupac	ref_iupac.fa	bam	2	ok	-
+snv_indel.cram	snv_indel	ref_asm.fa	cram	2	ok	-
+snv_indel.bed	snv_indel	ref_asm.fa	bam	2	ok	-L tests/fixtures/hc/assembly_snv.bed

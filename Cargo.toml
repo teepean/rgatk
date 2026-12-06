@@ -15,3 +15,7 @@ thiserror = "2"
 bstr = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3.5.4", features = ["termination"] }
+
+# The rgatk-hc tests run 200k-case Smith-Waterman digests; optimise the crate in dev/test builds.
+[profile.dev.package.rgatk-hc]
+opt-level = 3
