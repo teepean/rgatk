@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod assembler;
+pub mod assembly_out;
 pub mod cigar;
 pub mod cigar_utils;
 pub mod clipping;

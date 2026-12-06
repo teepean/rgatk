@@ -2,12 +2,20 @@
 //!
 //! rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] [-L interval]...
 //!     [--sample-ploidy N] [--assembly-region-out regions.igv] [--region-reads-out regions.tsv]
-//!     [--downsample-events-out events.tsv]
+//!     [--downsample-events-out events.tsv] [--debug-assembly-region-state FILE]
+//!     [--haplotypes-out haplotypes.tsv]
 //!
 //! `--assembly-region-out` is GATK's file of the same name; `--region-reads-out` has one row per
 //! region with the fields of GATK's DEBUG line `Processing assembly region at <span> isActive:
 //! <bool> numReads: <n>`. `--downsample-events-out` lists every alignment start at which the
 //! positional downsampler drew random numbers: `contig \t start \t reads seen \t draws`.
+//!
+//! With `--debug-assembly-region-state` or `--haplotypes-out`, every active region with reads is
+//! assembled and trimmed as HaplotypeCaller's `callRegion` does up to genotyping.
+//! `--debug-assembly-region-state` is GATK's file of the same name; `--haplotypes-out` has one
+//! row per haplotype record GATK writes to `-bamout` with `--bam-writer-type
+//! ALL_POSSIBLE_HAPLOTYPES`: `name \t contig \t pos \t cigar \t mapq \t HC \t CR \t bases`
+//! (see `rgatk_hc::assembly_out`).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -15,13 +23,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use rgatk_common::reference;
+use rgatk_hc::assembly_out::AssemblyWriter;
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
 use rgatk_hc::{find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource};
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 const USAGE: &str = "usage: rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] \
 [-L interval]... [--sample-ploidy N] [--assembly-region-out regions.igv] \
-[--region-reads-out regions.tsv] [--downsample-events-out events.tsv]";
+[--region-reads-out regions.tsv] [--downsample-events-out events.tsv] \
+[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv]";
 
 #[derive(Default)]
 struct Args {
@@ -33,6 +43,8 @@ struct Args {
     igv_out: Option<PathBuf>,
     reads_out: Option<PathBuf>,
     events_out: Option<PathBuf>,
+    state_out: Option<PathBuf>,
+    haplotypes_out: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -57,6 +69,8 @@ fn parse_args() -> Result<Args, String> {
             "--assembly-region-out" => args.igv_out = Some(value()?.into()),
             "--region-reads-out" => args.reads_out = Some(value()?.into()),
             "--downsample-events-out" => args.events_out = Some(value()?.into()),
+            "--debug-assembly-region-state" => args.state_out = Some(value()?.into()),
+            "--haplotypes-out" => args.haplotypes_out = Some(value()?.into()),
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -96,6 +110,18 @@ fn run(args: Args) -> Result<(), HcError> {
     if let Some(w) = igv.as_mut() {
         write_igv_header(w).map_err(io_err(&args.igv_out))?;
     }
+    let mut state_out = args.state_out.as_ref().map(create).transpose()?;
+    let mut haplotypes_out = args.haplotypes_out.as_ref().map(create).transpose()?;
+    let assemble = state_out.is_some() || haplotypes_out.is_some();
+    let mut assembler = AssemblyWriter::new(
+        state_out.as_mut().map(|w| w as &mut dyn Write),
+        haplotypes_out.as_mut().map(|w| w as &mut dyn Write),
+    )
+    .with_paths(
+        args.state_out.clone().unwrap_or_default(),
+        args.haplotypes_out.clone().unwrap_or_default(),
+    );
+    let header = source.header().clone();
     let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
     let stats = find_regions(
         &mut source,
@@ -111,9 +137,15 @@ fn run(args: Args) -> Result<(), HcError> {
             if let Some(w) = reads_out.as_mut() {
                 write_reads_row(w, &region, name).map_err(io_err(&args.reads_out))?;
             }
+            if assemble {
+                assembler.region(&region, &header, name)?;
+            }
             Ok(())
         },
     )?;
+    assembler.flush()?;
+    let asm = assembler.stats().clone();
+    drop(assembler);
     if let Some(w) = igv.as_mut() {
         w.flush().map_err(io_err(&args.igv_out))?;
     }
@@ -139,6 +171,20 @@ fn run(args: Args) -> Result<(), HcError> {
         stats.active,
         stats.downsample_events.len()
     );
+    if assemble {
+        eprintln!(
+            "rgatk-hc-regions: assembled {} regions ({} haplotypes; {} reference only, {} escalated \
+past k=25), {} without variation, {} trimmed, {} reach genotyping ({} haplotype records)",
+            asm.assembled,
+            asm.haplotypes,
+            asm.reference_only,
+            asm.escalated,
+            asm.no_variation,
+            asm.trimmed,
+            asm.genotyped,
+            asm.haplotype_records
+        );
+    }
     Ok(())
 }
 

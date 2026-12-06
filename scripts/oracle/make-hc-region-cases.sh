@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regenerate tests/golden/hc/{inputs,regions}/ from tests/fixtures/hc/cases.tsv with the GATK
-# oracle (HaplotypeCaller 4.6.2.0, normal mode).
+# Regenerate tests/golden/hc/regions/ and the inputs of its fixtures in tests/golden/hc/inputs/
+# from tests/fixtures/hc/cases.tsv with the GATK oracle (HaplotypeCaller 4.6.2.0, normal mode).
 # Usage: scripts/oracle/make-hc-region-cases.sh [case ...]   (default: every case)
 #
 # cases.tsv (tab-separated, `#` lines are comments): case, fixture, ref, input, ploidy, expect,
@@ -43,7 +43,13 @@ selected() { # case -> 0 if it is to be regenerated
   return 1
 }
 if [ "${#WANT[@]}" -eq 0 ]; then
-  find "$OUT" "$INPUTS" -type f -delete
+  find "$OUT" -type f -delete
+  # Only this script's inputs (the fixtures of cases.tsv): inputs/ also holds the assembly-only
+  # fixtures' inputs, which scripts/oracle/make-hc-assembly-cases.sh builds.
+  for fx in $(grep -v '^#' "$FIX/cases.tsv" | cut -f2 | sort -u); do
+    rm -f "${INPUTS:?}/${fx:?}".bam "${INPUTS:?}/${fx:?}".bam.bai "${INPUTS:?}/${fx:?}".cram \
+      "${INPUTS:?}/${fx:?}".cram.crai "${INPUTS:?}/${fx:?}".noindex.bam
+  done
 else
   for c in "${WANT[@]}"; do rm -f "${OUT:?}/${c:?}".igv "${OUT:?}/${c:?}".regions.tsv "${OUT:?}/${c:?}".exit "${OUT:?}/${c:?}".error; done
 fi
