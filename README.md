@@ -1,8 +1,63 @@
 # rgatk
 
-A pure Rust port of GATK 4.6.2.0 / Picard 3.4.0 `MarkDuplicates` in flow mode, for BAM and CRAM. It aims to produce the same duplicate flags, record fields and metrics values as GATK, without any Java or C library dependency, and uses every core.
+A pure Rust port of the GATK 4.6.2.0 / Picard 3.4.0 tools that
+wgsextract-cli uses, in one executable (`rgatk`,
+also runnable as `gatk` or `picard` through a symlink). The goal is the same results as GATK, with
+no Java or C library dependency, using every core.
 
-## Usage
+## Status
+
+| Tool | State |
+|---|---|
+| `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
+| `HaplotypeCaller` (normal mode, VCF) | **In progress, not yet a user command.** Built and checked against GATK so far (plans 1–3): the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and per-region local assembly (read clipping, Smith-Waterman, de Bruijn assembly, haplotypes, events, region trimming). Still to come: PairHMM, genotyping, annotations and VCF output (plan 4); threads, the `HaplotypeCaller` command line and the full real-data gate (plan 5); then `-ERC GVCF` and `--flow-mode ADVANCED`. |
+
+What "checked against GATK" means for HaplotypeCaller so far:
+
+- **Java behaviour** (`crates/rgatk-java`): `Math.log10`/`pow`/`exp`/`log`/`log1p` (fdlibm),
+  `java.util.Random`, `HashMap`/`HashSet` iteration order, `PriorityQueue` tie order,
+  `Double.toString`/`String.format`, and the Apache Commons Math pieces GATK uses: bit-identical
+  to the JVM on millions of generated inputs.
+- **Assembly regions**: identical to GATK's `--assembly-region-out` on 38 synthetic cases and on
+  real data: a private Ultima whole-genome CRAM (GRCh37, about 2.5x; chr20 and both X
+  partitions) and the public Ultima HG002 chr20:1-10 Mb (GRCh38, about 30–40x). See
+  `docs/superpowers/results/2026-12-hc-regions.md`.
+- **Local assembly**: each stage (clipping, Smith-Waterman, the assembly graphs, k-best
+  haplotypes, events, trimming) equals GATK's own Java classes on tens of thousands of generated
+  cases; the haplotypes of 3,000 generated regions equal GATK's `assembleReads` and trimming. The
+  real-data assembly gate (GATK `--debug-assembly-region-state` and `-bamout`) is running.
+
+Developer tool for the gates (not the final CLI): `rgatk-hc-regions -R ref.fa -I in.cram -L x
+[--sample-ploidy N] --assembly-region-out regions.igv`.
+
+## Benchmarks
+
+Apple M5 (10 cores), 32 GB RAM, macOS; GATK 4.6.2.0 on OpenJDK 17 (`-Xmx16g`). Wall time,
+median of 3 runs where marked. rgatk's output is identical for any thread count.
+
+**MarkDuplicates** (`docs/superpowers/results/2026-12-markdup-cram.md`):
+
+| Workload | GATK | rgatk, 1 thread | rgatk, all cores | Peak RSS GATK / rgatk |
+|---|---:|---:|---:|---:|
+| Whole genome CRAM → BAM (32.7M records) | 397.5 s | 369.1 s | **66.7 s** (6.0x) | 5455 / 2532 MiB |
+| Whole genome CRAM → CRAM | 608.7 s | 391.8 s | **74.6 s** (8.2x) | 5171 / 2809 MiB |
+| chr20 BAM → BAM (10.1M records) | 112.7 s | 129.5 s | **21.9 s** (5.1x) | 4638 / 661 MiB |
+| chr20:1-10 Mb BAM → BAM (1.4M records) | 16.9 s | 17.4 s | **2.9 s** (5.8x) | 5722 / 186 MiB |
+
+**HaplotypeCaller assembly regions** (`docs/superpowers/results/2026-12-hc-regions.md`). rgatk's
+region front end (reads, filters, downsampling, pileups, activity, region cutting), one thread,
+against a full GATK HaplotypeCaller run. GATK's time includes calling, so this is not a like-for-like
+speed-up; it shows the front end is not a bottleneck:
+
+| Run | Regions | GATK HaplotypeCaller (full) | rgatk regions, 1 thread |
+|---|---:|---:|---:|
+| Private WGS CRAM, chr20 | 474,146 | 1155 s, 968 MiB | 16.2 s, 253 MiB |
+| Private WGS CRAM, X outside the PARs (ploidy 1) | 965,306 | 1978 s, 1062 MiB | 21.6 s, 522 MiB |
+| Ultima HG002 chr20:1-10 Mb (~30–40x) | 63,187 | 554 s, 595 MiB | 16.9 s, 73 MiB |
+
+Whole HaplotypeCaller timings come with plan 5.
+
+## Usage (MarkDuplicates)
 
 Build (Rust toolchain from `rust-toolchain.toml`; no C or Java toolchain needed):
 
@@ -75,7 +130,7 @@ Exit codes:
 | 2 | usage error (unknown, missing or out-of-scope option or value) |
 | 130 | interrupted by SIGINT, SIGTERM or SIGHUP (the handler cannot tell them apart, so all give 130) |
 
-## Known differences from GATK
+## Known differences from GATK (MarkDuplicates)
 
 The duplicate flags, records and metrics equal GATK 4.6.2.0's on the test corpus and on real Ultima
 data, BAM and CRAM (see `docs/superpowers/results/2026-12-phase1-markdup.md` and
@@ -125,7 +180,10 @@ data, BAM and CRAM (see `docs/superpowers/results/2026-12-phase1-markdup.md` and
 
 The Java-behaviour fixtures under `crates/rgatk-java/tests/data/hc/` are regenerated against the
 oracle JVM with the `jshell` command in the header of `scripts/oracle/java-fixtures-hc.jsh`
-(run from the repo root, after `scripts/oracle/install.sh`).
+(run from the repo root, after `scripts/oracle/install.sh`). The HaplotypeCaller fixtures follow
+the same pattern: each `scripts/oracle/hc-*.jsh` drives GATK's own classes from the oracle jar on
+generated inputs, and its header gives the command; `scripts/oracle/make-hc-region-cases.sh` and
+`make-hc-assembly-cases.sh` rebuild the GATK goldens under `tests/golden/hc/`.
 
 ## Oracle (real GATK, for golden tests)
 
