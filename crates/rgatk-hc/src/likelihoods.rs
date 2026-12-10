@@ -374,9 +374,9 @@ impl<A> AlleleLikelihoods<A> {
     /// `maximumLikelihoodOverAllAlleles(0, r)`: the largest value by `>` from −∞ (NaN never wins).
     pub fn maximum_likelihood_over_all_alleles(&self, r: usize) -> f64 {
         let mut result = f64::NEG_INFINITY;
-        for a in 0..self.alleles.len() {
-            if self.values[a][r] > result {
-                result = self.values[a][r];
+        for row in &self.values[..self.alleles.len()] {
+            if row[r] > result {
+                result = row[r];
             }
         }
         result
