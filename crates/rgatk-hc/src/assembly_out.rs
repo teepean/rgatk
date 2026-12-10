@@ -15,10 +15,10 @@ use std::path::PathBuf;
 
 use noodles::sam;
 
-use crate::assembler::{assemble_reads, AssemblyResultSet};
+use crate::assembler::AssemblyResultSet;
 use crate::cigar::cigar_string;
 use crate::error::HcError;
-use crate::region_assembly::{finish_region, RegionAssembly};
+use crate::region_assembly::{assemble_region_with, RegionAssembly};
 use crate::regions::AssemblyRegion;
 
 /// `HaplotypeBAMWriter.bestHaplotypeMQ`: with `ALL_POSSIBLE_HAPLOTYPES` every haplotype is
@@ -211,22 +211,29 @@ impl<'a> AssemblyWriter<'a> {
         header: &sam::Header,
         contig_name: &str,
     ) -> Result<Option<RegionAssembly>, HcError> {
-        if !region.span.active || region.reads.is_empty() {
-            return Ok(None);
-        }
         let state_path = &self.state_path;
         let state_err = |source| HcError::Io {
             path: state_path.clone(),
             source,
         };
-        if let Some(w) = self.state.as_mut() {
-            write_state_reads(*w, region, contig_name).map_err(state_err)?;
-        }
-        let untrimmed = assemble_reads(region, &region.contig_ref, header)?;
-        if let Some(w) = self.state.as_mut() {
-            write_state_haplotypes(*w, &untrimmed).map_err(state_err)?;
-        }
-        let ra = finish_region(region, untrimmed)?;
+        let state = &mut self.state;
+        // GATK writes the region's reads before assembly and its haplotypes after it.
+        let ra = {
+            if let Some(w) = state.as_mut() {
+                if region.span.active && !region.reads.is_empty() {
+                    write_state_reads(*w, region, contig_name).map_err(state_err)?;
+                }
+            }
+            assemble_region_with(region, header, &mut |_, untrimmed| {
+                if let Some(w) = state.as_mut() {
+                    write_state_haplotypes(*w, untrimmed).map_err(state_err)?;
+                }
+                Ok(())
+            })?
+        };
+        let Some(ra) = ra else {
+            return Ok(None);
+        };
         if let Some(w) = self.haplotypes.as_mut() {
             write_haplotype_rows(*w, &ra, contig_name, &mut self.counter).map_err(|source| {
                 HcError::Io {

@@ -1,0 +1,46 @@
+# HaplotypeCaller VCF cases: scripts/oracle/make-hc-vcf-cases.sh runs GATK on each row and writes
+# tests/golden/hc/vcf/<case>.{exit,vcf}; crates/rgatk-hc/tests/vcf_golden.rs checks rgatk.
+# case	fixture	ref	input	ploidy	expect	args
+# Columns as in cases.tsv. input: bam (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram
+#   + .crai, CRAM 3.0, multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
+# expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text>).
+# args: `-`, or -L tokens (files relative to the repository root) and `-AX QualByDepth`.
+deep_qd.p1	deep_qd	ref_asm.fa	bam	1	ok	-
+deep_qd.p2	deep_qd	ref_asm.fa	bam	2	ok	-
+spandel.p1	spandel	ref_asm.fa	bam	1	ok	-
+spandel.p2	spandel	ref_asm.fa	bam	2	ok	-
+multiallelic.p1	multiallelic	ref_asm.fa	bam	1	ok	-
+multiallelic.p2	multiallelic	ref_asm.fa	bam	2	ok	-
+haploid.p1	haploid	ref_asm.fa	bam	1	ok	-
+haploid.p2	haploid	ref_asm.fa	bam	2	ok	-
+mq.p1	mq	ref_asm.fa	bam	1	ok	-
+mq.p2	mq	ref_asm.fa	bam	2	ok	-
+ties.p1	ties	ref_asm.fa	bam	1	ok	-
+ties.p2	ties	ref_asm.fa	bam	2	ok	-
+snv_indel.p1	snv_indel	ref_asm.fa	bam	1	ok	-
+snv_indel.p2	snv_indel	ref_asm.fa	bam	2	ok	-
+str.p1	str	ref_asm.fa	bam	1	ok	-
+str.p2	str	ref_asm.fa	bam	2	ok	-
+softclip.p1	softclip	ref_asm.fa	bam	1	ok	-
+softclip.p2	softclip	ref_asm.fa	bam	2	ok	-
+pairs.p1	pairs	ref_asm.fa	bam	1	ok	-
+pairs.p2	pairs	ref_asm.fa	bam	2	ok	-
+edge.p1	edge	ref_asm.fa	bam	1	ok	-
+edge.p2	edge	ref_asm.fa	bam	2	ok	-
+ns.p1	ns	ref_asm.fa	bam	1	ok	-
+ns.p2	ns	ref_asm.fa	bam	2	ok	-
+dense_haps.p1	dense_haps	ref_asm.fa	bam	1	ok	-
+dense_haps.p2	dense_haps	ref_asm.fa	bam	2	ok	-
+synthetic.p1	synthetic	ref.fa	bam	1	ok	-
+synthetic.p2	synthetic	ref.fa	bam	2	ok	-
+pileup.p1	pileup	ref.fa	bam	1	ok	-
+pileup.p2	pileup	ref.fa	bam	2	ok	-
+adaptor.p1	adaptor	ref.fa	bam	1	ok	-
+adaptor.p2	adaptor	ref.fa	bam	2	ok	-
+iupac.p1	iupac	ref_iupac.fa	bam	1	ok	-
+iupac.p2	iupac	ref_iupac.fa	bam	2	ok	-
+snv_indel.cram	snv_indel	ref_asm.fa	cram	2	ok	-
+snv_indel.bed	snv_indel	ref_asm.fa	bam	2	ok	-L tests/fixtures/hc/assembly_snv.bed
+deep_qd.noqd	deep_qd	ref_asm.fa	bam	2	ok	-AX QualByDepth
+synthetic.noqd	synthetic	ref.fa	bam	2	ok	-AX QualByDepth
+handoff.p2	handoff	ref_asm.fa	bam	2	ok	-

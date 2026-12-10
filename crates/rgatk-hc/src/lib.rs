@@ -1,8 +1,12 @@
 //! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal mode) in Rust.
 
 pub mod activity;
+pub mod af_calculator;
+pub mod annotate;
 pub mod assembler;
 pub mod assembly_out;
+pub mod call_region;
+pub mod calling;
 pub mod cigar;
 pub mod cigar_utils;
 pub mod clipping;
@@ -12,18 +16,28 @@ pub mod events;
 pub mod filters;
 pub mod finalize;
 pub mod gatk_math;
+pub mod genotype_counts;
+pub mod genotype_likelihoods;
+pub mod genotyping;
 pub mod graph;
 pub mod haplotype;
 pub mod intervals;
+pub mod likelihoods;
+pub mod output_stage;
+pub mod pairhmm;
 pub mod pileup;
 pub mod profile;
+pub mod read_likelihood_engine;
 pub mod read_order;
 pub mod reads;
+pub mod realign;
 pub mod region_assembly;
 pub mod region_out;
 pub mod regions;
 pub mod sw;
 pub mod trimmer;
+pub mod variant;
+pub mod vcf_out;
 
 pub use activity::{is_active, ActivityKind, ActivityState};
 pub use downsample::{DownsampleEvent, PositionalDownsampler};
@@ -33,4 +47,6 @@ pub use intervals::{padded, parse_intervals, whole_contigs, Interval};
 pub use pileup::{LocusIterator, LocusPoll, PileupElement};
 pub use profile::{BandPassActivityProfile, RegionSpan};
 pub use reads::{iupac_transform, CigarOp, HcRead, ReadSource};
-pub use regions::{find_regions, whole_contigs_in_reads_order, AssemblyRegion, RegionRunStats};
+pub use regions::{
+    find_regions, whole_contigs_in_reads_order, AssemblyRegion, RegionRunStats, RegionSink,
+};

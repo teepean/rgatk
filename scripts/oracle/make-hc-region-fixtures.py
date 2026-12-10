@@ -688,6 +688,154 @@ def assembly_fixtures():
     edge(ref, m5)
     ns(truth, m5)
     dense_haps(ref, m5)
+    vcf_fixtures(ref, m5)
+
+
+# ----------------------------------------------------------------------------------------------
+# VCF fixtures (tests/golden/hc/vcf/, scripts/oracle/make-hc-vcf-cases.sh), on ref_asm.fa.
+
+
+def deep_qd(ref, m5):
+    """~50x (100-base reads every 2 bases): hom SNPs in separate regions (QD >= 35, so the QD
+    fix-up draws from the run's random generator in two or more regions), a het SNP, then 70
+    reads at one start (downsampled to 50: draws after the QD draws) over a het SNP and a hom
+    SNP after it."""
+    a, b = ref["chrA"], ref["chrB"]
+    hom = {p: ("X", alt_of(a[p - 1])) for p in (400, 1400, 2400, 3150)}
+    h1 = Hap(a, {**hom, 1420: ("X", alt_of(a[1419])), 3050: ("X", alt_of(a[3049]))})
+    h2 = Hap(a, hom)
+    recs = tiled("chrA", [h1, h2], 250, 2600, 2, 100, "dq")
+    recs += tiled("chrA", [h1, h2], 2850, 3350, 2, 100, "dr")
+    for i in range(70):
+        recs.append(single(f"ds{i:03d}", "chrA", [h1, h2][i % 3 == 0].take(3000, 100), i % 2 == 1))
+    g = Hap(b, {700: ("X", alt_of(b[699]))})
+    recs += tiled("chrB", [g], 550, 850, 2, 100, "dt")
+    write_sam("deep_qd.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def spandel(ref, m5):
+    """250-base reads (~40x). chrA: a het 120-base deletion at 1000 (one haplotype) and a het SNP
+    at 1100 under it (the other haplotype): the deletion's region ends inside it, the SNP's
+    region sees it as a spanning event (`*`), and the emitted deletion keeps `*`. chrB: the same
+    with a 100-base deletion at 500 carried by only 3 reads (QUAL < 30, not emitted) and a SNP
+    at 580 under it."""
+    a, b = ref["chrA"], ref["chrB"]
+    h1 = Hap(a, {1000: ("D", 120)})
+    h2 = Hap(a, {1100: ("X", alt_of(a[1099]))})
+    recs = tiled("chrA", [h1, h2], 600, 1600, 6, 250, "sp")
+    g1 = Hap(b, {500: ("D", 100)})
+    g2 = Hap(b, {580: ("X", alt_of(b[579]))})
+    g0 = Hap(b, {})
+    starts = list(range(150, 1000, 6))
+    for i, s in enumerate(starts):
+        hap = g1 if i in (30, 33, 36) else (g2 if i % 2 else g0)
+        recs.append(single(f"sq{i:04d}", "chrB", hap.take(s, 250), i % 2 == 1))
+    write_sam("spandel.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def multiallelic(ref, m5):
+    """chrA:800: two alternate SNP alleles, one per haplotype (GT 1/2). chrA near 2000: 8
+    alternate alleles at one site (3 SNPs, 3 one-base insertions, 1- and 2-base deletions, at
+    the first position from 2000 where none of them can be left-shifted), two SNP alleles on 3 of
+    every 12 reads each, the others on 1 (more than --max-alternate-alleles 6). chrB:600: a SNP
+    and a deletion starting at the same base (a multi-allelic site with a longer reference)."""
+    a, b = ref["chrA"], ref["chrB"]
+    others = [c for c in "ACGT" if c != a[799]]
+    recs = tiled("chrA", [Hap(a, {800: ("X", others[0])}), Hap(a, {800: ("X", others[1])})],
+                 600, 1000, 3, 100, "ma")
+    p = 2000
+    while a[p - 1] in (a[p], a[p + 1]):
+        p += 1
+    s = [c for c in "ACGT" if c != a[p - 1]]
+    alts = [{p: ("X", s[0])}] * 3 + [{p: ("X", s[1])}] * 3 + [{p: ("X", s[2])}]
+    alts += [{p + 1: ("I", c)} for c in s] + [{p + 1: ("D", 1)}, {p + 1: ("D", 2)}]
+    recs += tiled("chrA", [Hap(a, e) for e in alts], p - 200, p + 200, 1, 100, "mb")
+    recs += tiled("chrB", [Hap(b, {600: ("X", alt_of(b[599]))}), Hap(b, {601: ("D", 3)})],
+                  400, 800, 3, 100, "mc")
+    write_sam("multiallelic.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def haploid(ref, m5):
+    """For ploidy 1: one haplotype with SNPs, an insertion and a deletion, and a site where a
+    third of the reads disagree (a mixed site, as contamination looks at ploidy 1)."""
+    a = ref["chrA"]
+    h = Hap(a, {500: ("X", alt_of(a[499])), 900: ("I", "TTG"), 1300: ("D", 3),
+                1700: ("X", alt_of(a[1699]))})
+    h0 = Hap(a, {500: ("X", alt_of(a[499])), 900: ("I", "TTG"), 1300: ("D", 3)})
+    recs = tiled("chrA", [h, h, h0], 300, 1900, 3, 100, "hp")
+    write_sam("haploid.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def mq(ref, m5):
+    """Reads at MAPQ 20-60 over het SNPs (RMS MQ, MQRankSum) and, at chrA:2600, pairs whose
+    mates map to chrB (removed before genotyping by MATE_ON_SAME_CONTIG_OR_NO_MAPPED_MATE but
+    counted in INFO DP and MQ)."""
+    rng = random.Random(2060)
+    a, b = ref["chrA"], ref["chrB"]
+    h1 = Hap(a, {600: ("X", alt_of(a[599])), 1500: ("X", alt_of(a[1499])),
+                 2600: ("X", alt_of(a[2599]))})
+    h0 = Hap(a, {})
+    recs = []
+    for lo, hi in ((450, 750), (1350, 1650)):
+        for i, s in enumerate(range(lo, hi - 99, 3)):
+            mapq = 60 if i % 3 == 0 else rng.randint(20, 59)
+            # MAPQ correlates with the allele at 1500 (an MQRankSum), not at 600
+            if lo == 1350 and i % 2:
+                mapq = rng.randint(20, 40)
+            recs.append(single(f"mq{lo}{i:03d}", "chrA", [h0, h1][i % 2].take(s, 100),
+                               i % 4 >= 2, mapq))
+    for i, s in enumerate(range(2450, 2650, 3)):
+        hap = [h0, h1][i % 2]
+        if i % 4 == 3:
+            p1, c1, s1, q1 = render(hap.take(s, 100))
+            bs = 300 + i * 5
+            p2, c2, s2, q2 = render(Hap(b, {}).take(bs, 100))
+            recs.append(Rec(f"mx{i:03d}", 97, "chrA", p1, 40, c1, s1, q1, "chrB", p2, 0))
+            recs.append(Rec(f"mx{i:03d}", 145, "chrB", p2, 40, c2, s2, q2, "chrA", p1, 0))
+        else:
+            recs.append(single(f"mz{i:03d}", "chrA", hap.take(s, 100), i % 2 == 1,
+                               rng.randint(20, 60)))
+    write_sam("mq.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def ties(ref, m5):
+    """Reads that support two haplotypes equally: h1 has SNPs at 700 and 760, h2 only the SNP at
+    700, and the reads ending before 760 fit both (likelihood ties between the alternate
+    haplotypes); reads covering neither SNP fit all three."""
+    a = ref["chrA"]
+    h1 = Hap(a, {700: ("X", alt_of(a[699])), 760: ("X", alt_of(a[759]))})
+    h2 = Hap(a, {700: ("X", alt_of(a[699]))})
+    h0 = Hap(a, {})
+    recs = tiled("chrA", [h1, h2, h0, h0], 560, 900, 2, 100, "ti")
+    write_sam("ties.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def handoff(ref, m5):
+    """Where the walker applies a region: GATK applies region i once region i+1 has been
+    loaded (ready vs next region loaded). chrA: a hom SNP at 1000 (~50x, QD >= 35: a fix-up
+    draw), a het SNP at 1450, and 70 reads at 1400 (downsampled to 50). The region after the
+    SNP's region is loaded before the 1000 region is applied, so GATK's downsampler draws at
+    1400 before the QD fix-up of the 1000 region. Applying a region as soon as it is ready
+    would draw the fix-up first, and both the QD at 1000 and the reads kept at 1400 would
+    differ."""
+    a = ref["chrA"]
+    h1 = Hap(a, {1000: ("X", alt_of(a[999])), 1450: ("X", alt_of(a[1449]))})
+    h2 = Hap(a, {1000: ("X", alt_of(a[999]))})
+    recs = tiled("chrA", [h1, h2], 850, 1650, 2, 100, "ho")
+    for i in range(70):
+        recs.append(single(f"hd{i:03d}", "chrA", [h2, h1][i % 3 == 0].take(1400, 100),
+                           i % 2 == 1))
+    write_sam("handoff.sam", asm_header(m5), recs, ASM_ORDER)
+
+
+def vcf_fixtures(ref, m5):
+    deep_qd(ref, m5)
+    spandel(ref, m5)
+    multiallelic(ref, m5)
+    haploid(ref, m5)
+    mq(ref, m5)
+    ties(ref, m5)
+    handoff(ref, m5)
 
 
 def main():

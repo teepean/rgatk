@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
-noodles = { workspace = true, features = ["csi"] }
+noodles = { workspace = true, features = ["csi", "tabix", "vcf", "bgzf"] }
 rgatk-common = { path = "../rgatk-common" }
 rgatk-java = { path = "../rgatk-java" }
 

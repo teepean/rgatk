@@ -204,6 +204,12 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
     }
 }
 
+/// The consumer of [`find_regions`]' regions: GATK's `AssemblyRegionWalker.apply`. It also
+/// receives the run's random generator (`Utils.getRandomGenerator()`), which the downsampler has
+/// drawn from for every read pulled so far: the walker applies region i after region i+1 has
+/// been loaded, so a consumer that draws (HaplotypeCaller's QD fix-up) draws exactly there.
+pub type RegionSink<'a> = dyn FnMut(AssemblyRegion, &mut JavaRandom) -> Result<(), HcError> + 'a;
+
 /// Regions of one shard on their way out: fills each loaded region with its reads and hands
 /// the previous one to the sink (`AssemblyRegionIterator.next` / `fillNextAssemblyRegionWithReads`).
 struct RegionLoader<'s> {
@@ -216,12 +222,12 @@ struct RegionLoader<'s> {
     previous_reads: Option<Vec<Arc<HcRead>>>,
     /// The loaded region not yet handed out.
     held: Option<AssemblyRegion>,
-    sink: &'s mut dyn FnMut(AssemblyRegion) -> Result<(), HcError>,
+    sink: &'s mut RegionSink<'s>,
     stats: &'s mut RegionRunStats,
 }
 
 impl RegionLoader<'_> {
-    fn load(&mut self, span: RegionSpan) -> Result<(), HcError> {
+    fn load(&mut self, span: RegionSpan, rng: &mut JavaRandom) -> Result<(), HcError> {
         let mut region = AssemblyRegion::new(span, self.contig_len);
         region.contig_ref = Arc::clone(&self.contig_ref);
         if let Some(previous) = &self.previous_reads {
@@ -244,22 +250,22 @@ impl RegionLoader<'_> {
         debug_assert!(region.reads.windows(2).all(|w| w[0].start <= w[1].start));
         self.previous_reads = Some(region.reads.clone());
         if let Some(out) = self.held.replace(region) {
-            self.emit(out)?;
+            self.emit(out, rng)?;
         }
         Ok(())
     }
 
-    fn emit(&mut self, region: AssemblyRegion) -> Result<(), HcError> {
+    fn emit(&mut self, region: AssemblyRegion, rng: &mut JavaRandom) -> Result<(), HcError> {
         self.stats.regions += 1;
         if region.span.active {
             self.stats.active += 1;
         }
-        (self.sink)(region)
+        (self.sink)(region, rng)
     }
 
-    fn finish(&mut self) -> Result<(), HcError> {
+    fn finish(&mut self, rng: &mut JavaRandom) -> Result<(), HcError> {
         if let Some(out) = self.held.take() {
-            self.emit(out)?;
+            self.emit(out, rng)?;
         }
         Ok(())
     }
@@ -267,7 +273,7 @@ impl RegionLoader<'_> {
 
 /// `AssemblyRegionWalker.traverse` up to `apply`: the assembly regions of `intervals` (sorted and
 /// merged as `parse_intervals` gives them, or [`whole_contigs_in_reads_order`] without `-L`),
-/// each handed to `sink` with its reads, in traversal order. Consecutive intervals on one contig
+/// each handed to `sink` with its reads and `rng`, in traversal order. Consecutive intervals on one contig
 /// form one shard (`IntervalUtils.groupIntervalsByContig`). No intervals: nothing is traversed.
 ///
 /// `sample_ploidy` is `--sample-ploidy` (activity uses at least 2); `rng` is the run's
@@ -278,7 +284,7 @@ pub fn find_regions(
     intervals: &[Interval],
     sample_ploidy: usize,
     rng: &mut JavaRandom,
-    sink: &mut dyn FnMut(AssemblyRegion) -> Result<(), HcError>,
+    sink: &mut RegionSink<'_>,
 ) -> Result<RegionRunStats, HcError> {
     let samples = samples_from_header(source.header());
     if samples.len() > 1 {
@@ -321,7 +327,7 @@ fn run_shard(
     shard: &[Interval],
     sample_ploidy: usize,
     rng: &mut JavaRandom,
-    sink: &mut dyn FnMut(AssemblyRegion) -> Result<(), HcError>,
+    sink: &mut RegionSink<'_>,
     stats: &mut RegionRunStats,
 ) -> Result<(), HcError> {
     let contig = shard[0].contig;
@@ -425,16 +431,16 @@ fn run_shard(
             }
         }
         if let Some(span) = next_region {
-            loader.load(span)?;
+            loader.load(span, rng)?;
         }
         if pos == last_locus {
             while let Some(span) = pending.pop_front() {
-                loader.load(span)?;
+                loader.load(span, rng)?;
             }
             break;
         }
     }
-    loader.finish()?;
+    loader.finish(rng)?;
     loader
         .stats
         .downsample_events

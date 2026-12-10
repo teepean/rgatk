@@ -29,6 +29,7 @@ use rgatk_hc::graph::kbest::GraphBasedKBestHaplotypeFinder;
 use rgatk_hc::graph::SeqGraph;
 use rgatk_hc::haplotype::Haplotype;
 use rgatk_hc::profile::RegionSpan;
+use rgatk_hc::region_assembly::{assemble_region, assemble_region_with};
 use rgatk_hc::{AssemblyRegion, HcRead};
 
 /// `diffBases` of the jsh: prefix length, differing middle, suffix length.
@@ -109,7 +110,8 @@ fn run_all() -> Vec<(String, Option<AssemblyResultSet>)> {
         };
         let mut region = AssemblyRegion::new(span, c.l);
         region.reads = c.reads.iter().map(|r| Arc::new(build_read(r, i))).collect();
-        match assemble_reads(&region, &contig_ref, &header) {
+        region.contig_ref = Arc::from(contig_ref);
+        match assemble_reads(&region, &header) {
             Ok(set) => out.push((case_text(&set), Some(set))),
             Err(_) => out.push(("EXC".to_string(), None)),
         }
@@ -586,6 +588,7 @@ fn region_with_reads(contig_ref: &[u8], start: i32, end: i32, haps: &[Vec<u8>]) 
         active: true,
     };
     let mut region = AssemblyRegion::new(span, contig_ref.len() as i32);
+    region.contig_ref = Arc::from(contig_ref);
     let mut reads = Vec::new();
     for (i, h) in haps.iter().enumerate() {
         for c in 0..6 {
@@ -616,7 +619,7 @@ fn reference_shorter_than_every_kmer_size_gives_only_the_reference() {
     let mut alt = contig.clone();
     alt[3] = b'A';
     let region = region_with_reads(&contig, 1, 8, &[alt]);
-    let set = assemble_reads(&region, &contig, &header()).unwrap();
+    let set = assemble_reads(&region, &header()).unwrap();
     assert_eq!(
         set.kmer_outcomes,
         vec![(10, KmerOutcome::Failed), (25, KmerOutcome::Failed)]
@@ -634,7 +637,7 @@ fn non_unique_reference_10mers_skip_k10() {
     let mut alt = contig.clone();
     alt[110] = if alt[110] == b'A' { b'C' } else { b'A' };
     let region = region_with_reads(&contig, 101, 160, &[contig.clone(), alt.clone()]);
-    let set = assemble_reads(&region, &contig, &header()).unwrap();
+    let set = assemble_reads(&region, &header()).unwrap();
     assert_eq!(
         set.kmer_outcomes,
         vec![
@@ -656,7 +659,7 @@ fn escalation_when_no_first_round_graph() {
     let mut alt = contig.clone();
     alt[150] = if alt[150] == b'A' { b'C' } else { b'A' };
     let region = region_with_reads(&contig, 101, 200, &[contig.clone(), alt.clone()]);
-    let set = assemble_reads(&region, &contig, &header()).unwrap();
+    let set = assemble_reads(&region, &header()).unwrap();
     assert_eq!(
         set.kmer_outcomes,
         vec![
@@ -674,7 +677,7 @@ fn results_from_every_first_round_kmer_are_unioned() {
     let mut alt = contig.clone();
     alt[120] = if alt[120] == b'A' { b'C' } else { b'A' };
     let region = region_with_reads(&contig, 101, 140, &[contig.clone(), alt.clone()]);
-    let set = assemble_reads(&region, &contig, &header()).unwrap();
+    let set = assemble_reads(&region, &header()).unwrap();
     assert_eq!(
         set.kmer_outcomes,
         vec![(10, KmerOutcome::Variation), (25, KmerOutcome::Variation)]
@@ -706,4 +709,56 @@ fn assembler_results_carry_statuses() {
         results.iter().map(|r| r.kmer_size).collect::<Vec<_>>(),
         [10, 25]
     );
+}
+
+// ---- Region API: reference required, accessors -----------------------------------------------
+
+#[test]
+fn region_without_reference_is_an_error() {
+    let contig = unique_bases(240, 3);
+    let mut region = region_with_reads(&contig, 101, 140, std::slice::from_ref(&contig));
+    region.contig_ref = Arc::from(Vec::new());
+    let e = assemble_reads(&region, &header()).unwrap_err();
+    assert!(e.to_string().contains("region has no reference"), "{e}");
+    let e = assemble_region(&region, &header()).unwrap_err();
+    assert!(e.to_string().contains("region has no reference"), "{e}");
+}
+
+#[test]
+fn region_assembly_reference_accessors_match_the_untrimmed_set() {
+    let contig = unique_bases(240, 3);
+    let mut alt = contig.clone();
+    alt[120] = if alt[120] == b'A' { b'C' } else { b'A' };
+    let region = region_with_reads(&contig, 101, 140, &[contig.clone(), alt]);
+    let ra = assemble_region(&region, &header()).unwrap().unwrap();
+    assert_eq!(ra.full_reference_with_padding(), &contig[..]);
+    assert_eq!(ra.padded_reference_loc(), (1, 240));
+    assert_eq!(
+        ra.full_reference_with_padding(),
+        &ra.untrimmed.full_reference_with_padding[..]
+    );
+    assert_eq!(ra.padded_reference_loc(), ra.untrimmed.padded_reference_loc);
+}
+
+#[test]
+fn assemble_region_with_calls_the_hook_once_before_finishing() {
+    let contig = unique_bases(240, 3);
+    let region = region_with_reads(&contig, 101, 140, std::slice::from_ref(&contig));
+    let mut calls = 0;
+    let mut hook = |r: &AssemblyRegion, set: &AssemblyResultSet| {
+        calls += 1;
+        assert_eq!(r.span.start, 101);
+        assert!(!set.haplotypes.is_empty());
+        Ok(())
+    };
+    let ra = assemble_region_with(&region, &header(), &mut hook).unwrap();
+    assert!(ra.is_some());
+    assert_eq!(calls, 1);
+    // an inactive region never reaches the hook
+    let mut inactive = region.clone();
+    inactive.span.active = false;
+    let mut hook = |_: &AssemblyRegion, _: &AssemblyResultSet| panic!("hook called");
+    assert!(assemble_region_with(&inactive, &header(), &mut hook)
+        .unwrap()
+        .is_none());
 }

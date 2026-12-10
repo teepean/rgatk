@@ -1,9 +1,16 @@
-//! rgatk-hc-regions: developer tool printing HaplotypeCaller's assembly regions (no calling).
+//! rgatk-hc-regions: developer tool running HaplotypeCaller's stages (normal mode).
 //!
 //! rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] [-L interval]...
-//!     [--sample-ploidy N] [--assembly-region-out regions.igv] [--region-reads-out regions.tsv]
+//!     [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth]
+//!     [--assembly-region-out regions.igv] [--region-reads-out regions.tsv]
 //!     [--downsample-events-out events.tsv] [--debug-assembly-region-state FILE]
 //!     [--haplotypes-out haplotypes.tsv]
+//!
+//! `-O` writes HaplotypeCaller's VCF (`.gz`: BGZF with a `.tbi`): every region through
+//! `callRegion` (`rgatk_hc::call_region`) and its records written as the region is applied, the
+//! ordered stage drawing from the same random generator as the downsampler. The header has no
+//! `##GATKCommandLine` line. `-AX QualByDepth` (`--annotations-to-exclude`; no other value is
+//! accepted) leaves out QD and its fix-up draws, as GATK's does.
 //!
 //! `--assembly-region-out` is GATK's file of the same name; `--region-reads-out` has one row per
 //! region with the fields of GATK's DEBUG line `Processing assembly region at <span> isActive:
@@ -24,12 +31,14 @@ use std::process::ExitCode;
 
 use rgatk_common::reference;
 use rgatk_hc::assembly_out::AssemblyWriter;
+use rgatk_hc::call_region::{AnnotationOptions, VcfCaller};
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
 use rgatk_hc::{find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource};
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 const USAGE: &str = "usage: rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] \
-[-L interval]... [--sample-ploidy N] [--assembly-region-out regions.igv] \
+[-L interval]... [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] \
+[--assembly-region-out regions.igv] \
 [--region-reads-out regions.tsv] [--downsample-events-out events.tsv] \
 [--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv]";
 
@@ -45,6 +54,8 @@ struct Args {
     events_out: Option<PathBuf>,
     state_out: Option<PathBuf>,
     haplotypes_out: Option<PathBuf>,
+    vcf_out: Option<PathBuf>,
+    exclude_qd: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -71,6 +82,14 @@ fn parse_args() -> Result<Args, String> {
             "--downsample-events-out" => args.events_out = Some(value()?.into()),
             "--debug-assembly-region-state" => args.state_out = Some(value()?.into()),
             "--haplotypes-out" => args.haplotypes_out = Some(value()?.into()),
+            "-O" | "--output" => args.vcf_out = Some(value()?.into()),
+            "-AX" | "--annotations-to-exclude" => {
+                let v = value()?;
+                if v != "QualByDepth" {
+                    return Err(format!("{flag}: only QualByDepth can be excluded, not {v}"));
+                }
+                args.exclude_qd = true;
+            }
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -122,6 +141,19 @@ fn run(args: Args) -> Result<(), HcError> {
         args.haplotypes_out.clone().unwrap_or_default(),
     );
     let header = source.header().clone();
+    let mut vcf = match &args.vcf_out {
+        Some(path) => Some(VcfCaller::create(
+            path,
+            &header,
+            &names,
+            args.sample_ploidy,
+            AnnotationOptions {
+                exclude_qual_by_depth: args.exclude_qd,
+            },
+            "",
+        )?),
+        None => None,
+    };
     let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
     let stats = find_regions(
         &mut source,
@@ -129,7 +161,7 @@ fn run(args: Args) -> Result<(), HcError> {
         &intervals,
         args.sample_ploidy,
         &mut rng,
-        &mut |region| {
+        &mut |region, rng| {
             let name = &names[region.span.contig];
             if let Some(w) = igv.as_mut() {
                 write_igv_rows(w, &region, name).map_err(io_err(&args.igv_out))?;
@@ -140,10 +172,14 @@ fn run(args: Args) -> Result<(), HcError> {
             if assemble {
                 assembler.region(&region, &header, name)?;
             }
+            if let Some(vcf) = vcf.as_mut() {
+                vcf.region(&region, rng)?;
+            }
             Ok(())
         },
     )?;
     assembler.flush()?;
+    let records = vcf.map(VcfCaller::finish).transpose()?;
     let asm = assembler.stats().clone();
     drop(assembler);
     if let Some(w) = igv.as_mut() {
@@ -171,6 +207,9 @@ fn run(args: Args) -> Result<(), HcError> {
         stats.active,
         stats.downsample_events.len()
     );
+    if let Some(n) = records {
+        eprintln!("rgatk-hc-regions: {n} VCF records");
+    }
     if assemble {
         eprintln!(
             "rgatk-hc-regions: assembled {} regions ({} haplotypes; {} reference only, {} escalated \

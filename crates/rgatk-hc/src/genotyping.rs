@@ -1,0 +1,621 @@
+// Ported from GATK 4.6.2.0 HaplotypeCallerGenotypingEngine.java, AssemblyBasedCallerUtils.java, GATKVariantContextUtils.java, EventMap.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// The overlap predicates follow htsjdk 4.2.0 (MIT) Locatable.java and CoordMath.java.
+//! The region stage of genotyping: `HaplotypeCallerGenotypingEngine.assignGenotypeLikelihoods`
+//! (HaplotypeCallerGenotypingEngine.java:120-292) in normal mode up to, not including,
+//! `calculateGenotypes`. For every position where some haplotype has an event, inside the active
+//! window, in position order:
+//!
+//! 1. the events overlapping the position on the haplotypes
+//!    (`AssemblyBasedCallerUtils.getVariantsFromActiveHaplotypes`, spanning events included), one
+//!    per distinct event in haplotype order, each starting before the position replaced by
+//!    `REF[pos]/*` (`replaceSpanDels`);
+//! 2. merged into one site (`makeMergedVariantContext` = `GATKVariantContextUtils.simpleMerge`
+//!    with `PRIORITIZE` on the sources `"HC<i>"`): the longest reference allele, every other
+//!    event's alleles padded with the extra reference bases (`createAlleleMapping`), alleles in
+//!    first-seen order, the reference first;
+//! 3. the allele mapper (`createAlleleMapper`, a `LinkedHashMap`): the reference, the
+//!    non-symbolic alternates, each haplotype to the allele of its event at the position (its
+//!    alternate padded when its reference is shorter), to the reference without an overlapping
+//!    event, and to `*` at the first overlapping event that starts earlier (then `break`);
+//! 4. `removeAltAllelesIfTooManyGenotypes` (`--max-genotype-count` 1024): above
+//!    `computeMaxAcceptableAlleleCount` alleles, the alleles ranked by their best and second-best
+//!    haplotype scores (a `PriorityQueue`, the reference first) are kept, in map order;
+//! 5. the read likelihoods marginalised to the alleles, then only reads overlapping the merged
+//!    site widened by 2 (clipped to the contig) kept (`retainEvidence(target.overlaps(read))`);
+//! 6. the genotype likelihoods (`calculateGLsForThisEvent`: `IndependentSampleGenotypesModel`,
+//!    `getAsPLs`);
+//! 7. the annotation likelihoods (`prepareReadAlleleLikelihoodsForAnnotation`): the genotyping
+//!    likelihoods plus the reads `filterNonPassingReads` removed that overlap the widened site, at
+//!    likelihood 0. GATK builds them only for a call (`calculateGenotypes` non-null) and they do not
+//!    depend on the call in normal mode (no contamination, no `<NON_REF>`), so they are built for
+//!    every event here.
+//!
+//! Normal-mode simplifications (each a GATK default): no given alleles, no reference confidence,
+//! `--max-mnp-distance` 0, spanning events genotyped, no DRAGstr, no contamination, no bamout, no
+//! partially determined haplotypes, physical phasing off. The merged site carries no attributes,
+//! genotypes, filters, ID or QUAL: the events' contexts have none, so `simpleMerge`'s attribute,
+//! DP, filter and PL-stripping steps do nothing.
+//!
+//! Events of one region must be genotyped in order and from one haplotype-likelihood collection:
+//! each `marginalize` + `retain_evidence` shrinks the shared filtered evidence (see
+//! [`crate::likelihoods`]), as in GATK.
+
+use std::collections::BTreeSet;
+
+use rgatk_java::jcompare::double_compare;
+use rgatk_java::priority_queue::JavaPriorityQueue;
+
+use crate::error::HcError;
+use crate::events::{event_map_from_haplotype, Event, EventMap};
+use crate::gatk_math::pls_from_log10;
+use crate::genotype_counts::compute_max_acceptable_allele_count;
+use crate::genotype_likelihoods::compute_log10_genotype_likelihoods;
+use crate::haplotype::Haplotype;
+use crate::likelihoods::AlleleLikelihoods;
+use crate::reads::{coord_overlaps, HcRead};
+use crate::region_assembly::TrimmedAssembly;
+use crate::variant::{Allele, Genotype, VariantContext};
+
+/// `--informative-read-overlap-margin` default.
+pub const INFORMATIVE_READ_OVERLAP_MARGIN: i32 = 2;
+/// `--max-genotype-count` default.
+pub const MAX_GENOTYPE_COUNT: i32 = 1024;
+
+fn err(msg: impl Into<String>) -> HcError {
+    HcError::Genotyping(msg.into())
+}
+
+fn verr(msg: impl Into<String>) -> HcError {
+    HcError::Variant(msg.into())
+}
+
+/// One genotyped event site, everything `calculateGenotypes` and the annotations need.
+#[derive(Debug)]
+pub struct EventCall {
+    /// The event position (`loc`): the merged site's start.
+    pub loc: i32,
+    /// `mergedVC` after `removeAltAllelesIfTooManyGenotypes`: contig, start, end and alleles
+    /// only (no genotype, INFO, QUAL or filters).
+    pub merged: VariantContext,
+    /// `mergedAllelesListSizeBeforePossibleTrimming`: the merged allele count before the
+    /// genotype-count cut (`makeAnnotatedCall` reverse-trims a call with fewer alleles).
+    pub merged_allele_count_before_trimming: usize,
+    /// The allele mapper in its `LinkedHashMap` order (the merged alleles' order): each allele
+    /// with the haplotypes supporting it, as indexes into the haplotype likelihoods' alleles.
+    pub allele_mapper: Vec<(Allele, Vec<usize>)>,
+    /// `variantCallingRelevantOverlap`: the merged site widened by
+    /// [`INFORMATIVE_READ_OVERLAP_MARGIN`], clipped to the contig (1-based inclusive).
+    pub relevant_overlap: (i32, i32),
+    /// The log10 genotype likelihoods over `merged.alleles` in VCF genotype order.
+    pub gls: Vec<f64>,
+    /// `GenotypeLikelihoods.fromLog10Likelihoods(gls).getAsPLs()`.
+    pub pls: Vec<i32>,
+    /// The read likelihoods marginalised to `merged.alleles`, only reads overlapping
+    /// `relevant_overlap` retained (the evidence is the realigned reads).
+    pub read_likelihoods: AlleleLikelihoods<Allele>,
+    /// `read_likelihoods` plus the MQ-filtered reads overlapping `relevant_overlap` at
+    /// likelihood 0 (appended after the genotyping reads), for the annotations.
+    pub annotation_likelihoods: AlleleLikelihoods<Allele>,
+}
+
+impl EventCall {
+    /// The context `calculateGenotypes` receives: `merged` with a no-call genotype of `ploidy`
+    /// alleles carrying the PLs.
+    pub fn vc_with_genotype(&self, ploidy: usize) -> VariantContext {
+        let mut vc = self.merged.clone();
+        vc.genotype = Some(Genotype::no_call(ploidy, Some(self.pls.clone())));
+        vc
+    }
+}
+
+/// [`genotype_region_events_with_max_genotype_count`] with `--max-genotype-count` 1024.
+pub fn genotype_region_events(
+    trimmed: &TrimmedAssembly,
+    likelihoods: &AlleleLikelihoods<usize>,
+    realigned: &[HcRead],
+    full_ref: &[u8],
+    ref_loc: (i32, i32),
+    ploidy: usize,
+) -> Result<Vec<EventCall>, HcError> {
+    genotype_region_events_with_max_genotype_count(
+        trimmed,
+        likelihoods,
+        realigned,
+        full_ref,
+        ref_loc,
+        ploidy,
+        MAX_GENOTYPE_COUNT,
+    )
+}
+
+/// `assignGenotypeLikelihoods` up to `calculateGenotypes` (see the module documentation).
+///
+/// - `trimmed`: the region for genotyping; its `span` is the active window, its `haplotypes`
+///   the haplotypes `likelihoods.alleles` index, its `filtered_reads` the MQ-filtered reads.
+/// - `likelihoods`: the haplotype likelihoods (`compute_read_likelihoods`), alleles in the
+///   order GATK genotypes them (its `"HC<i>"` sources follow it).
+/// - `realigned`: one realigned read per evidence, in evidence order
+///   (`realign_reads_to_best_haplotype`; GATK's `changeEvidence` before genotyping).
+/// - `full_ref`, `ref_loc`: the padded reference and its 1-based inclusive location
+///   (`getFullReferenceWithPadding`, `getPaddedReferenceLoc`). The location is padded by 500
+///   bases and clipped only at the contig end, so it also clips the read overlap to the contig.
+///
+/// GATK's argument checks and its exceptions on the way are errors.
+pub fn genotype_region_events_with_max_genotype_count(
+    trimmed: &TrimmedAssembly,
+    likelihoods: &AlleleLikelihoods<usize>,
+    realigned: &[HcRead],
+    full_ref: &[u8],
+    ref_loc: (i32, i32),
+    ploidy: usize,
+    max_genotype_count: i32,
+) -> Result<Vec<EventCall>, HcError> {
+    // sanity check input arguments
+    if likelihoods.alleles.is_empty() {
+        return Err(err("haplotypes input should be non-empty and non-null"));
+    }
+    if full_ref.is_empty() {
+        return Err(err("ref bytes input should be non-empty and non-null"));
+    }
+    if i64::from(ref_loc.1) - i64::from(ref_loc.0) + 1 != full_ref.len() as i64 {
+        return Err(err(" refLoc length must match ref bytes"));
+    }
+    let window = trimmed.span;
+    if !(ref_loc.0 <= window.0 && window.1 <= ref_loc.1) {
+        return Err(err("refLoc must contain activeRegionWindow"));
+    }
+    if realigned.len() != likelihoods.evidence_count() {
+        return Err(err(format!(
+            "{} realigned reads for {} reads",
+            realigned.len(),
+            likelihoods.evidence_count()
+        )));
+    }
+    let haplotypes: Vec<&Haplotype> = likelihoods
+        .alleles
+        .iter()
+        .map(|&h| {
+            trimmed
+                .haplotypes
+                .get(h)
+                .ok_or_else(|| err(format!("haplotype {h} of the likelihoods does not exist")))
+        })
+        .collect::<Result<_, _>>()?;
+
+    // EventMap.buildEventMapsForHaplotypes, then getEventStartPositions (a TreeSet)
+    let maps: Vec<EventMap> = haplotypes
+        .iter()
+        .map(|h| event_map_from_haplotype(h, full_ref, ref_loc.0))
+        .collect::<Result<_, _>>()?;
+    let event_starts: BTreeSet<i32> = maps.iter().flat_map(EventMap::start_positions).collect();
+
+    let mut practical_allele_count: Option<usize> = None;
+    let mut calls = Vec::new();
+    for loc in event_starts {
+        if loc < window.0 || loc > window.1 {
+            continue;
+        }
+        let events_at_loc = variants_from_active_haplotypes(loc, &maps);
+        let ref_allele = Allele::create(&[full_ref[(loc - ref_loc.0) as usize]], true)?;
+        let replaced = replace_span_dels(events_at_loc, &ref_allele, loc);
+        let Some(merged) = simple_merge(&replaced)? else {
+            continue;
+        };
+        let merged_allele_count_before_trimming = merged.alleles.len();
+        let mut mapper = create_allele_mapper(&merged, loc, &maps)?;
+
+        let practical = match practical_allele_count {
+            Some(p) => p,
+            None => {
+                let p = compute_max_acceptable_allele_count(ploidy, max_genotype_count)?;
+                practical_allele_count = Some(p);
+                p
+            }
+        };
+        let merged =
+            remove_alt_alleles_if_too_many_genotypes(&mut mapper, merged, practical, &haplotypes)?;
+
+        let mut read_likelihoods = likelihoods.marginalize(&mapper)?;
+        read_likelihoods.change_evidence(realigned.to_vec())?;
+        let overlap = (
+            (merged.start - INFORMATIVE_READ_OVERLAP_MARGIN).max(1),
+            (merged.end + INFORMATIVE_READ_OVERLAP_MARGIN).min(ref_loc.1),
+        );
+        // the comparison is made in target -> read order (SimpleInterval.overlaps)
+        read_likelihoods.retain_evidence(|r| interval_overlaps_read(overlap, r));
+
+        let gls = compute_log10_genotype_likelihoods(ploidy, &read_likelihoods)?;
+        let pls = pls_from_log10(&gls);
+
+        // prepareReadAlleleLikelihoodsForAnnotation: the same collection (here a copy sharing
+        // the filtered evidence, as GATK's is that object) with the overlapping filtered reads
+        // (Locatable.overlaps, read -> target) added at 0
+        let identity: Vec<(Allele, Vec<usize>)> = read_likelihoods
+            .alleles
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.clone(), vec![i]))
+            .collect();
+        let mut annotation_likelihoods = read_likelihoods.marginalize(&identity)?;
+        let overlapping_filtered: Vec<HcRead> = trimmed
+            .filtered_reads
+            .iter()
+            .filter(|r| !r.is_unmapped() && coord_overlaps(r.start, r.end, overlap.0, overlap.1))
+            .cloned()
+            .collect();
+        annotation_likelihoods.add_evidence(&overlapping_filtered, 0.0);
+
+        calls.push(EventCall {
+            loc,
+            merged,
+            merged_allele_count_before_trimming,
+            allele_mapper: mapper,
+            relevant_overlap: overlap,
+            gls,
+            pls,
+            read_likelihoods,
+            annotation_likelihoods,
+        });
+    }
+    Ok(calls)
+}
+
+/// `SimpleInterval.overlaps(read)`: the read is mapped (has a contig; every read of a region is
+/// on the region's contig) and `start <= read.end && read.start <= end`.
+fn interval_overlaps_read(interval: (i32, i32), read: &HcRead) -> bool {
+    !read.is_unmapped() && interval.0 <= read.end && read.start <= interval.1
+}
+
+/// One event's site before merging (`Event.convertToVariantContext(source)`, then possibly
+/// `replaceWithSpanDelVC`): its contig, span, reference and alternate allele, and the index of
+/// the haplotype it was first found on (its source `"HC<i>"`).
+#[derive(Clone, Debug)]
+struct SiteVc {
+    contig: usize,
+    start: i32,
+    end: i32,
+    ref_allele: Allele,
+    alt_allele: Allele,
+    source: usize,
+}
+
+/// `getVariantsFromActiveHaplotypes(loc, haplotypes, true)`: every distinct event (`Event`
+/// equality) overlapping `loc`, in haplotype order then each haplotype's event order. GATK's
+/// `HashSet<Event>` only deduplicates; the result is its `ArrayList`.
+fn variants_from_active_haplotypes(loc: i32, maps: &[EventMap]) -> Vec<SiteVc> {
+    let mut seen: Vec<&Event> = Vec::new();
+    let mut result = Vec::new();
+    for (hap_number, map) in maps.iter().enumerate() {
+        for event in map.overlapping_events(loc) {
+            if !seen.contains(&event) {
+                seen.push(event);
+                result.push(SiteVc {
+                    contig: event.contig,
+                    start: event.start,
+                    end: event.end,
+                    ref_allele: Allele {
+                        bases: event.ref_allele.clone(),
+                        is_ref: true,
+                    },
+                    alt_allele: Allele {
+                        bases: event.alt_allele.clone(),
+                        is_ref: false,
+                    },
+                    source: hap_number,
+                });
+            }
+        }
+    }
+    result
+}
+
+/// `replaceSpanDels`: a site starting before `loc` becomes `ref_allele/*` at `loc`.
+fn replace_span_dels(sites: Vec<SiteVc>, ref_allele: &Allele, loc: i32) -> Vec<SiteVc> {
+    sites
+        .into_iter()
+        .map(|s| {
+            if s.start == loc {
+                s
+            } else {
+                SiteVc {
+                    start: loc,
+                    end: loc,
+                    ref_allele: ref_allele.clone(),
+                    alt_allele: Allele::span_del(),
+                    ..s
+                }
+            }
+        })
+        .collect()
+}
+
+/// `GATKVariantContextUtils.determineReferenceAllele(ref1, ref2)`: the longer; equal lengths
+/// must be equal alleles.
+fn determine_reference_allele(
+    ref1: Option<Allele>,
+    ref2: &Allele,
+    site: &SiteVc,
+) -> Result<Allele, HcError> {
+    let Some(ref1) = ref1 else {
+        return Ok(ref2.clone());
+    };
+    if ref1.length() < ref2.length() {
+        Ok(ref2.clone())
+    } else if ref2.length() < ref1.length() {
+        Ok(ref1)
+    } else if ref1 != *ref2 {
+        Err(verr(format!(
+            "The provided variant file(s) have inconsistent references for the same position(s) at {}:{}, {ref1} vs. {ref2}",
+            site.contig, site.start
+        )))
+    } else {
+        Ok(ref1)
+    }
+}
+
+/// `GATKVariantContextUtils.createAlleleMapping(refAllele, inputRef, inputAlts)` (a
+/// `LinkedHashMap` as pairs): with a longer `ref_allele`, every alternate that is not the
+/// reference, symbolic or `*` gets the extra reference bases appended; `*` maps to itself;
+/// symbolic alternates are dropped. Equal lengths map every alternate to itself.
+fn create_allele_mapping(
+    ref_allele: &Allele,
+    input_ref: &Allele,
+    input_alts: &[Allele],
+) -> Result<Vec<(Allele, Allele)>, HcError> {
+    if ref_allele.length() < input_ref.length() {
+        return Err(verr(format!(
+            "BUG: inputRef={input_ref} is longer than refAllele={ref_allele}"
+        )));
+    }
+    let mut map: Vec<(Allele, Allele)> = Vec::new();
+    let mut put = |k: Allele, v: Allele| match map.iter_mut().find(|(a, _)| *a == k) {
+        Some(e) => e.1 = v,
+        None => map.push((k, v)),
+    };
+    if ref_allele.length() == input_ref.length() {
+        for a in input_alts {
+            put(a.clone(), a.clone());
+        }
+        return Ok(map);
+    }
+    let extra = &ref_allele.bases[input_ref.length()..];
+    for a in input_alts {
+        if !(a.is_reference() || a.is_symbolic() || a.is_span_del()) {
+            put(a.clone(), a.extend(extra)?);
+        } else if a.is_span_del() {
+            put(a.clone(), a.clone());
+        }
+    }
+    Ok(map)
+}
+
+/// `makeMergedVariantContext` = `simpleMerge(vcs, sources, KEEP_IF_ANY_UNFILTERED,
+/// PRIORITIZE, false)`: `None` without sites. The `PRIORITIZE` sort is by the first index of each
+/// site's source in the list of sources, which never decreases along the list, so the (stable)
+/// sort keeps the order.
+fn simple_merge(sites: &[SiteVc]) -> Result<Option<VariantContext>, HcError> {
+    if sites.is_empty() {
+        return Ok(None);
+    }
+    debug_assert!(sites.windows(2).all(|w| w[0].source <= w[1].source));
+    let mut ref_allele: Option<Allele> = None;
+    for s in sites {
+        ref_allele = Some(determine_reference_allele(ref_allele, &s.ref_allele, s)?);
+    }
+    let ref_allele = ref_allele.expect("at least one site");
+
+    let size = |s: &SiteVc| s.end - s.start + 1;
+    let mut longest = &sites[0];
+    let mut alleles: Vec<Allele> = Vec::new(); // a LinkedHashSet
+    for s in sites {
+        if longest.start != s.start {
+            return Err(verr(
+                "BUG: attempting to merge VariantContexts with different start sites",
+            ));
+        }
+        if size(s) > size(longest) {
+            longest = s;
+        }
+        // resolveIncompatibleAlleles(refAllele, vc).values()
+        let values: Vec<Allele> = if ref_allele == s.ref_allele {
+            vec![s.ref_allele.clone(), s.alt_allele.clone()]
+        } else {
+            let mut map = create_allele_mapping(
+                &ref_allele,
+                &s.ref_allele,
+                std::slice::from_ref(&s.alt_allele),
+            )?;
+            map.push((s.ref_allele.clone(), ref_allele.clone()));
+            map.into_iter().map(|(_, v)| v).collect()
+        };
+        for a in values {
+            if !alleles.contains(&a) {
+                alleles.push(a);
+            }
+        }
+    }
+    VariantContext::new(longest.contig, longest.start, longest.end, alleles).map(Some)
+}
+
+/// `AssemblyBasedCallerUtils.createAlleleMapper(mergedVC, loc, haplotypes, true)`.
+fn create_allele_mapper(
+    merged: &VariantContext,
+    loc: i32,
+    maps: &[EventMap],
+) -> Result<Vec<(Allele, Vec<usize>)>, HcError> {
+    let reference = merged.reference().clone();
+    let merged_ref_len = reference.length();
+    let mut result: Vec<(Allele, Vec<usize>)> = vec![(reference.clone(), Vec::new())];
+    for a in merged.alternate_alleles() {
+        if !a.is_symbolic() {
+            result.push((a.clone(), Vec::new()));
+        }
+    }
+    let index_of =
+        |result: &[(Allele, Vec<usize>)], a: &Allele| result.iter().position(|(k, _)| k == a);
+
+    for (h, map) in maps.iter().enumerate() {
+        let overlapping = map.overlapping_events(loc);
+        if overlapping.is_empty() {
+            // no events --> this haplotype supports the reference at this locus
+            result[0].1.push(h);
+            continue;
+        }
+        for event in overlapping {
+            if event.start == loc {
+                let alt = Allele {
+                    bases: event.alt_allele.clone(),
+                    is_ref: false,
+                };
+                let event_ref_len = event.ref_allele.len();
+                if event_ref_len == merged_ref_len {
+                    if let Some(i) = index_of(&result, &alt) {
+                        result[i].1.push(h);
+                    }
+                } else if event_ref_len < merged_ref_len {
+                    let event_ref = Allele {
+                        bases: event.ref_allele.clone(),
+                        is_ref: true,
+                    };
+                    let mapping =
+                        create_allele_mapping(&reference, &event_ref, std::slice::from_ref(&alt))?;
+                    if let Some((_, remapped)) = mapping.iter().find(|(k, _)| *k == alt) {
+                        if let Some(i) = index_of(&result, remapped) {
+                            result[i].1.push(h);
+                        }
+                    }
+                }
+                // else: the merged reference should already cover it (given alleles only)
+            } else {
+                // the event starts before the location: a spanning deletion
+                let span_del = Allele::span_del();
+                let i = match index_of(&result, &span_del) {
+                    Some(i) => i,
+                    None => {
+                        result.push((span_del, Vec::new()));
+                        result.len() - 1
+                    }
+                };
+                result[i].1.push(h);
+                // GATK breaks at the first spanning event
+                break;
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// `removeAltAllelesIfTooManyGenotypes`: above `practical` alleles, only
+/// `whichAllelesToKeepBasedonHapScores` stay, in the mapper and in the merged site.
+fn remove_alt_alleles_if_too_many_genotypes(
+    mapper: &mut Vec<(Allele, Vec<usize>)>,
+    merged: VariantContext,
+    practical: usize,
+    haplotypes: &[&Haplotype],
+) -> Result<VariantContext, HcError> {
+    if mapper.len() <= practical {
+        return Ok(merged);
+    }
+    let keep = which_alleles_to_keep_based_on_hap_scores(mapper, practical, haplotypes);
+    mapper.retain(|(a, _)| keep.contains(a));
+    remove_excess_alt_alleles_from_vc(merged, &keep)
+}
+
+/// `AlleleScoredByHaplotypeScores`.
+struct ScoredAllele {
+    allele: Allele,
+    best: f64,
+    second_best: f64,
+}
+
+/// Java `Double.equals`: equal `doubleToLongBits` (every NaN equal, 0.0 ≠ −0.0).
+fn java_double_equals(a: f64, b: f64) -> bool {
+    (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+}
+
+/// `AlleleScoredByHaplotypeScores.compareTo`: the reference first, then the higher best score,
+/// then the higher second-best score, then `Allele.compareTo` (unboxed `>`/`<`, so NaN scores
+/// compare as neither).
+fn scored_allele_cmp(a: &ScoredAllele, b: &ScoredAllele) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    if a.allele.is_reference() && b.allele.is_non_reference() {
+        Less
+    } else if a.allele.is_non_reference() && b.allele.is_reference() {
+        Greater
+    } else if a.best > b.best {
+        Less
+    } else if a.best < b.best {
+        Greater
+    } else if !java_double_equals(a.second_best, b.second_best) {
+        if a.second_best > b.second_best {
+            Less
+        } else {
+            Greater
+        }
+    } else {
+        a.allele.compare_to(&b.allele)
+    }
+}
+
+/// `whichAllelesToKeepBasedonHapScores`: the first `desired` alleles polled from a
+/// `PriorityQueue` of the alleles scored by their haplotypes' best and second-best scores
+/// (sorted by `Double.compareTo`; −∞ when missing), returned in mapper order.
+fn which_alleles_to_keep_based_on_hap_scores(
+    mapper: &[(Allele, Vec<usize>)],
+    desired: usize,
+    haplotypes: &[&Haplotype],
+) -> Vec<Allele> {
+    if mapper.len() <= desired {
+        return mapper.iter().map(|(a, _)| a.clone()).collect();
+    }
+    let mut queue = JavaPriorityQueue::new(scored_allele_cmp);
+    for (allele, haps) in mapper {
+        let mut scores: Vec<f64> = haps.iter().map(|&h| haplotypes[h].score).collect();
+        scores.sort_by(|&x, &y| double_compare(x, y));
+        let n = scores.len();
+        queue.add(ScoredAllele {
+            allele: allele.clone(),
+            best: if n > 0 {
+                scores[n - 1]
+            } else {
+                f64::NEG_INFINITY
+            },
+            second_best: if n > 1 {
+                scores[n - 2]
+            } else {
+                f64::NEG_INFINITY
+            },
+        });
+    }
+    let mut retain: Vec<Allele> = Vec::new(); // a LinkedHashSet
+    while retain.len() < desired {
+        let Some(s) = queue.poll() else { break };
+        if !retain.contains(&s.allele) {
+            retain.push(s.allele);
+        }
+    }
+    mapper
+        .iter()
+        .map(|(a, _)| a)
+        .filter(|a| retain.contains(a))
+        .cloned()
+        .collect()
+}
+
+/// `removeExcessAltAllelesFromVC`: the site with only `keep`'s alleles, in their order.
+fn remove_excess_alt_alleles_from_vc(
+    mut vc: VariantContext,
+    keep: &[Allele],
+) -> Result<VariantContext, HcError> {
+    if !keep.iter().any(Allele::is_reference) {
+        return Err(err("alleles to keep doesn't contain reference allele!"));
+    }
+    if !keep.iter().all(|a| vc.alleles.contains(a)) {
+        return Err(err("alleles to keep is not a subset of input VC alleles"));
+    }
+    if vc.alleles.len() == keep.len() {
+        return Ok(vc);
+    }
+    vc.alleles.retain(|a| keep.contains(a));
+    Ok(vc)
+}

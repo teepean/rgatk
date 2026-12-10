@@ -97,7 +97,7 @@ fn run_case(case: &Case) -> Result<(Vec<u8>, Vec<u8>, usize), HcError> {
         &intervals,
         case.ploidy,
         &mut rng,
-        &mut |region| {
+        &mut |region, _| {
             let name = &names[region.span.contig];
             write_igv_rows(&mut igv, &region, name).unwrap();
             write_reads_row(&mut rows, &region, name).unwrap();
