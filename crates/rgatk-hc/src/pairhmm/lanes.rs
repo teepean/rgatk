@@ -21,10 +21,10 @@ use super::{
 };
 use crate::error::HcError;
 
-/// Lanes per group at each level: one vector register of `f64`. On a Ryzen 9 9950X (ug10mb, 32
-/// threads, CPU seconds) the scalar loop took 716 s, SSE2 × 2 322 s, AVX2 × 4 223 s and
-/// AVX-512 × 8 211 s; two registers per lane group was slower at every level (AVX2 × 8 247 s,
-/// SSE2 × 4 347 s, AVX-512 × 16 1131 s).
+/// Lanes per group at each level: one vector register of `f64`. On a Ryzen 9 9950X (Ultima 10 Mb,
+/// 32 threads, user + system CPU) the scalar loop took 719 s, SSE2 × 2 325 s, AVX2 × 4 226 s and
+/// AVX-512 × 8 215 s; two registers per lane group was slower at every level (SSE2 × 4 350 s,
+/// AVX2 × 8 250 s, AVX-512 × 16 1,136 s).
 #[cfg(target_arch = "x86_64")]
 const SSE2_LANES: usize = 2;
 #[cfg(target_arch = "x86_64")]
