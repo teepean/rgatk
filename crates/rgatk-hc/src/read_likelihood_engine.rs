@@ -21,7 +21,7 @@ use crate::error::HcError;
 use crate::gatk_math::{fast_round, qual_to_error_prob_log10};
 use crate::haplotype::Haplotype;
 use crate::likelihoods::AlleleLikelihoods;
-use crate::pairhmm::PairHmm;
+use crate::pairhmm::{compute_likelihoods, PairHmm};
 use crate::reads::HcRead;
 use crate::trimmer::find_number_of_repetitions;
 use rgatk_java::jmath;
@@ -180,18 +180,7 @@ pub fn cap_minimum_read_qualities(
     Ok(())
 }
 
-/// The PairHMM inputs of one processed read (GATK's quality-modified read and the
-/// `StandardPairHMMInputScoreImputator`'s penalties).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HmmRead {
-    pub bases: Vec<u8>,
-    /// The HMM base qualities (GATK's `HMMQuals` transient attribute).
-    pub quals: Vec<u8>,
-    pub ins_gop: Vec<u8>,
-    pub del_gop: Vec<u8>,
-    /// `constantGCP` for every base.
-    pub gcp: Vec<u8>,
-}
+pub use crate::pairhmm::HmmRead;
 
 /// `modifyReadQualities` for one read (PHLCE:283-305) and the imputator's penalties.
 pub fn modify_read_qualities(read: &HcRead) -> Result<HmmRead, HcError> {
@@ -261,13 +250,12 @@ pub fn compute_read_likelihoods(
         .map(|r| modify_read_qualities(r))
         .collect::<Result<_, _>>()?;
     // PairHMM.computeLog10Likelihoods: reads outer, haplotypes inner
-    let mut hmm = PairHmm::new();
-    for (r, p) in processed.iter().enumerate() {
-        for (a, h) in haplotypes.iter().enumerate() {
-            let lk = hmm.compute_read_likelihood_given_haplotype_log10(
-                &h.bases, &p.bases, &p.quals, &p.ins_gop, &p.del_gop, &p.gcp,
-            )?;
-            result.set(a, r, lk);
+    let hap_bases: Vec<&[u8]> = haplotypes.iter().map(|h| h.bases.as_slice()).collect();
+    let mut out = vec![0.0; processed.len() * hap_bases.len()];
+    compute_likelihoods(&mut PairHmm::new(), &hap_bases, &processed, &mut out)?;
+    for r in 0..processed.len() {
+        for a in 0..hap_bases.len() {
+            result.set(a, r, out[r * hap_bases.len() + a]);
         }
     }
     result.normalize_likelihoods(log10_global_read_mismapping_rate(), true)?;

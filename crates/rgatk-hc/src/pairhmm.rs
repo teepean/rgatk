@@ -119,6 +119,52 @@ pub struct PairHmm {
     d_cur: Vec<f64>,
 }
 
+/// The PairHMM inputs of one processed read (GATK's quality-modified read and the
+/// `StandardPairHMMInputScoreImputator`'s penalties).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HmmRead {
+    pub bases: Vec<u8>,
+    /// The HMM base qualities (GATK's `HMMQuals` transient attribute).
+    pub quals: Vec<u8>,
+    pub ins_gop: Vec<u8>,
+    pub del_gop: Vec<u8>,
+    /// `constantGCP` for every base.
+    pub gcp: Vec<u8>,
+}
+
+/// The likelihood of every read given every haplotype, `out[r * H + h]` with
+/// `H = haplotypes.len()`. Pairs run in (read, haplotype) order, so the error returned is the
+/// first in that order. Every value equals the pairwise call's bit for bit.
+///
+/// # Panics
+/// Unless `out.len() == reads.len() * haplotypes.len()`.
+pub fn compute_likelihoods(
+    scratch: &mut PairHmm,
+    haplotypes: &[&[u8]],
+    reads: &[HmmRead],
+    out: &mut [f64],
+) -> Result<(), HcError> {
+    let h = haplotypes.len();
+    assert_eq!(
+        out.len(),
+        reads.len() * h,
+        "out must hold reads x haplotypes values"
+    );
+    for (r, read) in reads.iter().enumerate() {
+        for (a, hap) in haplotypes.iter().enumerate() {
+            out[r * h + a] = scratch.compute_read_likelihood_given_haplotype_log10(
+                hap,
+                &read.bases,
+                &read.quals,
+                &read.ins_gop,
+                &read.del_gop,
+                &read.gcp,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn err(msg: String) -> HcError {
     HcError::PairHmm(msg)
 }
