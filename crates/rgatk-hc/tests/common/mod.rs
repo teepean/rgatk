@@ -92,9 +92,21 @@ pub fn f64_hex_list(s: &str) -> Vec<f64> {
     s.split(',').map(f64_hex).collect()
 }
 
-/// Formats raw `f64` bits as 16 lower-case hex digits (Java `%016x` of the raw long bits).
+/// Java `Double.doubleToLongBits`: the raw bits, with every NaN folded to `0x7ff8000000000000`.
+/// The goldens hold Java's bits; a NaN's sign and payload are not portable (x86 makes
+/// `0xfff8000000000000` where arm64 makes `0x7ff8000000000000`), and nothing rgatk writes
+/// depends on them (`Double.compare`, `Double.hashCode` and the VCF formatter all fold NaN).
+pub fn java_bits(v: f64) -> u64 {
+    if v.is_nan() {
+        0x7ff8_0000_0000_0000
+    } else {
+        v.to_bits()
+    }
+}
+
+/// Formats `f64` bits as 16 lower-case hex digits (Java `%016x` of `doubleToLongBits`).
 pub fn hex(v: f64) -> String {
-    format!("{:016x}", v.to_bits())
+    format!("{:016x}", java_bits(v))
 }
 
 /// Bit equality, with any NaN equal to any NaN.
