@@ -294,7 +294,7 @@ fn spellings_resolve_like_gatk() {
     let resolved = oracle_resolved();
     assert!(resolved.len() >= 55, "{} resolved lines", resolved.len());
     let gold_dir = golden("");
-    let gold_dir = gold_dir.to_str().unwrap().trim_end_matches('/');
+    let gold_dir = gold_dir.to_str().unwrap().trim_end_matches(['/', '\\']);
     let mut failures = Vec::new();
     let mut compared = 0;
     for c in spellings() {
@@ -304,7 +304,13 @@ fn spellings_resolve_like_gatk() {
         let dir = tempfile::tempdir().unwrap();
         prepare_case_dir(&c.name, dir.path());
         let d = dir.path().to_str().unwrap();
-        let placeholders = |v: &str| v.replace(d, "{DIR}").replace(gold_dir, "{GOLD}");
+        // On Windows `golden()` and the temp dir join file names with `\`; the oracle wrote `/`.
+        let placeholders = |v: &str| {
+            v.replace(d, "{DIR}")
+                .replace(gold_dir, "{GOLD}")
+                .replace("{DIR}\\", "{DIR}/")
+                .replace("{GOLD}\\", "{GOLD}/")
+        };
         let args: Vec<OsString> = c
             .tokens
             .iter()
