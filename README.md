@@ -10,7 +10,7 @@ no Java or C library dependency, using every core.
 | Tool | State |
 |---|---|
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
-| `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The whole-genome normal-mode gate passed (records identical to GATK's); its results, with timings and memory in MiB, go in the plan-5 results doc (to come). Not ported: `--flow-mode ADVANCED`. |
+| `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The real-data gate passed at 1, 2, 3 and 10 threads on 6 cases, the whole genome included (1,777,261 identical records; rgatk 3,927 s at 10 threads against GATK's 18,962 s, peak footprint 974 MiB against 4,078 MiB; timings on a shared machine): `docs/superpowers/results/2026-12-hc-threads-gate.md`. Not ported: `--flow-mode ADVANCED`. |
 | `HaplotypeCaller -ERC GVCF` (wgsextract-cli's gVCF) | **Done.** `rgatk HaplotypeCaller -ERC GVCF` (see Usage) gives GATK's GVCF: the same header (apart from `##GATKCommandLine`) and the same records, reference blocks included, at any thread count (plan 6). It covers the reference-confidence model, `<NON_REF>` genotyping and annotations, the block combiner with `-GQB` bands and `--floor-blocks`, physical phasing and the spanning-deletion queue. Checked on 89 synthetic goldens and 71.2 million real-data records, the whole genome included (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). Ploidy 1 and 2 only. |
 
 What "checked against GATK" means for HaplotypeCaller so far:
@@ -116,6 +116,16 @@ concurrently, which inflates GATK's times; rgatk ran one at a time on the idle m
 
 These are one-thread runs from plan 4; since plan 5, `--RGATK_THREADS` runs the regions on all
 cores with the same records (the GVCF table below has 10-thread times).
+
+**HaplotypeCaller, normal mode** (`docs/superpowers/results/2026-12-hc-threads-gate.md`). VCF with
+default annotations. All timings were measured while other jobs ran on the machine, so they are
+conservative. Peak footprint is macOS's "peak memory footprint" (max RSS overcounts):
+
+| Run | GATK | rgatk, 1 thread | rgatk, 10 threads | Peak footprint GATK / rgatk (10 threads) |
+|---|---:|---:|---:|---:|
+| Private WGS CRAM, whole genome (1,777,261 records) | 18,962 s | 11,187 s | **3,927 s** (4.8x) | 4,078 / 974 MiB |
+| Private WGS CRAM, chr20 (38,092 records) | 372 s (328 s alone) | 155 s | **35.1 s** (10.6x) | 3,845 / 428 MiB |
+| Ultima HG002 chr20 (~30-40x, 162,958 records) | 5,578 s | 5,974 s | **1,519 s** (3.7x) | 2,770 / 261 MiB |
 
 **HaplotypeCaller, GVCF** (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). `-ERC GVCF` with
 wgsextract-cli's bands (`-GQB 10 -GQB 20 -GQB 30 -GQB 60`); the output is identical. Provisional:
