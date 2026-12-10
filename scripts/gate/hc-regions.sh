@@ -7,7 +7,7 @@
 #
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I INPUT -O OUTDIR/gatk.vcf.gz
 #   --sample-ploidy PLOIDY [-L ..] --assembly-region-out OUTDIR/gatk.igv --verbosity DEBUG
-# under /usr/bin/time -l with GATK_XMX (default 16g). Its log is OUTDIR/gatk.log without the
+# under scripts/lib/time-l (BSD time -l output) with GATK_XMX (default 16g). Its log is OUTDIR/gatk.log without the
 # per-locus DEBUG lines (`AssemblyRegionIterator pileup:` and `ActivityProfileState{`, tens of GB
 # on a chromosome), ending with `exit=<code>`. GATK's outputs are reused instead of rerun when
 # OUTDIR/gatk.igv exists, gatk.log ends with `exit=0` and OUTDIR/gatk.cmd (the GATK argument list)
@@ -70,7 +70,7 @@ elif [ "${SKIP_GATK:-}" != 0 ] && gatk_done; then
 else
   echo "GATK: running (GATK_XMX=$GATK_XMX)"
   printf '%s\n' "$CMD_LINE" >"$OUTDIR/gatk.cmd"
-  /usr/bin/time -l "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null 2>&1 |
+  "$ROOT/scripts/lib/time-l" "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null 2>&1 |
     LC_ALL=C grep -v -F -e 'AssemblyRegionIterator pileup: ' \
       -e 'AssemblyRegionIterator - ActivityProfileState{' >"$OUTDIR/gatk.log"
   rc=${PIPESTATUS[0]}
@@ -83,7 +83,7 @@ LC_ALL=C grep -F 'Processing assembly region at ' "$OUTDIR/gatk.log" |
 
 (cd "$ROOT" && cargo build --release -q -p rgatk-hc) || { echo "cargo build failed" >&2; exit 1; }
 echo "rgatk: running"
-/usr/bin/time -l "$ROOT/target/release/rgatk-hc-regions" -R "$REF" -I "$INPUT" \
+"$ROOT/scripts/lib/time-l" "$ROOT/target/release/rgatk-hc-regions" -R "$REF" -I "$INPUT" \
   --sample-ploidy "$PLOIDY" "${LARGS[@]+"${LARGS[@]}"}" \
   --assembly-region-out "$OUTDIR/rgatk.igv" --region-reads-out "$OUTDIR/rgatk.regions.tsv" \
   --downsample-events-out "$OUTDIR/rgatk.events.tsv" </dev/null >"$OUTDIR/rgatk.log" 2>&1

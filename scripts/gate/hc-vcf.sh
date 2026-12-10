@@ -10,7 +10,7 @@
 #
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I INPUT -O OUTDIR/gatk.vcf.gz
 #   --sample-ploidy PLOIDY [-L ..] [GATK_EXTRA]
-# under /usr/bin/time -l with GATK_XMX (default 16g); its log is OUTDIR/gatk.log, ending with
+# under scripts/lib/time-l (BSD time -l output) with GATK_XMX (default 16g); its log is OUTDIR/gatk.log, ending with
 # `exit=<code>`. GATK's output is reused instead of rerun when OUTDIR/gatk.vcf.gz exists,
 # gatk.log ends with `exit=0` and OUTDIR/gatk.cmd (the GATK argument list) equals this run's;
 # SKIP_GATK=1 requires reuse, SKIP_GATK=0 always reruns. GATK_ONLY=1 stops after the GATK run (to
@@ -80,7 +80,7 @@ else
   echo "GATK: running (GATK_XMX=$GATK_XMX${GATK_EXTRA:+, extra: $GATK_EXTRA})"
   rm -f "$OUTDIR/gatk.vcf.gz" "$OUTDIR/gatk.vcf.gz.tbi"
   printf '%s\n' "$CMD_LINE" >"$OUTDIR/gatk.cmd"
-  /usr/bin/time -l "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null >"$OUTDIR/gatk.log" 2>&1
+  "$ROOT/scripts/lib/time-l" "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null >"$OUTDIR/gatk.log" 2>&1
   rc=$?
   echo "exit=$rc" >>"$OUTDIR/gatk.log"
   [ "$rc" -eq 0 ] || { echo "GATK failed (exit $rc), see $OUTDIR/gatk.log" >&2; echo "GATE FAIL"; exit 1; }
@@ -93,7 +93,7 @@ THREADS="${RGATK_THREADS:-1}"
 TAG="rgatk.t$THREADS"
 echo "rgatk: running HaplotypeCaller, --RGATK_THREADS $THREADS${RGATK_EXTRA:+ (extra: $RGATK_EXTRA)}"
 rm -f "$OUTDIR/$TAG.vcf.gz" "$OUTDIR/$TAG.vcf.gz.tbi"
-/usr/bin/time -l "$ROOT/target/release/rgatk" HaplotypeCaller -R "$REF" -I "$INPUT" \
+"$ROOT/scripts/lib/time-l" "$ROOT/target/release/rgatk" HaplotypeCaller -R "$REF" -I "$INPUT" \
   --sample-ploidy "$PLOIDY" "${LARGS[@]+"${LARGS[@]}"}" -O "$OUTDIR/$TAG.vcf.gz" \
   --RGATK_THREADS "$THREADS" "${REXTRA[@]+"${REXTRA[@]}"}" \
   </dev/null >"$OUTDIR/$TAG.log" 2>&1

@@ -5,7 +5,7 @@
 # INPUT is a coordinate-sorted BAM or CRAM (CRAM and CRAM output need -R). Runs GATK 4.6.2.0
 # (GATK_XMX, default 16g, so GATK's read-end sort does not spill) and rgatk MarkDuplicates with the
 # wgsextract argument list (plus -R), and rgatk once more with --RGATK_READ_ENDS_IN_RAM 1000000 to
-# force read-end spilling. Each run is timed with /usr/bin/time -l (raw output in
+# force read-end spilling. Each run is timed with scripts/lib/time-l, BSD `time -l` output (raw output in
 # OUTDIR/<run>.time). Fails unless GATK's "Will retain up to N data points" is at least the input's
 # primary mapped count (samtools view -c -F 0x904), i.e. GATK did not spill. Then every rgatk output
 # is compared with GATK's: bamdiff --strict [-R] (header, every field, typed tags), metricsdiff, and
@@ -52,7 +52,7 @@ run() { # name cmd...
   local name="$1"; shift
   rm -rf "${OUT:?}/${name:?}.tmp"; mkdir -p "$OUT/$name.tmp"
   echo "== $name: $*" | tee "$OUT/$name.cmd"
-  /usr/bin/time -l -o "$OUT/$name.time" "$@" >"$OUT/$name.log" 2>&1 || {
+  "$ROOT/scripts/lib/time-l" -o "$OUT/$name.time" "$@" >"$OUT/$name.log" 2>&1 || {
     echo "$name FAILED (see $OUT/$name.log)"; tail -20 "$OUT/$name.log"; exit 1; }
   rmdir "$OUT/$name.tmp" 2>/dev/null || echo "warning: $name left files in TMP_DIR"
   awk -v n="$name" '/ real /{w=$1; u=$3; s=$5} /maximum resident set size/{r=$1}

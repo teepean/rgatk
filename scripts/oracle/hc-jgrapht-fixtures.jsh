@@ -3,7 +3,7 @@
 // 4.6.2.0 subclasses it: SeqGraph, and BaseGraph<MultiDeBruijnVertex, MultiSampleEdge> as the
 // read-threading graph) from the GATK local jar. Black-box only: no jgrapht source is consulted.
 // Run from the repo root:
-//   $(brew --prefix openjdk@17)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
+//   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
 //     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-jgrapht-fixtures.jsh
 //

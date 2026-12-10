@@ -12,7 +12,7 @@
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I INPUT -O OUTDIR/gatk.vcf.gz
 #   --sample-ploidy PLOIDY [-L ..] --debug-assembly-region-state OUTDIR/gatk.state
 #   -bamout OUTDIR/gatk.bam --bam-writer-type ALL_POSSIBLE_HAPLOTYPES [GATK_EXTRA]
-# under /usr/bin/time -l with GATK_XMX (default 16g); its log is OUTDIR/gatk.log, ending with
+# under scripts/lib/time-l (BSD time -l output) with GATK_XMX (default 16g); its log is OUTDIR/gatk.log, ending with
 # `exit=<code>`. The bamout's ArtificialHaplotypeRG records become OUTDIR/gatk.haplotypes.tsv
 # (the rows of tests/golden/hc/assembly/<case>.haplotypes.tsv, sorted by the name's counter);
 # the bamout is then deleted unless KEEP_BAMOUT=1. GATK's outputs are reused instead of rerun
@@ -97,7 +97,7 @@ else
   echo "GATK: running (GATK_XMX=$GATK_XMX${GATK_EXTRA:+, extra: $GATK_EXTRA})"
   rm -f "$OUTDIR/gatk.haplotypes.tsv"
   printf '%s\n' "$CMD_LINE" >"$OUTDIR/gatk.cmd"
-  /usr/bin/time -l "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null >"$OUTDIR/gatk.log" 2>&1
+  "$ROOT/scripts/lib/time-l" "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null >"$OUTDIR/gatk.log" 2>&1
   rc=$?
   if [ "$rc" -eq 0 ]; then
     haplotype_rows "$OUTDIR/gatk.bam" >"$OUTDIR/gatk.haplotypes.tsv.tmp" &&
@@ -115,7 +115,7 @@ if [ "${GATK_ONLY:-}" = 1 ]; then echo "GATK_ONLY=1: done"; exit 0; fi
 command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 (cd "$ROOT" && cargo build --release -q -p rgatk-hc) || { echo "cargo build failed" >&2; exit 1; }
 echo "rgatk: running"
-/usr/bin/time -l "$ROOT/target/release/rgatk-hc-regions" -R "$REF" -I "$INPUT" \
+"$ROOT/scripts/lib/time-l" "$ROOT/target/release/rgatk-hc-regions" -R "$REF" -I "$INPUT" \
   --sample-ploidy "$PLOIDY" "${LARGS[@]+"${LARGS[@]}"}" \
   --debug-assembly-region-state "$OUTDIR/rgatk.state" \
   --haplotypes-out "$OUTDIR/rgatk.haplotypes.tsv" </dev/null >"$OUTDIR/rgatk.log" 2>&1
