@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use noodles::{bam, csi, sam};
 use rgatk_common::reference::{self, Reference};
 use rgatk_hc::profile::{BandPassActivityProfile, RegionSpan};
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
-use rgatk_hc::regions::{find_regions, whole_contigs_in_reads_order, AssemblyRegion};
+use rgatk_hc::regions::{find_regions, whole_contigs_in_reads_order, AssemblyRegion, CellRandom};
 use rgatk_hc::{
     iupac_transform, parse_intervals, passes_hc_filters, ActivityKind, ActivityState, HcError,
     HcRead, Interval, PositionalDownsampler, ReadSource,
@@ -714,17 +715,21 @@ fn regions_are_handed_out_after_the_next_region_is_loaded() {
     let reference = reference::open(&hc_fixture("ref_asm.fa")).unwrap();
     let mut source = ReadSource::open(&bam, None, &reference).unwrap();
     let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
-    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let initial = rng.seed();
+    let rng = RefCell::new(JavaRandom::new(GATK_RANDOM_SEED));
+    let initial = rng.borrow().seed();
     let mut handed = Vec::new();
     let stats = find_regions(
         &mut source,
         &reference,
         &intervals,
         2,
-        &mut rng,
-        &mut |r, rng| {
-            handed.push(((r.span.contig, r.span.start, r.span.end), rng.seed()));
+        &mut CellRandom(&rng),
+        &mut |r, index| {
+            assert_eq!(index as usize, handed.len());
+            handed.push((
+                (r.span.contig, r.span.start, r.span.end),
+                rng.borrow().seed(),
+            ));
             Ok(())
         },
     )
@@ -744,4 +749,112 @@ fn regions_are_handed_out_after_the_next_region_is_loaded() {
     };
     assert_eq!(seed_of(901), initial, "{handed:?}");
     assert_ne!(seed_of(963), initial, "{handed:?}");
+}
+
+/// A draw from the run's generator.
+#[derive(Debug, PartialEq)]
+enum Draw {
+    /// The positional downsampler's `nextInt`s for the alignment start at this chrA position.
+    Downsample(i32),
+    /// HaplotypeCaller's QD fix-up `nextGaussian` in the region applied.
+    QdFixUp,
+}
+
+/// The generator's draws in order, each with the index of the region it belongs to: a QD
+/// fix-up to the region being applied, a downsampler draw to the first region applied after it
+/// (the number of regions handed out before it). `handed` is the generator as each region
+/// reached the sink (before its own draws) and the number of fix-ups the sink drew for it.
+fn draw_order(
+    handed: &[(JavaRandom, usize)],
+    events: &[rgatk_hc::DownsampleEvent],
+) -> Vec<(Draw, usize)> {
+    let mut replay = JavaRandom::new(GATK_RANDOM_SEED);
+    let mut events = events.iter();
+    let mut out = Vec::new();
+    let mut downsample = |replay: &mut JavaRandom, k: usize, out: &mut Vec<(Draw, usize)>| {
+        let e = events.next()?;
+        // ReservoirDownsampler.submit: nextInt(readsSeen) for every read past the 50th.
+        for seen in 51..=e.reads_seen {
+            replay.next_int_bounded(seen as i32);
+        }
+        out.push((Draw::Downsample(e.start), k));
+        Some(())
+    };
+    for (k, (seen, fix_ups)) in handed.iter().enumerate() {
+        while replay != *seen {
+            downsample(&mut replay, k, &mut out)
+                .unwrap_or_else(|| panic!("region {k}: draws no downsampler event explains"));
+        }
+        for _ in 0..*fix_ups {
+            replay.next_gaussian();
+            out.push((Draw::QdFixUp, k));
+        }
+    }
+    while downsample(&mut replay, handed.len(), &mut out).is_some() {}
+    out
+}
+
+/// GATK's `IntervalAlignmentContextIterator` hands out a locus only after moving its
+/// `LocusIteratorByState` on to the first pileup at or after the next locus
+/// (IntervalAlignmentContextIterator.java:66-69, 93-101), and no further: when the walker
+/// applies region i, the reads starting one locus past the one that loaded region i+1 have been
+/// taken in, plus a peek at the next read. In `lookahead.sam`:
+/// - region 4 (chrA:961-1049, hom SNPs at 1000 and 1010) is applied once chrA:1050-1349 (padded
+///   to 1449) is loaded at locus 1450; taking in the second of the two reads at 1451 pulls the
+///   71-read start at 1452 through the downsampler, so those draws come before region 4's
+///   fix-ups (pulling only through locus 1450 would put them after);
+/// - region 8 (chrA:1663-1737, hom SNP at 1700) is applied once chrA:1738-2037 (padded to 2137)
+///   is loaded at locus 2138; the 70-read start at 2141 is pulled only by the last of the three
+///   reads at 2140, so its draws come after region 8's fix-up (pulling through locus 2140 would
+///   put them before).
+///
+/// `tests/golden/hc/vcf/lookahead.p2.vcf` pins the same order against GATK through the three QD
+/// values (the third is a fresh `nextGaussian` pair, so the second start's draws show in it).
+#[test]
+fn reads_are_taken_in_one_locus_ahead_of_the_region_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let bam = bam_from_fixture(dir.path(), "lookahead.sam");
+    let reference = reference::open(&hc_fixture("ref_asm.fa")).unwrap();
+    let mut source = ReadSource::open(&bam, None, &reference).unwrap();
+    let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
+    let rng = RefCell::new(JavaRandom::new(GATK_RANDOM_SEED));
+    let mut spans = Vec::new();
+    let mut handed = Vec::new();
+    let stats = find_regions(
+        &mut source,
+        &reference,
+        &intervals,
+        2,
+        &mut CellRandom(&rng),
+        &mut |r, _| {
+            let mut rng = rng.borrow_mut();
+            let span = (r.span.contig, r.span.start, r.span.end);
+            // The hom SNPs have QD >= 35: HaplotypeCaller draws a fix-up for each.
+            let fix_ups = [1000, 1010, 1700]
+                .iter()
+                .filter(|&&p| span.0 == 0 && span.1 <= p && p <= span.2)
+                .count();
+            handed.push((rng.clone(), fix_ups));
+            spans.push(span);
+            for _ in 0..fix_ups {
+                rng.next_gaussian();
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(spans[4], (0, 961, 1049), "{spans:?}");
+    assert_eq!(spans[5], (0, 1050, 1349), "{spans:?}");
+    assert_eq!(spans[8], (0, 1663, 1737), "{spans:?}");
+    assert_eq!(spans[9], (0, 1738, 2037), "{spans:?}");
+    assert_eq!(
+        draw_order(&handed, &stats.downsample_events),
+        [
+            (Draw::Downsample(1452), 4),
+            (Draw::QdFixUp, 4),
+            (Draw::QdFixUp, 4),
+            (Draw::QdFixUp, 8),
+            (Draw::Downsample(2141), 9),
+        ]
+    );
 }

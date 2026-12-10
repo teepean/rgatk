@@ -3,7 +3,8 @@
 # case	fixture	ref	input	ploidy	expect	args
 # Columns as in cases.tsv. input: bam (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram
 #   + .crai, CRAM 3.0, multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
-# expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text>).
+# expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text> and
+#   leaves no output file; GATK's own message is in vcf/<case>.error).
 # args: `-`, or -L tokens (files relative to the repository root) and `-AX QualByDepth`.
 deep_qd.p1	deep_qd	ref_asm.fa	bam	1	ok	-
 deep_qd.p2	deep_qd	ref_asm.fa	bam	2	ok	-
@@ -44,3 +45,6 @@ snv_indel.bed	snv_indel	ref_asm.fa	bam	2	ok	-L tests/fixtures/hc/assembly_snv.be
 deep_qd.noqd	deep_qd	ref_asm.fa	bam	2	ok	-AX QualByDepth
 synthetic.noqd	synthetic	ref.fa	bam	2	ok	-AX QualByDepth
 handoff.p2	handoff	ref_asm.fa	bam	2	ok	-
+lookahead.p2	lookahead	ref_asm.fa	bam	2	ok	-
+partial.fail	partial	ref_asm.fa	bam	2	fail:Contig chrB not present in reads sequence dictionary	-L chrB
+ghost.fail	ghost	ref_asm.fa	bam	2	fail:Contig ghost of the reads is not present in the reference sequence dictionary	-

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use noodles::bam;
 
 use crate::args::FlowArgs;
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelCheck, CancelFlag};
 use crate::error::MarkDupError;
 use crate::flow::{flow_duplicate_score, read_end_coordinate};
 use crate::input::{data_offset, OpenedInput, RecordBlocks};

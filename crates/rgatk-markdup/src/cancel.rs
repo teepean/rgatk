@@ -4,35 +4,25 @@
 //! flag from its signal handler; pass 1, the external sorters and pass 2 poll it and return
 //! `MarkDupError::Interrupted`, so the normal error path runs and the destructors remove the spill
 //! directory and the temporary output and metrics files. The library installs no handler itself.
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+//!
+//! The flag lives in `rgatk_common::cancel`, shared with HaplotypeCaller; [`CancelCheck`] adds
+//! the MarkDuplicates error to it.
+pub use rgatk_common::cancel::{CancelFlag, CHECK_INTERVAL};
 
 use crate::error::MarkDupError;
 
-/// Items (records, read ends, indexes) processed between two polls of the flag.
-pub const CHECK_INTERVAL: u64 = 4096;
-
-/// A shared "stop now" flag; clones share it. The default is never cancelled unless
-/// [`CancelFlag::cancel`] is called on it or a clone.
-#[derive(Debug, Clone, Default)]
-pub struct CancelFlag(Arc<AtomicBool>);
-
-impl CancelFlag {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Requests cancellation (safe to call from any thread).
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
+/// The polls of [`CancelFlag`] as MarkDuplicates errors.
+pub trait CancelCheck {
     /// `Err(Interrupted)` once cancelled.
-    pub fn check(&self) -> Result<(), MarkDupError> {
+    fn check(&self) -> Result<(), MarkDupError>;
+
+    /// [`CancelCheck::check`] when `count` (items processed so far) is a multiple of
+    /// [`CHECK_INTERVAL`], including 0.
+    fn check_every(&self, count: u64) -> Result<(), MarkDupError>;
+}
+
+impl CancelCheck for CancelFlag {
+    fn check(&self) -> Result<(), MarkDupError> {
         if self.is_cancelled() {
             Err(MarkDupError::Interrupted)
         } else {
@@ -40,11 +30,9 @@ impl CancelFlag {
         }
     }
 
-    /// [`CancelFlag::check`] when `count` (items processed so far) is a multiple of
-    /// [`CHECK_INTERVAL`], including 0.
-    pub fn check_every(&self, count: u64) -> Result<(), MarkDupError> {
-        if count.is_multiple_of(CHECK_INTERVAL) {
-            self.check()
+    fn check_every(&self, count: u64) -> Result<(), MarkDupError> {
+        if self.is_cancelled_every(count) {
+            Err(MarkDupError::Interrupted)
         } else {
             Ok(())
         }

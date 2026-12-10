@@ -10,8 +10,13 @@
 //! - hand streams (`calling_hand.tsv`, inputs and GATK's outputs): spanning deletions across
 //!   regions and contigs, 7 alternates, GT ties, no-calls, reverse trimming, 51 alleles;
 //! - end to end: the first 2,000 generated regions of `tests/common/asmgen.rs` through the region
-//!   stage (the pipeline of `tests/genotyping.rs`) and [`OutputStage::emit_region`], one stage per
-//!   ploidy for the run (`calling_regions.tsv`, `calling_region_digests.tsv`).
+//!   stage (the pipeline of `tests/genotyping.rs`, then [`finish_events_with`]) and
+//!   [`OutputStage::emit_region_with`], one stage per ploidy for the run (`calling_regions.tsv`,
+//!   `calling_region_digests.tsv`).
+//!
+//! The hand streams and the end-to-end regions run both stages with an identity annotator: the
+//! calls it sees are `calculateGenotypes`' (an event without `*` in the region stage with no
+//! queue, a `*` event in the ordered stage with the live one).
 
 mod common;
 
@@ -21,6 +26,7 @@ use std::sync::Arc;
 use common::asmgen::{build_read, gen_cases, header, write_fasta, N_CASES};
 use common::{fixture, Fnv64, XorShift64};
 use rgatk_hc::af_calculator;
+use rgatk_hc::call_region::{finish_events_with, QdValue};
 use rgatk_hc::calling::{
     calculate_genotypes_vc, calculate_most_likely_alleles, gq_log10_from_likelihoods,
     make_genotype_call, passes_call_threshold, reverse_trim_alleles, subset_alleles,
@@ -37,7 +43,7 @@ use rgatk_hc::read_likelihood_engine::compute_read_likelihoods;
 use rgatk_hc::realign::realign_reads_to_best_haplotype;
 use rgatk_hc::region_assembly::assemble_region;
 use rgatk_hc::variant::{Allele, Genotype, InfoValue, VariantContext};
-use rgatk_hc::AssemblyRegion;
+use rgatk_hc::{AssemblyRegion, HcError};
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 fn hex64(v: u64) -> String {
@@ -154,26 +160,35 @@ fn event_call(
         relevant_overlap: (start - 2, end + 2),
         gls: gls_from_pls(&pls),
         pls,
-        read_likelihoods: AlleleLikelihoods::new(alleles.clone(), Some(0), Vec::new()),
-        annotation_likelihoods: AlleleLikelihoods::new(alleles, Some(0), Vec::new()),
+        read_likelihoods: AlleleLikelihoods::new(
+            alleles,
+            Some(0),
+            Vec::<Arc<rgatk_hc::HcRead>>::new(),
+        ),
+        overlapping_filtered_reads: Vec::new(),
     }
 }
 
-/// Runs one region through the stage with an identity annotator; returns the calls the annotator
-/// saw (keyed by event position) and the final records.
+/// Runs one region through both stages with an identity annotator (no QD, so no draw); returns
+/// the calls the annotator saw (keyed by event position) and the final records.
 fn run_region(
     stage: &mut OutputStage,
     calls: Vec<EventCall>,
     ploidy: usize,
 ) -> (HashMap<i32, String>, Vec<VariantContext>) {
     let mut seen: HashMap<i32, String> = HashMap::new();
-    let finals = stage
-        .emit_region(calls, ploidy, &mut |vc, ev, _rng| {
+    let mut identity =
+        |vc: VariantContext, ev: &EventCall| -> Result<(VariantContext, QdValue), HcError> {
             assert_eq!(vc.start, ev.loc);
             seen.insert(ev.loc, vc_text(Some(&vc)));
-            Ok(vc)
-        })
+            Ok((vc, QdValue::None))
+        };
+    let pending = finish_events_with(calls, ploidy, &mut identity).unwrap();
+    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
+    let finals = stage
+        .emit_region_with(pending, ploidy, &mut identity, &mut rng)
         .unwrap();
+    assert_eq!(rng, JavaRandom::new(GATK_RANDOM_SEED));
     (seen, finals)
 }
 
@@ -841,11 +856,9 @@ fn seven_alternates_keep_six() {
 }
 
 #[test]
-fn output_stage_rng_is_gatks() {
-    let stage = OutputStage::new();
-    assert_eq!(stage.rng, JavaRandom::new(GATK_RANDOM_SEED));
-    // the annotator gets the run's generator
-    let mut stage = OutputStage::new();
+fn output_stage_draws_from_the_lent_generator() {
+    // a QD fix-up of a call finished in the region stage is drawn by the ordered stage, from the
+    // generator lent to it
     let ev = event_call(
         1,
         100,
@@ -853,16 +866,20 @@ fn output_stage_rng_is_gatks() {
         vec![900, 0, 900],
         2,
     );
+    let mut fixup =
+        |vc: VariantContext, _ev: &EventCall| -> Result<(VariantContext, QdValue), HcError> {
+            Ok((vc, QdValue::NeedsFixup))
+        };
+    let pending = finish_events_with(vec![ev], 2, &mut fixup).unwrap();
+    let mut stage = OutputStage::new();
+    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
     let out = stage
-        .emit_region(vec![ev], 2, &mut |vc, _ev, rng| {
-            rng.next_gaussian();
-            Ok(vc)
-        })
+        .emit_region_with(pending, 2, &mut fixup, &mut rng)
         .unwrap();
     assert_eq!(out.len(), 1);
     let mut r = JavaRandom::new(GATK_RANDOM_SEED);
     r.next_gaussian();
-    assert_eq!(stage.rng, r);
+    assert_eq!(rng, r);
 }
 
 // ---- end to end ----------------------------------------------------------------------------------

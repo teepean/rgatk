@@ -14,6 +14,8 @@
 //! `normalizeLikelihoods(-4.5, true)` and `filterPoorlyModeledEvidence` with
 //! `log10MinTrueLikelihood(0.02, true)` over the HMM read length.
 
+use std::sync::Arc;
+
 use crate::clipping::{base_deletion_qualities, base_insertion_qualities};
 use crate::error::HcError;
 use crate::gatk_math::{fast_round, qual_to_error_prob_log10};
@@ -243,20 +245,20 @@ pub fn log10_min_true_likelihood(
 /// normal mode: the likelihood of every read given every haplotype (alleles are the haplotypes'
 /// indexes; the reference index is the first reference haplotype), normalised and with the
 /// poorly modelled reads moved to the filtered evidence. `reads` are the genotyping region's reads
-/// in their order (`TrimmedAssembly::reads`).
+/// in their order (`TrimmedAssembly::reads`); the collection shares them.
 pub fn compute_read_likelihoods(
     haplotypes: &[Haplotype],
-    reads: &[HcRead],
+    reads: &[Arc<HcRead>],
 ) -> Result<AlleleLikelihoods<usize>, HcError> {
     let reference_index = haplotypes.iter().position(|h| h.is_ref);
     let mut result = AlleleLikelihoods::new(
         (0..haplotypes.len()).collect(),
         reference_index,
-        reads.to_vec(),
+        reads.iter().cloned(),
     );
     let processed: Vec<HmmRead> = reads
         .iter()
-        .map(modify_read_qualities)
+        .map(|r| modify_read_qualities(r))
         .collect::<Result<_, _>>()?;
     // PairHMM.computeLog10Likelihoods: reads outer, haplotypes inner
     let mut hmm = PairHmm::new();

@@ -1,0 +1,2 @@
+A USER ERROR has occurred: Badly formed genome unclippedLoc: Contig chrB given as location, but this contig isn't present in the Fasta sequence dictionary
+

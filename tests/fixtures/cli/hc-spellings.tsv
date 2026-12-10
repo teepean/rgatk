@@ -1,0 +1,82 @@
+# HaplotypeCaller command lines: scripts/oracle/make-cli-spellings.sh runs each through the GATK
+# oracle (`gatk HaplotypeCaller <args>`) and records its exit status and VCF in
+# tests/golden/cli/hc-spellings.exit.tsv; crates/rgatk/tests/hc_cli.rs runs rgatk as `gatk`.
+# case<TAB>expect<TAB>args... (one argv token per field). expect: ok (GATK runs it; rgatk's VCF
+# equals GATK's), usage (rgatk exits 2: a value it does not reproduce), fail (GATK fails; rgatk
+# fails, leaving no output), ext:<case> (an rgatk extension GATK refuses; rgatk's VCF equals
+# GATK's for <case>). Placeholders: see make-cli-spellings.sh.
+base	ok	-R	{REF}	-I	{BAM}	-O	{OUT}
+long	ok	--reference	{REF}	--input	{BAM}	--output	{OUT}
+single_dash_long	ok	-reference	{REF}	-input	{BAM}	-output	{OUT}
+double_dash_short	ok	--R	{REF}	--I	{BAM}	--O	{OUT}
+long_equals	ext:base	--reference={REF}	--input={BAM}	--output={OUT}
+short_equals	ext:base	-R={REF}	-I={BAM}	-O={OUT}
+rgatk_threads	ext:base	-R	{REF}	-I	{BAM}	-O	{OUT}	--RGATK_THREADS	2
+legacy_syntax	fail	R={REF}	I={BAM}	O={OUT}
+wrong_case_long	fail	--Reference	{REF}	-I	{BAM}	-O	{OUT}
+underscore_long	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--sample_ploidy	1
+unknown_option	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--not-an-option	1
+positional	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	extra
+scalar_twice	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--output	{OUT}
+missing_output	fail	-R	{REF}	-I	{BAM}
+ploidy_short	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-ploidy	1
+ploidy_long	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--sample-ploidy	1
+ploidy_double_dash_short	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--ploidy	1
+ploidy_equals	ext:ploidy_long	-R	{REF}	-I	{BAM}	-O	{OUT}	--sample-ploidy=1
+ploidy_zero	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--sample-ploidy	0
+ploidy_null	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--sample-ploidy	null
+intervals_bed	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-L	{BED}
+intervals_file	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--intervals	{INTERVALS}
+intervals_two_files	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-L	{BED}	-L	{INTERVALS}
+intervals_list	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-L	{LIST}
+intervals_interval_list	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-L	{ILIST}
+intervals_literal	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-L	chr1:600-1300	--intervals	chr2
+intervals_null_clears	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-L	chr1	-L	null	-L	chr2
+intervals_double_dash_short	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--L	chr2
+ax_short	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-AX	QualByDepth
+ax_long	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--annotations-to-exclude	QualByDepth
+ax_twice	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	-AX	QualByDepth	-AX	QualByDepth
+ax_null_clears	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-AX	QualByDepth	-AX	null
+ax_other	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-AX	FisherStrand
+ax_bogus	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	-AX	NotAnAnnotation
+vcf_gz	ok	-R	{REF}	-I	{BAM}	-O	{OUTGZ}
+vcf_gz_no_index	ok	-R	{REF}	-I	{BAM}	-O	{OUTGZ}	-OVI	false
+vcf_gz_no_index_long	ok	-R	{REF}	-I	{BAM}	-O	{OUTGZ}	--create-output-variant-index	false
+bool_spellings	ok	-R	{REF}	-I	{BAM}	-O	{OUTGZ}	-OVI	T	--add-output-vcf-command-line	True
+bool_valueless	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--add-output-vcf-command-line	--create-output-variant-index
+bool_yes	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	-OVI	yes
+cmdline_false	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--add-output-vcf-command-line	false
+bcf_output	usage	-R	{REF}	-I	{BAM}	-O	{DIR}/out.bcf
+no_effect	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--tmp-dir	{TMP}	--native-pair-hmm-threads	2	--native-pair-hmm-use-double-precision	true	-VS	LENIENT	--verbosity	ERROR	--QUIET	true	--use-jdk-deflater	true	--jdk-inflater	true	--seconds-between-progress-updates	5
+no_effect_valueless	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--native-pair-hmm-use-double-precision	--QUIET	-jdk-deflater	--read-validation-stringency	STRICT
+no_effect_short_names	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--VS	SILENT	-jdk-inflater	--verbosity	DEBUG	--seconds-between-progress-updates	0.5
+stringency_lowercase	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	-VS	lenient
+verbosity_bad	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--verbosity	LOUD
+hmm_threads_bad	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--native-pair-hmm-threads	x
+progress_bad	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--seconds-between-progress-updates	soon
+tmp_dir_missing	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--tmp-dir	{DIR}/missing
+defaults_accepted	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-ERC	NONE	--max-reads-per-alignment-start	50	-mbq	10	--min-pruning	2	--flow-mode	NONE	--dbsnp	null	--smith-waterman	FASTEST_AVAILABLE	--pcr-indel-model	CONSERVATIVE	-stand-call-conf	30	--indel-heterozygosity	1.25E-4	--minimum-mapping-quality	20	--output-mode	EMIT_VARIANTS_ONLY	--bam-output	null
+erc_gvcf	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-ERC	GVCF
+erc_long	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--emit-ref-confidence	BP_RESOLUTION
+flow_mode	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-mode	STANDARD
+bamout	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-bamout	{DIR}/haps.bam
+dbsnp	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--dbsnp	{DIR}/missing.vcf
+max_reads_per_start	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--max-reads-per-alignment-start	0
+min_base_quality	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-mbq	20
+smith_waterman	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--smith-waterman-dangling-end-match-value	20
+annotation	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-A	FisherStrand
+read_filter	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-RF	MappedReadFilter
+conditional_plugin_not_enabled	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--max-clipped-bases	1000
+mutex	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--ambig-filter-bases	2	--ambig-filter-frac	0.05
+conditional_default_plugin	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--minimum-mapping-quality	20	--maximum-mapping-quality	null	--allow-old-rms-mapping-quality-annotation-data	false
+conditional_default_plugin_other	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--minimum-mapping-quality	10
+conditional_annotation_not_enabled	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--dirichlet-prior-pseudo-count	1.0
+dragen_mutex	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--dragen-mode	false	--dragen-378-concordance-mode	false
+ploidy_three	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--sample-ploidy	3
+arguments_file	ok	--arguments_file	{ARGS_FILE}
+input_list	ok	-R	{REF}	-I	{IN_LIST}	-O	{OUT}
+input_twice	usage	-R	{REF}	-I	{BAM}	-I	{BAM}	-O	{OUT}
+read_index_bam	ok	-R	{REF}	-I	{BAM}	--read-index	{BAM}.bai	-O	{OUT}
+cram	ok	-R	{REF}	-I	{CRAM}	-O	{OUT}
+wgse	ok	-R	{REF}	-I	{CRAM}	--read-index	{CRAI}	-O	{OUTGZ}	--tmp-dir	{TMP}	--sample-ploidy	2	-L	{BED}	-L	{INTERVALS}	--native-pair-hmm-threads	4	--native-pair-hmm-use-double-precision	true
+wgse_ploidy1	ok	-R	{REF}	-I	{CRAM}	--read-index	{CRAI}	-O	{OUTGZ}	--tmp-dir	{TMP}	--sample-ploidy	1	-L	{LIST}	-L	{ILIST}

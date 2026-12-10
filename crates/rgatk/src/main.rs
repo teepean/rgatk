@@ -1,22 +1,26 @@
-//! rgatk: pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode).
+//! rgatk: pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode) and HaplotypeCaller (normal
+//! mode).
 //!
-//! Run as `rgatk MarkDuplicates …`, or under the name `gatk` or `picard` (a symlink or copy) with
-//! that tool's command line unchanged (`cli_compat`).
+//! Run as `rgatk <Tool> …`, or under the name `gatk` or `picard` (a symlink or copy) with that
+//! tool's command line unchanged (`cli_compat`). Picard has no HaplotypeCaller.
+mod hc_cmd;
 mod markdup_cmd;
+mod signals;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use rgatk::cli_compat::{self, CliError, Invocation};
-use rgatk::markdup_options;
+use rgatk::cli_compat::{self, CliError, Invocation, OptionSpec};
+use rgatk::{hc_options, markdup_options};
 
 #[derive(Parser, Debug)]
 #[command(
     name = "rgatk",
     version,
-    about = "Pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode)",
+    about = "Pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode) and HaplotypeCaller \
+             (normal mode)",
     after_help = "Also runs as `gatk` or `picard` (symlink or copy), accepting GATK's \
                   `--NAME value` / `-SHORT value` syntax, Picard's `NAME=value` syntax and \
                   `--arguments_file`."
@@ -29,11 +33,49 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     #[command(name = "MarkDuplicates")]
-    MarkDuplicates(markdup_cmd::MarkDuplicatesArgs),
+    MarkDuplicates(Box<markdup_cmd::MarkDuplicatesArgs>),
+    #[command(name = "HaplotypeCaller")]
+    HaplotypeCaller(Box<hc_cmd::HaplotypeCallerArgs>),
 }
 
 /// The tools rgatk implements.
-const TOOLS: &[&str] = &["MarkDuplicates"];
+const TOOLS: &[&str] = &["MarkDuplicates", "HaplotypeCaller"];
+
+/// HaplotypeCaller is a GATK tool, not a Picard one.
+const NOT_IN_PICARD: &[&str] = &["HaplotypeCaller"];
+
+/// One tool's command-line rules.
+struct ToolRules {
+    table: &'static [OptionSpec],
+    mutex: &'static [(&'static str, &'static str)],
+    /// A GATK tool: Barclay syntax only, the plugin-argument check, these lists unexpanded.
+    gatk: Option<GatkToolRules>,
+}
+
+struct GatkToolRules {
+    no_file_expansion: &'static [&'static str],
+    plugin_arguments: &'static [(&'static str, &'static str)],
+    default_plugins: &'static [&'static str],
+}
+
+fn tool_rules(tool: &str) -> ToolRules {
+    match tool {
+        "HaplotypeCaller" => ToolRules {
+            table: hc_options::HC_OPTIONS,
+            mutex: hc_options::HC_MUTEX,
+            gatk: Some(GatkToolRules {
+                no_file_expansion: hc_options::HC_NO_FILE_EXPANSION,
+                plugin_arguments: hc_options::HC_PLUGIN_ARGUMENTS,
+                default_plugins: hc_options::HC_DEFAULT_PLUGINS,
+            }),
+        },
+        _ => ToolRules {
+            table: markdup_options::MARKDUP_OPTIONS,
+            mutex: markdup_options::MARKDUP_MUTEX,
+            gatk: None,
+        },
+    }
+}
 
 fn usage_error(prefix: &str, msg: &str) -> ExitCode {
     eprintln!("{prefix}: error: {msg}");
@@ -56,12 +98,21 @@ fn main() -> ExitCode {
         Err(CliError::Version) => return print_version(),
         Err(CliError::Usage(m)) => return usage_error("rgatk", &m),
     };
+    let name = match call.invocation {
+        Invocation::Rgatk => "rgatk",
+        Invocation::Gatk => "gatk",
+        Invocation::Picard => "picard",
+    };
+    if call.invocation == Invocation::Picard && NOT_IN_PICARD.contains(&call.tool.as_str()) {
+        return usage_error(
+            "rgatk",
+            &format!(
+                "`picard {}` is not supported: Picard has no {}; run it as `gatk {}` or `rgatk {}`",
+                call.tool, call.tool, call.tool, call.tool
+            ),
+        );
+    }
     if !TOOLS.contains(&call.tool.as_str()) {
-        let name = match call.invocation {
-            Invocation::Rgatk => "rgatk",
-            Invocation::Gatk => "gatk",
-            Invocation::Picard => "picard",
-        };
         return usage_error(
             "rgatk",
             &format!(
@@ -72,7 +123,17 @@ fn main() -> ExitCode {
         );
     }
     let prefix = format!("rgatk {}", call.tool);
-    let pairs = match cli_compat::normalize(&call.args, markdup_options::MARKDUP_OPTIONS) {
+    let rules = tool_rules(&call.tool);
+    let normalized = match &rules.gatk {
+        Some(g) => cli_compat::normalize_gatk_tool(
+            &call.args,
+            rules.table,
+            &call.tool,
+            g.no_file_expansion,
+        ),
+        None => cli_compat::normalize(&call.args, rules.table),
+    };
+    let pairs = match normalized {
         Ok(p) => p,
         Err(CliError::Help) => {
             let mut cmd = Cli::command();
@@ -86,29 +147,31 @@ fn main() -> ExitCode {
         Err(CliError::Version) => return print_version(),
         Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
     };
-    let pairs = cli_compat::check_mutex(&pairs, markdup_options::MARKDUP_MUTEX).and_then(|()| {
-        cli_compat::reject_non_defaults(
-            &pairs,
-            markdup_options::MARKDUP_OPTIONS,
-            call.invocation,
-            &call.tool,
-        )
-    });
+    let pairs = cli_compat::check_mutex(&pairs, rules.mutex)
+        .and_then(|()| match &rules.gatk {
+            Some(g) => cli_compat::check_plugin_arguments(
+                &pairs,
+                g.plugin_arguments,
+                g.default_plugins,
+                &call.tool,
+            ),
+            None => Ok(()),
+        })
+        .and_then(|()| {
+            cli_compat::reject_non_defaults(&pairs, rules.table, call.invocation, &call.tool)
+        });
     let pairs = match pairs {
         Ok(p) => p,
         Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
         Err(e) => unreachable!("{e:?}"),
     };
-    // The command line recorded in `@PG CL` and the metrics header: argv as given, without the
-    // thread count, so the output is the same at any thread count (README "Threads").
-    let omitted: Vec<usize> = cli_compat::option_tokens(
-        &call.args,
-        markdup_options::MARKDUP_OPTIONS,
-        "RGATK_THREADS",
-    )
-    .into_iter()
-    .map(|i| call.positions[i])
-    .collect();
+    // The command line recorded in `@PG CL` and the metrics header (MarkDuplicates) or in
+    // `##GATKCommandLine` (HaplotypeCaller): argv as given, without the thread count, so the
+    // output is the same at any thread count (README "Threads").
+    let omitted: Vec<usize> = cli_compat::option_tokens(&call.args, rules.table, "RGATK_THREADS")
+        .into_iter()
+        .map(|i| call.positions[i])
+        .collect();
     let command_line = argv
         .iter()
         .enumerate()
@@ -126,12 +189,17 @@ fn main() -> ExitCode {
     }
     let cli = match Cli::try_parse_from(&clap_args) {
         Ok(cli) => cli,
+        Err(e) if rules.gatk.is_some() => {
+            let msg = e.to_string();
+            return usage_error(&prefix, msg.trim_start_matches("error: ").trim_end());
+        }
         Err(e) => {
             let _ = e.print();
             return ExitCode::from(2);
         }
     };
     match cli.command {
-        Command::MarkDuplicates(args) => markdup_cmd::main(args, command_line),
+        Command::MarkDuplicates(args) => markdup_cmd::main(*args, command_line),
+        Command::HaplotypeCaller(args) => hc_cmd::main(*args, command_line),
     }
 }

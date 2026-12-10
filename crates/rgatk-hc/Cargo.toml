@@ -9,9 +9,8 @@ thiserror.workspace = true
 noodles = { workspace = true, features = ["csi", "tabix", "vcf", "bgzf"] }
 rgatk-common = { path = "../rgatk-common" }
 rgatk-java = { path = "../rgatk-java" }
-
-[dev-dependencies]
 tempfile.workspace = true
+jiff.workspace = true
 
 [[bin]]
 name = "rgatk-hc-regions"

@@ -1,8 +1,11 @@
-// Ported from htsjdk 4.2.0 VCFEncoder.java, VCFWriter.java, VCFHeader.java and
-// IntGenotypeFieldAccessors.java (MIT licence, Copyright (c) The Broad Institute) and, for the
-// header lines, GATK 4.6.2.0 HaplotypeCallerEngine.java, GATKVCFHeaderLines.java and
-// GATKTool.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and
-// NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from htsjdk 4.2.0 VCFEncoder.java, VCFWriter.java, VCFHeader.java,
+// IntGenotypeFieldAccessors.java, VariantContextWriterBuilder.java (determineOutputTypeFromFile),
+// IOUtil.java / FileExtensions.java (hasBlockCompressedExtension) and VCFHeaderLine.java
+// (escapeQuotes) (MIT licence, Copyright (c) The Broad Institute) and, for the header lines and
+// the writer set-up, GATK 4.6.2.0 HaplotypeCallerEngine.java, GATKVCFHeaderLines.java,
+// GATKTool.java and GATKVariantContextUtils.java (createVCFWriter) (Copyright Broad Institute,
+// Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by
+// rgatk contributors, 2026.
 
 //! VCF 4.2 output as GATK writes it for a normal-mode HaplotypeCaller run: the header lines,
 //! htsjdk's `VCFEncoder` record text, and a writer for plain `.vcf` and BGZF `.vcf.gz` (with the
@@ -22,6 +25,7 @@ use noodles::core::Position;
 use noodles::csi::binning_index::index::reference_sequence::bin::Chunk;
 use noodles::tabix;
 use rgatk_java::jformat::{vcf_format_double, vcf_format_qual};
+use tempfile::NamedTempFile;
 
 use crate::error::HcError;
 use crate::variant::{InfoValue, VariantContext};
@@ -125,6 +129,15 @@ impl VcfHeader {
         self.lines
             .retain(|l| declared_id(l, "INFO").as_deref() != Some(id));
         self.info_ids.remove(id);
+        self
+    }
+
+    /// The header without the tool's default lines, `##GATKCommandLine` and `##source`, as GATK
+    /// writes it with `--add-output-vcf-command-line false`
+    /// (`GATKTool.getDefaultToolVCFHeaderLines`).
+    pub fn without_tool_lines(mut self) -> VcfHeader {
+        self.lines
+            .retain(|l| !l.starts_with("##GATKCommandLine=") && !l.starts_with("##source="));
         self
     }
 
@@ -301,22 +314,151 @@ fn encode_genotype(vc: &VariantContext, s: &mut String) -> Result<(), HcError> {
     Ok(())
 }
 
+/// How the output is written, by the `-O` file name (see [`output_kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    /// Plain VCF text.
+    Vcf,
+    /// BGZF-compressed VCF (with a `.tbi` unless the index is turned off).
+    Bgzf,
+}
+
+/// The output type for an `-O` path as htsjdk and GATK decide it. Port of htsjdk
+/// `VariantContextWriterBuilder.determineOutputTypeFromFile` (lines 527-534: a name ending in
+/// `.bcf` is BCF, checked first and case-sensitively; then a block-compressed extension,
+/// `IOUtil.hasBlockCompressedExtension`, which compares the lower-cased name with
+/// `FileExtensions.BLOCK_COMPRESSED` = `.gz`, `.gzip`, `.bgz`, `.bgzf`; then `.vcf`) and of
+/// GATK `GATKVariantContextUtils.createVCFWriter` (lines 106-114: any other name is written as
+/// plain VCF, with a warning). BCF is not written by rgatk.
+pub fn output_kind(path: &Path) -> Result<OutputKind, HcError> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.ends_with(".bcf") {
+        return Err(HcError::Usage(
+            "BCF output is not supported by rgatk; use .vcf or .vcf.gz".to_owned(),
+        ));
+    }
+    let lower = name.to_lowercase();
+    if [".gz", ".gzip", ".bgz", ".bgzf"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        Ok(OutputKind::Bgzf)
+    } else {
+        Ok(OutputKind::Vcf)
+    }
+}
+
+/// `java.util.Date.toString()` (`EEE MMM dd HH:mm:ss zzz yyyy`, English names, the zone's
+/// abbreviation) for `unix_seconds` in the process's default time zone (`TZ`, else the system
+/// zone, as the JVM picks it; UTC when neither is usable), as `rgatk-markdup` does for `@RG DT`.
+pub fn java_date_string(unix_seconds: i64) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    java_date_string_in(unix_seconds, tz)
+}
+
+/// [`java_date_string`] in `tz`.
+pub fn java_date_string_in(unix_seconds: i64, tz: jiff::tz::TimeZone) -> String {
+    let Ok(ts) = jiff::Timestamp::from_second(unix_seconds) else {
+        return String::new();
+    };
+    let dt = tz.to_datetime(ts);
+    let info = tz.to_offset_info(ts);
+    format!(
+        "{} {} {}",
+        dt.strftime("%a %b %d %H:%M:%S"),
+        info.abbreviation(),
+        dt.strftime("%Y")
+    )
+}
+
+/// The `##GATKCommandLine` header line for `command_line`, dated `date` (a
+/// [`java_date_string`]): `##GATKCommandLine=<ID=HaplotypeCaller,CommandLine="<command_line>",
+/// Version="rgatk <version>",Date="<date>">`; empty when `command_line` is (the header then has
+/// no such line). Double quotes in the command line are escaped as htsjdk's
+/// `VCFHeaderLine.escapeQuotes` does.
+pub fn gatk_command_line_header(command_line: &str, date: &str) -> String {
+    if command_line.is_empty() {
+        return String::new();
+    }
+    let mut escaped = String::with_capacity(command_line.len());
+    let mut prev = ' ';
+    for c in command_line.chars() {
+        if c == '"' && prev != '\\' {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+        prev = c;
+    }
+    format!(
+        "##GATKCommandLine=<ID=HaplotypeCaller,CommandLine=\"{escaped}\",Version=\"rgatk {}\",\
+         Date=\"{date}\">",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// [`gatk_command_line_header`] dated now.
+pub fn gatk_command_line_header_now(command_line: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    gatk_command_line_header(command_line, &java_date_string(now))
+}
+
+/// A new, uniquely named temporary file in `path`'s directory (`.<name>.XXXXXX.tmp`), removed
+/// when dropped unless persisted (the pattern of rgatk-markdup's `temp_beside`). A user's
+/// existing files are never touched. On Unix it gets the permissions a plain new file would
+/// (0o666 minus the umask), not tempfile's 0o600.
+fn temp_beside(path: &Path) -> Result<NamedTempFile, HcError> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prefix = format!(".{name}.");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    builder.tempfile_in(dir).map_err(|e| io_err(path, e))
+}
+
 enum Sink {
     Plain(BufWriter<File>),
     Bgzf {
-        writer: bgzf::io::Writer<File>,
+        writer: Box<bgzf::io::Writer<File>>,
         indexer: Box<tabix::index::Indexer>,
-        index_path: PathBuf,
+        /// The final `.tbi` path and its temporary file; `None` with the index turned off.
+        index: Option<(PathBuf, NamedTempFile)>,
     },
 }
 
-/// Writes a VCF: plain text for a path not ending in `.gz`, otherwise BGZF with the `.tbi`
-/// tabix index written beside it by [`VcfWriter::finish`] (GATK's default
-/// `--create-output-variant-index`; GATK's Tribble `.idx` for plain `.vcf` is not written).
+/// Writes a VCF to a hidden temporary file beside `path` (`.<name>.XXXXXX.tmp`); [`finish`]
+/// moves it (and the index) into place, so an existing output is replaced only by a complete one
+/// and a failed, cancelled or panicking run leaves nothing behind (dropping the writer removes
+/// the temporary files). An `-O` that exists and is not a regular file (`/dev/stdout`, a named
+/// pipe) cannot be replaced by a rename and is written directly.
+///
+/// The type follows the name ([`output_kind`]): plain text, or BGZF with the `.tbi` tabix index
+/// GATK's `--create-output-variant-index` writes beside it (`<output>.tbi`). GATK's Tribble
+/// `.idx` for a plain `.vcf` is not written.
+///
+/// [`finish`]: VcfWriter::finish
 pub struct VcfWriter {
     path: PathBuf,
     header: VcfHeader,
     sink: Sink,
+    /// The temporary file to move into place; `None` when `path` is not a regular file (a
+    /// device or pipe such as `/dev/stdout`), which is written directly.
+    tmp: Option<NamedTempFile>,
 }
 
 fn io_err(path: &Path, source: std::io::Error) -> HcError {
@@ -327,33 +469,67 @@ fn io_err(path: &Path, source: std::io::Error) -> HcError {
 }
 
 impl VcfWriter {
-    /// Creates the file and writes the header.
+    /// Creates the temporary file and writes the header; BGZF output gets its index.
     pub fn create(path: &Path, header: VcfHeader) -> Result<VcfWriter, HcError> {
-        let file = File::create(path).map_err(|e| io_err(path, e))?;
-        let text = header.text();
-        let sink = if path.extension().is_some_and(|e| e == "gz") {
-            let mut writer = bgzf::io::Writer::new(file);
-            writer
-                .write_all(text.as_bytes())
+        VcfWriter::create_with(path, header, true)
+    }
+
+    /// [`VcfWriter::create`], with `create_index` false for no `.tbi`
+    /// (`--create-output-variant-index false`).
+    pub fn create_with(
+        path: &Path,
+        header: VcfHeader,
+        create_index: bool,
+    ) -> Result<VcfWriter, HcError> {
+        let kind = output_kind(path)?;
+        let direct = std::fs::metadata(path).is_ok_and(|m| !m.is_file());
+        let (tmp, file) = if direct {
+            let file = File::options()
+                .write(true)
+                .open(path)
                 .map_err(|e| io_err(path, e))?;
-            let mut name = path.as_os_str().to_owned();
-            name.push(".tbi");
-            let mut indexer = Box::<tabix::index::Indexer>::default();
-            indexer.set_header(noodles::csi::binning_index::index::header::Builder::vcf().build());
-            Sink::Bgzf {
-                writer,
-                indexer,
-                index_path: PathBuf::from(name),
-            }
+            (None, file)
         } else {
-            let mut w = BufWriter::new(file);
-            w.write_all(text.as_bytes()).map_err(|e| io_err(path, e))?;
-            Sink::Plain(w)
+            let tmp = temp_beside(path)?;
+            let file = tmp.reopen().map_err(|e| io_err(path, e))?;
+            (Some(tmp), file)
+        };
+        let text = header.text();
+        let sink = match kind {
+            OutputKind::Bgzf => {
+                let mut writer = Box::new(bgzf::io::Writer::new(file));
+                writer
+                    .write_all(text.as_bytes())
+                    .map_err(|e| io_err(path, e))?;
+                let mut indexer = Box::<tabix::index::Indexer>::default();
+                indexer
+                    .set_header(noodles::csi::binning_index::index::header::Builder::vcf().build());
+                let index = if create_index {
+                    let mut name = path.as_os_str().to_owned();
+                    name.push(".tbi");
+                    let index_path = PathBuf::from(name);
+                    let tmp_index = temp_beside(&index_path)?;
+                    Some((index_path, tmp_index))
+                } else {
+                    None
+                };
+                Sink::Bgzf {
+                    writer,
+                    indexer,
+                    index,
+                }
+            }
+            OutputKind::Vcf => {
+                let mut w = BufWriter::new(file);
+                w.write_all(text.as_bytes()).map_err(|e| io_err(path, e))?;
+                Sink::Plain(w)
+            }
         };
         Ok(VcfWriter {
             path: path.to_owned(),
             header,
             sink,
+            tmp,
         })
     }
 
@@ -411,18 +587,48 @@ impl VcfWriter {
         }
     }
 
-    /// Flushes the file; for BGZF writes the EOF block and the `.tbi`.
+    /// Completes the file (for BGZF the EOF block and the `.tbi`) and moves it into place: the
+    /// index first, the VCF last.
     pub fn finish(self) -> Result<(), HcError> {
-        match self.sink {
-            Sink::Plain(mut w) => w.flush().map_err(|e| io_err(&self.path, e)),
+        let VcfWriter {
+            path, sink, tmp, ..
+        } = self;
+        let index = match sink {
+            Sink::Plain(mut w) => {
+                w.flush().map_err(|e| io_err(&path, e))?;
+                None
+            }
             Sink::Bgzf {
                 writer,
                 indexer,
-                index_path,
+                index,
             } => {
-                writer.finish().map_err(|e| io_err(&self.path, e))?;
-                tabix::fs::write(&index_path, &indexer.build()).map_err(|e| io_err(&index_path, e))
+                (*writer).finish().map_err(|e| io_err(&path, e))?;
+                match index {
+                    Some((index_path, tmp_index)) => {
+                        tabix::fs::write(tmp_index.path(), &indexer.build())
+                            .map_err(|e| io_err(&index_path, e))?;
+                        Some((index_path, tmp_index))
+                    }
+                    None => None,
+                }
+            }
+        };
+        let mut moved_index = None;
+        if let Some((index_path, tmp_index)) = index {
+            tmp_index
+                .persist(&index_path)
+                .map_err(|e| io_err(&index_path, e.error))?;
+            moved_index = Some(index_path);
+        }
+        if let Some(tmp) = tmp {
+            if let Err(e) = tmp.persist(&path) {
+                if let Some(p) = moved_index {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(io_err(&path, e.error));
             }
         }
+        Ok(())
     }
 }

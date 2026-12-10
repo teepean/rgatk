@@ -26,9 +26,13 @@
 //!    `getAsPLs`);
 //! 7. the annotation likelihoods (`prepareReadAlleleLikelihoodsForAnnotation`): the genotyping
 //!    likelihoods plus the reads `filterNonPassingReads` removed that overlap the widened site, at
-//!    likelihood 0. GATK builds them only for a call (`calculateGenotypes` non-null) and they do not
-//!    depend on the call in normal mode (no contamination, no `<NON_REF>`), so they are built for
-//!    every event here.
+//!    likelihood 0. GATK builds them only for a call (`calculateGenotypes` non-null); they do not
+//!    depend on the call in normal mode (no contamination, no `<NON_REF>`), so each event keeps
+//!    the overlapping filtered reads and [`EventCall::annotation_likelihoods`] builds them when a
+//!    call is annotated.
+//!
+//! The reads are shared (`Arc<HcRead>`) throughout: an event's likelihoods hold pointers to the
+//! realigned reads, never copies.
 //!
 //! Normal-mode simplifications (each a GATK default): no given alleles, no reference confidence,
 //! `--max-mnp-distance` 0, spanning events genotyped, no DRAGstr, no contamination, no bamout, no
@@ -41,6 +45,7 @@
 //! [`crate::likelihoods`]), as in GATK.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use rgatk_java::jcompare::double_compare;
 use rgatk_java::priority_queue::JavaPriorityQueue;
@@ -93,12 +98,23 @@ pub struct EventCall {
     /// The read likelihoods marginalised to `merged.alleles`, only reads overlapping
     /// `relevant_overlap` retained (the evidence is the realigned reads).
     pub read_likelihoods: AlleleLikelihoods<Allele>,
-    /// `read_likelihoods` plus the MQ-filtered reads overlapping `relevant_overlap` at
-    /// likelihood 0 (appended after the genotyping reads), for the annotations.
-    pub annotation_likelihoods: AlleleLikelihoods<Allele>,
+    /// The MQ-filtered reads (`TrimmedAssembly::filtered_reads`) overlapping `relevant_overlap`
+    /// (`Locatable.overlaps`, read → target), in their order: what
+    /// [`EventCall::annotation_likelihoods`] adds.
+    pub overlapping_filtered_reads: Vec<Arc<HcRead>>,
 }
 
 impl EventCall {
+    /// `prepareReadAlleleLikelihoodsForAnnotation` for this event's call: `read_likelihoods`
+    /// (the same collection, so sharing its filtered evidence) with
+    /// `overlapping_filtered_reads` added at likelihood 0 after the genotyping reads (equal
+    /// reads once). Built on demand, as GATK builds it only for a call; reads are shared.
+    pub fn annotation_likelihoods(&self) -> AlleleLikelihoods<Allele> {
+        let mut annotation_likelihoods = self.read_likelihoods.shared_copy();
+        annotation_likelihoods.add_evidence(&self.overlapping_filtered_reads, 0.0);
+        annotation_likelihoods
+    }
+
     /// The context `calculateGenotypes` receives: `merged` with a no-call genotype of `ploidy`
     /// alleles carrying the PLs.
     pub fn vc_with_genotype(&self, ploidy: usize) -> VariantContext {
@@ -112,7 +128,7 @@ impl EventCall {
 pub fn genotype_region_events(
     trimmed: &TrimmedAssembly,
     likelihoods: &AlleleLikelihoods<usize>,
-    realigned: &[HcRead],
+    realigned: &[Arc<HcRead>],
     full_ref: &[u8],
     ref_loc: (i32, i32),
     ploidy: usize,
@@ -128,6 +144,31 @@ pub fn genotype_region_events(
     )
 }
 
+/// [`genotype_region_events_in_order`], its first event error returned as the error.
+pub fn genotype_region_events_with_max_genotype_count(
+    trimmed: &TrimmedAssembly,
+    likelihoods: &AlleleLikelihoods<usize>,
+    realigned: &[Arc<HcRead>],
+    full_ref: &[u8],
+    ref_loc: (i32, i32),
+    ploidy: usize,
+    max_genotype_count: i32,
+) -> Result<Vec<EventCall>, HcError> {
+    let (calls, failed) = genotype_region_events_in_order(
+        trimmed,
+        likelihoods,
+        realigned,
+        full_ref,
+        ref_loc,
+        ploidy,
+        max_genotype_count,
+    )?;
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(calls),
+    }
+}
+
 /// `assignGenotypeLikelihoods` up to `calculateGenotypes` (see the module documentation).
 ///
 /// - `trimmed`: the region for genotyping; its `span` is the active window, its `haplotypes`
@@ -140,16 +181,20 @@ pub fn genotype_region_events(
 ///   (`getFullReferenceWithPadding`, `getPaddedReferenceLoc`). The location is padded by 500
 ///   bases and clipped only at the contig end, so it also clips the read overlap to the contig.
 ///
-/// GATK's argument checks and its exceptions on the way are errors.
-pub fn genotype_region_events_with_max_genotype_count(
+/// GATK's argument checks and its exceptions before the event loop are errors. GATK runs the
+/// rest of each event (`calculateGenotypes`, the annotations) inside the same loop, so an
+/// exception at an event comes after everything of the events before it: the events genotyped
+/// before the first failing one are returned with that event's error, for the caller to raise
+/// in its place ([`crate::call_region::PendingRecord::Failed`]).
+pub fn genotype_region_events_in_order(
     trimmed: &TrimmedAssembly,
     likelihoods: &AlleleLikelihoods<usize>,
-    realigned: &[HcRead],
+    realigned: &[Arc<HcRead>],
     full_ref: &[u8],
     ref_loc: (i32, i32),
     ploidy: usize,
     max_genotype_count: i32,
-) -> Result<Vec<EventCall>, HcError> {
+) -> Result<(Vec<EventCall>, Option<HcError>), HcError> {
     // sanity check input arguments
     if likelihoods.alleles.is_empty() {
         return Err(err("haplotypes input should be non-empty and non-null"));
@@ -195,69 +240,96 @@ pub fn genotype_region_events_with_max_genotype_count(
         if loc < window.0 || loc > window.1 {
             continue;
         }
-        let events_at_loc = variants_from_active_haplotypes(loc, &maps);
-        let ref_allele = Allele::create(&[full_ref[(loc - ref_loc.0) as usize]], true)?;
-        let replaced = replace_span_dels(events_at_loc, &ref_allele, loc);
-        let Some(merged) = simple_merge(&replaced)? else {
-            continue;
-        };
-        let merged_allele_count_before_trimming = merged.alleles.len();
-        let mut mapper = create_allele_mapper(&merged, loc, &maps)?;
-
-        let practical = match practical_allele_count {
-            Some(p) => p,
-            None => {
-                let p = compute_max_acceptable_allele_count(ploidy, max_genotype_count)?;
-                practical_allele_count = Some(p);
-                p
-            }
-        };
-        let merged =
-            remove_alt_alleles_if_too_many_genotypes(&mut mapper, merged, practical, &haplotypes)?;
-
-        let mut read_likelihoods = likelihoods.marginalize(&mapper)?;
-        read_likelihoods.change_evidence(realigned.to_vec())?;
-        let overlap = (
-            (merged.start - INFORMATIVE_READ_OVERLAP_MARGIN).max(1),
-            (merged.end + INFORMATIVE_READ_OVERLAP_MARGIN).min(ref_loc.1),
-        );
-        // the comparison is made in target -> read order (SimpleInterval.overlaps)
-        read_likelihoods.retain_evidence(|r| interval_overlaps_read(overlap, r));
-
-        let gls = compute_log10_genotype_likelihoods(ploidy, &read_likelihoods)?;
-        let pls = pls_from_log10(&gls);
-
-        // prepareReadAlleleLikelihoodsForAnnotation: the same collection (here a copy sharing
-        // the filtered evidence, as GATK's is that object) with the overlapping filtered reads
-        // (Locatable.overlaps, read -> target) added at 0
-        let identity: Vec<(Allele, Vec<usize>)> = read_likelihoods
-            .alleles
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (a.clone(), vec![i]))
-            .collect();
-        let mut annotation_likelihoods = read_likelihoods.marginalize(&identity)?;
-        let overlapping_filtered: Vec<HcRead> = trimmed
-            .filtered_reads
-            .iter()
-            .filter(|r| !r.is_unmapped() && coord_overlaps(r.start, r.end, overlap.0, overlap.1))
-            .cloned()
-            .collect();
-        annotation_likelihoods.add_evidence(&overlapping_filtered, 0.0);
-
-        calls.push(EventCall {
+        let event = genotype_event(
             loc,
-            merged,
-            merged_allele_count_before_trimming,
-            allele_mapper: mapper,
-            relevant_overlap: overlap,
-            gls,
-            pls,
-            read_likelihoods,
-            annotation_likelihoods,
-        });
+            trimmed,
+            likelihoods,
+            realigned,
+            &maps,
+            &haplotypes,
+            full_ref,
+            ref_loc,
+            ploidy,
+            max_genotype_count,
+            &mut practical_allele_count,
+        );
+        match event {
+            Ok(Some(call)) => calls.push(call),
+            Ok(None) => {}
+            Err(e) => return Ok((calls, Some(e))),
+        }
     }
-    Ok(calls)
+    Ok((calls, None))
+}
+
+/// One event start of [`genotype_region_events_in_order`]: None when the merge leaves no site.
+#[allow(clippy::too_many_arguments)]
+fn genotype_event(
+    loc: i32,
+    trimmed: &TrimmedAssembly,
+    likelihoods: &AlleleLikelihoods<usize>,
+    realigned: &[Arc<HcRead>],
+    maps: &[EventMap],
+    haplotypes: &[&Haplotype],
+    full_ref: &[u8],
+    ref_loc: (i32, i32),
+    ploidy: usize,
+    max_genotype_count: i32,
+    practical_allele_count: &mut Option<usize>,
+) -> Result<Option<EventCall>, HcError> {
+    let events_at_loc = variants_from_active_haplotypes(loc, maps);
+    let ref_allele = Allele::create(&[full_ref[(loc - ref_loc.0) as usize]], true)?;
+    let replaced = replace_span_dels(events_at_loc, &ref_allele, loc);
+    let Some(merged) = simple_merge(&replaced)? else {
+        return Ok(None);
+    };
+    let merged_allele_count_before_trimming = merged.alleles.len();
+    let mut mapper = create_allele_mapper(&merged, loc, maps)?;
+
+    let practical = match *practical_allele_count {
+        Some(p) => p,
+        None => {
+            let p = compute_max_acceptable_allele_count(ploidy, max_genotype_count)?;
+            *practical_allele_count = Some(p);
+            p
+        }
+    };
+    let merged =
+        remove_alt_alleles_if_too_many_genotypes(&mut mapper, merged, practical, haplotypes)?;
+
+    // marginalize, then changeEvidence(realigned) (done before the loop in GATK; the
+    // filtered evidence is untouched by it)
+    let mut read_likelihoods = likelihoods.marginalize_with_evidence(&mapper, realigned)?;
+    let overlap = (
+        (merged.start - INFORMATIVE_READ_OVERLAP_MARGIN).max(1),
+        (merged.end + INFORMATIVE_READ_OVERLAP_MARGIN).min(ref_loc.1),
+    );
+    // the comparison is made in target -> read order (SimpleInterval.overlaps)
+    read_likelihoods.retain_evidence(|r| interval_overlaps_read(overlap, r));
+
+    let gls = compute_log10_genotype_likelihoods(ploidy, &read_likelihoods)?;
+    let pls = pls_from_log10(&gls);
+
+    // for prepareReadAlleleLikelihoodsForAnnotation: the overlapping filtered reads
+    // (Locatable.overlaps, read -> target)
+    let overlapping_filtered_reads: Vec<Arc<HcRead>> = trimmed
+        .filtered_reads
+        .iter()
+        .filter(|r| !r.is_unmapped() && coord_overlaps(r.start, r.end, overlap.0, overlap.1))
+        .cloned()
+        .collect();
+
+    Ok(Some(EventCall {
+        loc,
+        merged,
+        merged_allele_count_before_trimming,
+        allele_mapper: mapper,
+        relevant_overlap: overlap,
+        gls,
+        pls,
+        read_likelihoods,
+        overlapping_filtered_reads,
+    }))
 }
 
 /// `SimpleInterval.overlaps(read)`: the read is mapped (has a contig; every read of a region is

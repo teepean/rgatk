@@ -591,10 +591,11 @@ fn gatk_java_options_ignored() {
 #[test]
 fn unported_tool_is_clear_error() {
     let bins = tempfile::tempdir().unwrap();
+    // HaplotypeCaller is implemented now (tests/hc_cli.rs); GATK's other tools are not.
     for (name, tool) in [
-        ("gatk", "HaplotypeCaller"),
+        ("gatk", "GenotypeGVCFs"),
         ("picard", "SortSam"),
-        ("rgatk", "HaplotypeCaller"),
+        ("rgatk", "SelectVariants"),
         ("gatk", "markduplicates"),
     ] {
         let dir = tempfile::tempdir().unwrap();

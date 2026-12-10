@@ -17,6 +17,8 @@
 //! 6. the region reaches genotyping when the trimmed set has variation and reads remain. These
 //!    are the regions whose haplotypes GATK writes to the bamout.
 
+use std::sync::Arc;
+
 use noodles::sam;
 
 use crate::assembler::{assemble_reads, AssemblyResultSet};
@@ -48,10 +50,10 @@ pub struct TrimmedAssembly {
     pub haplotypes: Vec<Haplotype>,
     pub ref_index: usize,
     /// The reads of the trimmed region after stub removal and `filterNonPassingReads`, in
-    /// `ReadCoordinateComparator` order.
-    pub reads: Vec<HcRead>,
+    /// `ReadCoordinateComparator` order (shared with the read likelihoods).
+    pub reads: Vec<Arc<HcRead>>,
     /// The reads `filterNonPassingReads` removed (GATK's `LinkedHashSet`: first of equal reads).
-    pub filtered_reads: Vec<HcRead>,
+    pub filtered_reads: Vec<Arc<HcRead>>,
     /// The trimmed set has variation (`isVariationPresent`) and reads remain: GATK computes
     /// likelihoods, genotypes and writes the bamout haplotypes.
     pub reaches_genotyping: bool,
@@ -61,7 +63,8 @@ pub struct TrimmedAssembly {
 #[derive(Clone, Debug)]
 pub struct RegionAssembly {
     pub span: RegionSpan,
-    /// The assembly result before trimming (`untrimmedAssemblyResult`).
+    /// The assembly result before trimming (`untrimmedAssemblyResult`). Its `region_reads` are
+    /// emptied once trimming has used them (nothing after trimming reads them).
     pub untrimmed: AssemblyResultSet,
     /// `getVariationEvents(0)` of the untrimmed set, in `HAPLOTYPE_EVENT_COMPARATOR` order.
     pub events: Vec<Event>,
@@ -106,11 +109,13 @@ pub fn assemble_region_with(
 /// `region`): the assembled events, trimming and the trimmed region.
 fn finish_region(
     region: &AssemblyRegion,
-    untrimmed: AssemblyResultSet,
+    mut untrimmed: AssemblyResultSet,
 ) -> Result<RegionAssembly, HcError> {
     let events = variation_events(&untrimmed)?;
     let trim = trimmer::trim(region, &events)?;
     let trimmed = trim_assembly(region, &untrimmed, &trim)?;
+    // the trimmed region holds its own (clipped) reads from here on
+    untrimmed.region_reads = Vec::new();
     Ok(RegionAssembly {
         span: region.span,
         untrimmed,
@@ -161,8 +166,8 @@ pub fn trim_assembly(
         padded_span,
         haplotypes,
         ref_index,
-        reads,
-        filtered_reads,
+        reads: reads.into_iter().map(Arc::new).collect(),
+        filtered_reads: filtered_reads.into_iter().map(Arc::new).collect(),
         reaches_genotyping,
     }))
 }

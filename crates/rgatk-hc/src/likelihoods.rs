@@ -9,15 +9,21 @@
 //! element, :1363-1369) write through it. So a per-event `marginalize` + `retain_evidence` shrinks
 //! the filtered evidence of the haplotype likelihoods it came from, and every later event sees
 //! only what earlier events left (`likelihood-genotyping.md` §2.3). Here the one sample's filtered
-//! list is an `Arc<Mutex<Vec<HcRead>>>` cloned by `marginalize`, so writes through either object
-//! are seen by both. Nothing else shares state: `marginalize` copies the evidence and values.
+//! list is an `Arc<Mutex<..>>` cloned by `marginalize`, so writes through either object are seen
+//! by both. Nothing else shares state: `marginalize` copies the values.
+//!
+//! **Reads are shared, never copied.** The evidence and the filtered evidence hold
+//! `Arc<HcRead>`: `marginalize`, `Clone`, `add_evidence` and the filtered list only clone the
+//! pointers, as GATK's lists hold references to the same `GATKRead` objects.
 //!
 //! Not ported (unused in normal mode): `groupEvidence`, `contaminationDownsampling`,
 //! `addMissingAlleles`, `addNonReferenceAllele`/`updateNonRefAlleleLikelihoods`,
 //! `switchToNaturalLog` (the informative threshold is the log10 one), `removeAllelesToSubset`,
-//! `changeAlleles`, and the evidence-to-index cache (an implementation detail; equality lookups
-//! are done directly where GATK's semantics need them).
+//! `changeAlleles`, and the evidence-to-index cache (an implementation detail; `add_evidence`
+//! builds the equivalent read set where it needs it).
 
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rgatk_java::jmath;
@@ -68,14 +74,55 @@ impl BestAllele {
 /// `values[a][r]` is the log10 likelihood of `evidence[r]` given `alleles[a]`; every `values[a]`
 /// has `evidence.len()` entries. The fields are public for reading; change them only through the
 /// methods, which keep the shapes in step.
+///
+/// `Clone` shares the reads (pointer copies) and gives the copy its own filtered list holding
+/// the same reads; only [`AlleleLikelihoods::marginalize`] shares the filtered list itself.
 #[derive(Debug)]
 pub struct AlleleLikelihoods<A> {
     pub alleles: Vec<A>,
     /// `referenceAlleleIndex` (`None` = GATK's `MISSING_INDEX`).
     pub reference_index: Option<usize>,
-    pub evidence: Vec<HcRead>,
+    pub evidence: Vec<Arc<HcRead>>,
     pub values: Vec<Vec<f64>>,
-    filtered: Arc<Mutex<Vec<HcRead>>>,
+    filtered: Arc<Mutex<Vec<Arc<HcRead>>>>,
+}
+
+impl<A: Clone> Clone for AlleleLikelihoods<A> {
+    fn clone(&self) -> Self {
+        AlleleLikelihoods {
+            alleles: self.alleles.clone(),
+            reference_index: self.reference_index,
+            evidence: self.evidence.clone(),
+            values: self.values.clone(),
+            filtered: Arc::new(Mutex::new(self.filtered_evidence())),
+        }
+    }
+}
+
+/// A read as a hash-set key with GATK's read equality (`GATKRead.equals`: every field), hashed on
+/// a subset of the fields that equal reads share.
+struct ReadKey(Arc<HcRead>);
+
+impl PartialEq for ReadKey {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+// Reads compare by `PartialEq`; a read that is not equal to itself (a NaN float tag) is never
+// found in the set, exactly as `Vec::contains` would not find it.
+impl Eq for ReadKey {}
+
+impl Hash for ReadKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let r = &*self.0;
+        r.name.hash(state);
+        r.flags.hash(state);
+        r.contig.hash(state);
+        r.start.hash(state);
+        r.end.hash(state);
+        r.bases.hash(state);
+    }
 }
 
 fn err(msg: impl Into<String>) -> HcError {
@@ -85,8 +132,14 @@ fn err(msg: impl Into<String>) -> HcError {
 impl<A> AlleleLikelihoods<A> {
     /// `new AlleleLikelihoods(samples, alleles, evidenceBySample)`: every likelihood 0, no
     /// filtered evidence. `reference_index` is GATK's `findReferenceAllele` (the first reference
-    /// allele) as the caller knows it.
-    pub fn new(alleles: Vec<A>, reference_index: Option<usize>, evidence: Vec<HcRead>) -> Self {
+    /// allele) as the caller knows it. The evidence is reads or shared reads (`Arc<HcRead>`, kept
+    /// as they are).
+    pub fn new<I>(alleles: Vec<A>, reference_index: Option<usize>, evidence: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Arc<HcRead>>,
+    {
+        let evidence: Vec<Arc<HcRead>> = evidence.into_iter().map(Into::into).collect();
         let values = vec![vec![0.0; evidence.len()]; alleles.len()];
         AlleleLikelihoods {
             alleles,
@@ -98,9 +151,11 @@ impl<A> AlleleLikelihoods<A> {
     }
 
     /// Like [`AlleleLikelihoods::new`] for alleles that carry their reference flag.
-    pub fn with_alleles(alleles: Vec<A>, evidence: Vec<HcRead>) -> Self
+    pub fn with_alleles<I>(alleles: Vec<A>, evidence: I) -> Self
     where
         A: ReferenceFlag,
+        I: IntoIterator,
+        I::Item: Into<Arc<HcRead>>,
     {
         let reference_index = alleles.iter().position(ReferenceFlag::is_reference);
         Self::new(alleles, reference_index, evidence)
@@ -125,15 +180,31 @@ impl<A> AlleleLikelihoods<A> {
         self.values[allele][read] = value;
     }
 
-    fn filtered_lock(&self) -> MutexGuard<'_, Vec<HcRead>> {
+    fn filtered_lock(&self) -> MutexGuard<'_, Vec<Arc<HcRead>>> {
         // a poisoned lock only means another holder panicked; the list itself is intact
         self.filtered.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// `filteredSampleEvidence(0)`: the reads removed as poorly modelled (as the shared list now
     /// stands; see the module documentation).
-    pub fn filtered_evidence(&self) -> Vec<HcRead> {
+    pub fn filtered_evidence(&self) -> Vec<Arc<HcRead>> {
         self.filtered_lock().clone()
+    }
+
+    /// The same collection as a second object sharing its reads **and** its filtered list: what
+    /// an identity [`AlleleLikelihoods::marginalize`] gives (the maximum over one allele is that
+    /// allele's value), for code that holds GATK's one object in two places.
+    pub fn shared_copy(&self) -> Self
+    where
+        A: Clone,
+    {
+        AlleleLikelihoods {
+            alleles: self.alleles.clone(),
+            reference_index: self.reference_index,
+            evidence: self.evidence.clone(),
+            values: self.values.clone(),
+            filtered: Arc::clone(&self.filtered),
+        }
     }
 
     /// The number of reads in [`AlleleLikelihoods::filtered_evidence`].
@@ -142,7 +213,7 @@ impl<A> AlleleLikelihoods<A> {
     }
 
     /// Whether `other` shares this collection's filtered evidence (one came from the other by
-    /// [`AlleleLikelihoods::marginalize`]).
+    /// [`AlleleLikelihoods::marginalize`] or [`AlleleLikelihoods::shared_copy`]).
     pub fn shares_filtered_evidence_with<B>(&self, other: &AlleleLikelihoods<B>) -> bool {
         Arc::ptr_eq(&self.filtered, &other.filtered)
     }
@@ -332,7 +403,7 @@ impl<A> AlleleLikelihoods<A> {
             .collect();
         {
             let mut filtered = self.filtered_lock();
-            filtered.extend(remove.iter().map(|&r| self.evidence[r].clone()));
+            filtered.extend(remove.iter().map(|&r| Arc::clone(&self.evidence[r])));
         }
         self.remove_evidence_by_index(&remove);
         Ok(())
@@ -373,20 +444,26 @@ impl<A> AlleleLikelihoods<A> {
             .collect();
         self.remove_evidence_by_index(&remove);
         let mut filtered = self.filtered_lock();
-        let kept: Vec<HcRead> = filtered.drain(..).filter(|r| predicate(r)).collect();
+        let kept: Vec<Arc<HcRead>> = filtered.drain(..).filter(|r| predicate(r)).collect();
         *filtered = kept;
     }
 
     /// `addEvidence({sample: reads}, initialLikelihood)` (AlleleLikelihoods.java:870-890): each
     /// read not equal to one already in the evidence (nor to an earlier read of `reads`) is
-    /// appended with `initial_likelihood` for every allele.
-    pub fn add_evidence(&mut self, reads: &[HcRead], initial_likelihood: f64) {
+    /// appended with `initial_likelihood` for every allele. The lookup is GATK's evidence-index
+    /// map (`evidenceIndexBySampleIndex`, keyed by read equality) as a hash set.
+    pub fn add_evidence(&mut self, reads: &[Arc<HcRead>], initial_likelihood: f64) {
         if reads.is_empty() {
             return;
         }
+        let mut seen: HashSet<ReadKey> = self
+            .evidence
+            .iter()
+            .map(|r| ReadKey(Arc::clone(r)))
+            .collect();
         for read in reads {
-            if !self.evidence.contains(read) {
-                self.evidence.push(read.clone());
+            if seen.insert(ReadKey(Arc::clone(read))) {
+                self.evidence.push(Arc::clone(read));
             }
         }
         let new_count = self.evidence.len();
@@ -402,7 +479,7 @@ impl<A> AlleleLikelihoods<A> {
     /// so equal reads get the replacement of the last of them. Equal reads have equal likelihoods
     /// and equal realignments, so the positional replacement is the same. A length that is not the
     /// evidence count is an error.
-    pub fn change_evidence(&mut self, replacements: Vec<HcRead>) -> Result<(), HcError> {
+    pub fn change_evidence(&mut self, replacements: Vec<Arc<HcRead>>) -> Result<(), HcError> {
         if replacements.len() != self.evidence.len() {
             return Err(err(format!(
                 "changeEvidence: {} replacements for {} reads",
@@ -418,8 +495,9 @@ impl<A> AlleleLikelihoods<A> {
     /// the alleles `mapping[i].0` in the given order (the map's key order), each read's likelihood
     /// for new allele `i` the `DoubleStream.max()` (Java `Math.max`: NaN wins, −0.0 < 0.0) over
     /// the old alleles `mapping[i].1` (a `BitSet`: duplicates ignored), −∞ when it has none. The
-    /// evidence and values are copies; the filtered evidence is **shared** with `self`. An old
-    /// index out of range is GATK's "missing old allele" `IllegalArgumentException`.
+    /// values are copies, the evidence shares `self`'s reads; the filtered evidence is **shared**
+    /// with `self`. An old index out of range is GATK's "missing old allele"
+    /// `IllegalArgumentException`.
     pub fn marginalize<B>(
         &self,
         mapping: &[(B, Vec<usize>)],
@@ -427,6 +505,28 @@ impl<A> AlleleLikelihoods<A> {
     where
         B: ReferenceFlag + Clone,
     {
+        self.marginalize_with_evidence(mapping, &self.evidence)
+    }
+
+    /// [`AlleleLikelihoods::marginalize`] followed by
+    /// [`AlleleLikelihoods::change_evidence`]`(evidence)`, without first copying `self`'s
+    /// evidence: `evidence[r]` stands for read `r`. A length that is not the evidence count is an
+    /// error.
+    pub fn marginalize_with_evidence<B>(
+        &self,
+        mapping: &[(B, Vec<usize>)],
+        evidence: &[Arc<HcRead>],
+    ) -> Result<AlleleLikelihoods<B>, HcError>
+    where
+        B: ReferenceFlag + Clone,
+    {
+        if evidence.len() != self.evidence.len() {
+            return Err(err(format!(
+                "changeEvidence: {} replacements for {} reads",
+                evidence.len(),
+                self.evidence.len()
+            )));
+        }
         let old_count = self.alleles.len();
         let mut values = Vec::with_capacity(mapping.len());
         for (_, old) in mapping {
@@ -456,7 +556,7 @@ impl<A> AlleleLikelihoods<A> {
         Ok(AlleleLikelihoods {
             alleles,
             reference_index,
-            evidence: self.evidence.clone(),
+            evidence: evidence.to_vec(),
             values,
             filtered: Arc::clone(&self.filtered),
         })

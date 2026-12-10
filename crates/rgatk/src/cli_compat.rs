@@ -1,3 +1,8 @@
+// Ported from Barclay 5.0.0 Argument.java (suppressFileExpansion) and others (BSD 3-Clause, see
+// NOTICE) and GATK 4.6.2.0 GATKReadFilterPluginDescriptor.java, GATKAnnotationPluginDescriptor.java
+// (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE).
+// Changes: translated to Rust by rgatk contributors, 2026.
+
 //! GATK / Picard command-line compatibility: invocation name, tool split and a normaliser that
 //! turns any command line GATK 4.6.2.0 or Picard 3.4.0 accepts into canonical `--LONG value`
 //! pairs for clap.
@@ -9,6 +14,9 @@
 //! Picard oracles (tests/fixtures/cli/spellings.tsv, tests/golden/cli/spellings.exit.tsv).
 //!
 //! # Which parser
+//! GATK's own tools (HaplotypeCaller) always use Barclay's parser
+//! (gatk/src/main/java/org/broadinstitute/hellbender/cmdline/CommandLineProgram.java, `parseArgs`;
+//! [`normalize_gatk_tool`]). For Picard tools (MarkDuplicates, [`normalize`]),
 //! Picard picks the legacy parser iff some argument does not start with `-` and contains `=`,
 //! and no argument starts with `-`; a mixed line is Barclay syntax
 //! (`P/CommandLineSyntaxTranslater.java:23-40`, `P/CommandLineProgram.java:392-403`). GATK runs
@@ -40,10 +48,12 @@
 //! - A scalar given twice (including a boolean, and including once from an arguments file) is an
 //!   error (`:351-354`); a list may repeat.
 //! - Positional arguments (any token not starting with `-`, a lone `-`, everything after `--`)
-//!   are an error: MarkDuplicates defines none (`propagateParsedValues`, `:504-511`).
+//!   are an error: neither MarkDuplicates nor HaplotypeCaller defines any (`propagateParsedValues`,
+//!   `:504-511`).
 //! - A list value ending in `.list` or `.args` is replaced by that file's lines, trimmed, without
 //!   blank lines and lines starting with `#` (`:53-56`, `expandFromExpansionFile` `:638-655`,
-//!   `loadCollectionListFile` `:664-682`).
+//!   `loadCollectionListFile` `:664-682`), unless the argument sets `suppressFileExpansion`
+//!   (`B/Argument.java`; GATK's `-L`/`-XL`, whose `.list` files `IntervalUtils` reads itself).
 //! - `--help`/`-h` and `--version` (value-less or a true boolean) win once the line parses
 //!   (`parseArguments` `:139-170`, `isSpecialFlagSet` `:561-568`); `--showHidden` only changes
 //!   the help text.
@@ -137,7 +147,7 @@ pub fn split_tool(argv: Vec<OsString>) -> Result<ToolCall, CliError> {
     }
     let Some(first) = rest.first() else {
         return Err(CliError::Usage(
-            "no tool name given (rgatk implements MarkDuplicates)".to_string(),
+            "no tool name given (rgatk implements MarkDuplicates and HaplotypeCaller)".to_string(),
         ));
     };
     match first.to_string_lossy().as_ref() {
@@ -191,7 +201,7 @@ pub fn option_tokens(args: &[OsString], table: &[OptionSpec], long: &str) -> Vec
             }
             i = end;
         }
-    } else if let Ok(spans) = barclay_scan(args, table) {
+    } else if let Ok(spans) = barclay_scan(args, &Rules::picard(table)) {
         for (e, span) in spans {
             if table[e.spec].long == long {
                 out.extend(span);
@@ -262,7 +272,9 @@ impl OptionSpec {
 }
 
 /// Two values of one option are the same to Java: equal text, or numbers equal once parsed
-/// (`+100` is the `Integer` 100; GATK prints parsed numbers).
+/// (`+100` is the `Integer` 100; GATK prints parsed numbers). `b` is the value as Java prints
+/// it: an integer `b` is an integer option's, which `a` must spell as an integer (`1.0` is no
+/// `Integer`); otherwise `b` is a `Double`'s (Java prints `30.0`), which `30` equals.
 pub fn same_value(a: &OsStr, b: &str) -> bool {
     let Some(a) = a.to_str() else {
         return false;
@@ -270,10 +282,8 @@ pub fn same_value(a: &OsStr, b: &str) -> bool {
     if a == b {
         return true;
     }
-    match (a.parse::<i64>(), b.parse::<i64>()) {
-        (Ok(x), Ok(y)) => return x == y,
-        (Ok(_), _) | (_, Ok(_)) => return false,
-        _ => {}
+    if let Ok(y) = b.parse::<i64>() {
+        return a.parse::<i64>() == Ok(y);
     }
     matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
 }
@@ -368,12 +378,90 @@ pub fn check_mutex(pairs: &[OsString], mutex: &[(&str, &str)]) -> Result<(), Cli
     }
 }
 
-/// Normalises a tool's arguments (after the tool name) to `--LONG value` pairs in effective
-/// order: a `Flag` always with an explicit `true`/`false`, a `List` repeated once per value, a
-/// scalar `null` as `null`. Arguments files are expanded and the legacy or Barclay syntax is
-/// chosen by Picard's rule (module docs).
+/// GATK's plugin arguments (read filter and annotation arguments): one given, at any value, while
+/// its plugin (`dependents`: argument, plugin) is not among `enabled` is a usage error, as GATK's
+/// "Argument ... is only valid when the argument ... is specified"
+/// (gatk/.../cmdline/GATKPlugin/GATKReadFilterPluginDescriptor.java:170-185,
+/// GATKAnnotationPluginDescriptor.java:279-297).
+pub fn check_plugin_arguments(
+    pairs: &[OsString],
+    dependents: &[(&str, &str)],
+    enabled: &[&str],
+    tool: &str,
+) -> Result<(), CliError> {
+    for p in pairs.chunks(2) {
+        let long = p[0]
+            .to_str()
+            .and_then(|f| f.strip_prefix("--"))
+            .unwrap_or("");
+        if let Some((_, plugin)) = dependents
+            .iter()
+            .find(|(a, p)| *a == long && !enabled.contains(p))
+        {
+            return Err(CliError::Usage(format!(
+                "--{long} is only valid when {plugin} is enabled; rgatk {tool} runs only its \
+                 default read filters and annotations"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Normalises a Picard tool's (MarkDuplicates') arguments (after the tool name) to `--LONG
+/// value` pairs in effective order: a `Flag` always with an explicit `true`/`false`, a `List`
+/// repeated once per value, a scalar `null` as `null`. Arguments files are expanded and the
+/// legacy or Barclay syntax is chosen by Picard's rule (module docs).
 pub fn normalize(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<OsString>, CliError> {
-    let entries = if is_legacy_style(args) {
+    normalize_with(args, &Rules::picard(table))
+}
+
+/// [`normalize`] for a GATK tool (`tool`, for messages): Barclay syntax only (a `NAME=value`
+/// token is a positional argument), and the `List` options named in `no_file_expansion` keep
+/// `.list`/`.args` values as they are (Barclay's `suppressFileExpansion`).
+pub fn normalize_gatk_tool(
+    args: &[OsString],
+    table: &[OptionSpec],
+    tool: &str,
+    no_file_expansion: &[&str],
+) -> Result<Vec<OsString>, CliError> {
+    normalize_with(
+        args,
+        &Rules {
+            table,
+            tool,
+            legacy: false,
+            no_file_expansion,
+        },
+    )
+}
+
+/// How one tool's arguments are parsed.
+#[derive(Debug, Clone, Copy)]
+struct Rules<'a> {
+    table: &'a [OptionSpec],
+    /// The tool, for messages.
+    tool: &'a str,
+    /// Picard's rule may pick the legacy `NAME=value` parser (Picard tools only).
+    legacy: bool,
+    /// `List` options whose values are never expanded as collection list files.
+    no_file_expansion: &'a [&'a str],
+}
+
+impl<'a> Rules<'a> {
+    /// MarkDuplicates': Picard's parser choice, every list expanded.
+    fn picard(table: &'a [OptionSpec]) -> Self {
+        Rules {
+            table,
+            tool: "MarkDuplicates",
+            legacy: true,
+            no_file_expansion: &[],
+        }
+    }
+}
+
+fn normalize_with(args: &[OsString], rules: &Rules<'_>) -> Result<Vec<OsString>, CliError> {
+    let table = rules.table;
+    let entries = if rules.legacy && is_legacy_style(args) {
         let mut p = Legacy {
             table,
             entries: Vec::new(),
@@ -383,7 +471,7 @@ pub fn normalize(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<OsString
         p.parse_line(args)?;
         p.entries
     } else {
-        barclay(args.to_vec(), table)?
+        barclay(args.to_vec(), rules)?
     };
     let mut out = Vec::with_capacity(entries.len() * 2);
     for e in entries {
@@ -461,10 +549,11 @@ fn strict_bool(v: &OsStr) -> Option<&'static str> {
 
 /// Port of barclay/.../CommandLineArgumentParser.java:139-170 (parseArguments): parse, stop for
 /// help/version, put newly named arguments files' tokens in front and parse again.
-fn barclay(mut args: Vec<OsString>, table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
+fn barclay(mut args: Vec<OsString>, rules: &Rules<'_>) -> Result<Vec<Entry>, CliError> {
+    let table = rules.table;
     let mut loaded: Vec<OsString> = Vec::new();
     let tokens = loop {
-        let tokens = barclay_tokens(&args, table)?;
+        let tokens = barclay_tokens(&args, rules)?;
         let special_true = |name: &str| {
             tokens.iter().any(|e| {
                 table[e.spec].long == name && e.value.as_deref() == Some(OsStr::new("true"))
@@ -499,7 +588,7 @@ fn barclay(mut args: Vec<OsString>, table: &[OptionSpec]) -> Result<Vec<Entry>, 
         new_args.append(&mut args);
         args = new_args;
     };
-    barclay_values(tokens, table)
+    barclay_values(tokens, rules)
 }
 
 /// Port of barclay/.../CommandLineArgumentParser.java:695-708 (loadArgumentsFile).
@@ -514,8 +603,8 @@ fn load_arguments_file(path: &OsStr) -> Result<Vec<OsString>, CliError> {
 }
 
 /// Tokens → entries with raw values (jopt-simple's view), positional arguments refused.
-fn barclay_tokens(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
-    Ok(barclay_scan(args, table)?
+fn barclay_tokens(args: &[OsString], rules: &Rules<'_>) -> Result<Vec<Entry>, CliError> {
+    Ok(barclay_scan(args, rules)?
         .into_iter()
         .map(|(e, _)| e)
         .collect())
@@ -524,8 +613,9 @@ fn barclay_tokens(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<Entry>,
 /// `barclay_tokens`, with the tokens each entry was read from.
 fn barclay_scan(
     args: &[OsString],
-    table: &[OptionSpec],
+    rules: &Rules<'_>,
 ) -> Result<Vec<(Entry, std::ops::Range<usize>)>, CliError> {
+    let table = rules.table;
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -536,7 +626,7 @@ fn barclay_scan(
         if b == b"--" {
             // Option terminator: anything after it is positional.
             if let Some(p) = args.get(i) {
-                return Err(positional(p));
+                return Err(positional(p, rules));
             }
             break;
         }
@@ -545,7 +635,7 @@ fn barclay_scan(
         } else if b.len() > 1 && b[0] == b'-' {
             &b[1..]
         } else {
-            return Err(positional(a));
+            return Err(positional(a, rules));
         };
         // SAFETY: split after an ASCII prefix of a valid encoded OsStr.
         let body = unsafe { OsStr::from_encoded_bytes_unchecked(body) };
@@ -598,17 +688,23 @@ fn barclay_scan(
     Ok(out)
 }
 
-fn positional(a: &OsStr) -> CliError {
+fn positional(a: &OsStr, rules: &Rules<'_>) -> CliError {
+    let syntax = if rules.legacy {
+        "--NAME value or NAME=value"
+    } else {
+        "--NAME value"
+    };
     CliError::Usage(format!(
-        "unexpected argument \"{}\": MarkDuplicates takes no positional arguments \
-         (options are --NAME value or NAME=value)",
-        lossy(a)
+        "unexpected argument \"{}\": {} takes no positional arguments (options are {syntax})",
+        lossy(a),
+        rules.tool
     ))
 }
 
 /// Applies Barclay's value rules: specials dropped, a scalar at most once, `null`, and
 /// collection list files (`.list`/`.args`).
-fn barclay_values(tokens: Vec<Entry>, table: &[OptionSpec]) -> Result<Vec<Entry>, CliError> {
+fn barclay_values(tokens: Vec<Entry>, rules: &Rules<'_>) -> Result<Vec<Entry>, CliError> {
+    let table = rules.table;
     let mut out: Vec<Entry> = Vec::new();
     let mut seen = vec![false; table.len()];
     for e in tokens {
@@ -622,7 +718,7 @@ fn barclay_values(tokens: Vec<Entry>, table: &[OptionSpec]) -> Result<Vec<Entry>
             // Port of barclay/.../NamedArgumentDefinition.java:304-339 (setCollectionValues)
             if is_null {
                 out.retain(|x| x.spec != e.spec);
-            } else if is_expansion_file(&v) {
+            } else if is_expansion_file(&v) && !rules.no_file_expansion.contains(&o.long) {
                 for line in load_list_file(&v)? {
                     out.push(Entry {
                         spec: e.spec,
@@ -686,7 +782,7 @@ impl Legacy<'_> {
         while i < args.len() {
             let a = &args[i];
             let Some((k, mut v)) = split_eq(a) else {
-                return Err(positional(a));
+                return Err(positional(a, &Rules::picard(self.table)));
             };
             if v.is_empty() && i + 1 < args.len() {
                 i += 1;
@@ -1019,6 +1115,94 @@ mod tests {
                 "--ASSUME_SORTED cannot be used in conjunction with --ASSUME_SORT_ORDER".into()
             ))
         );
+    }
+
+    #[test]
+    fn numbers_equal_as_java_reads_them() {
+        let same = |a: &str, b: &str| same_value(OsStr::new(a), b);
+        assert!(same("+100", "100") && same("30", "30.0") && same("1.25E-4", "1.25E-4"));
+        assert!(same("0.000125", "1.25E-4") && same("+2.0", "2.0"));
+        assert!(!same("1.0", "1") && !same("1e0", "1") && !same("31", "30.0"));
+        assert!(!same("x", "30.0") && !same("null", "1"));
+    }
+
+    #[test]
+    fn plugin_arguments_need_their_plugin() {
+        let deps = [
+            ("max-clipped-bases", "ExcessiveEndClippedReadFilter"),
+            ("min-mq", "MQ"),
+        ];
+        let check = |v: &[&str]| check_plugin_arguments(&os(v), &deps, &["MQ"], "T");
+        assert_eq!(check(&["--min-mq", "20", "--other", "x"]), Ok(()));
+        match check(&["--other", "x", "--max-clipped-bases", "1000"]) {
+            Err(CliError::Usage(m)) => assert!(
+                m.contains("--max-clipped-bases") && m.contains("ExcessiveEndClippedReadFilter"),
+                "{m}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// GATK tools: Barclay syntax only, and no `.list` expansion for the options named.
+    #[test]
+    fn gatk_tool_syntax() {
+        let t = crate::hc_options::HC_OPTIONS;
+        let norm = |v: &[&str]| {
+            normalize_gatk_tool(&os(v), t, "HaplotypeCaller", &["intervals"]).map(|r| {
+                r.into_iter()
+                    .map(|s| s.into_string().unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        match norm(&["R=ref.fa", "I=in.bam"]) {
+            Err(CliError::Usage(m)) => {
+                assert!(
+                    m.contains("R=ref.fa") && m.contains("HaplotypeCaller"),
+                    "{m}"
+                );
+                assert!(!m.contains("NAME=value"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let d = Dir::new();
+        let list = d.file("x.list", "a.bam\nb.bam\n");
+        assert_eq!(
+            norm(&["-L", &list, "-I", &list, "--sample-ploidy", "1"]).unwrap(),
+            [
+                "--intervals",
+                list.as_str(),
+                "--input",
+                "a.bam",
+                "--input",
+                "b.bam",
+                "--sample-ploidy",
+                "1"
+            ]
+        );
+        assert_eq!(
+            norm(&[
+                "-ploidy",
+                "2",
+                "--L",
+                "chr1",
+                "-AX",
+                "QualByDepth",
+                "--QUIET"
+            ])
+            .unwrap(),
+            [
+                "--sample-ploidy",
+                "2",
+                "--intervals",
+                "chr1",
+                "--annotations-to-exclude",
+                "QualByDepth",
+                "--QUIET",
+                "true"
+            ]
+        );
+        assert_eq!(norm(&["--version"]), Err(CliError::Version));
+        assert_eq!(norm(&["-h"]), Err(CliError::Help));
     }
 
     #[test]

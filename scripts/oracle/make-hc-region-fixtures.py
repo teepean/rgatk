@@ -828,6 +828,36 @@ def handoff(ref, m5):
     write_sam("handoff.sam", asm_header(m5), recs, ASM_ORDER)
 
 
+def lookahead(ref, m5):
+    """GATK's one-locus read look-ahead (IntervalAlignmentContextIterator): when the walker
+    applies region i, the locus iterator has taken in the reads starting at the locus after the
+    one that loaded region i+1, and no further. chrA (~50x, reads every 2 bases): hom SNPs at
+    1000 and 1010 (region 961-1049) and 1700 (region 1663-1737), QD >= 35, so a fix-up draw each
+    (two in the first region: the third draw is a fresh nextGaussian pair, not the cached one).
+    - 961-1049 is applied once 1050-1349 (padded to 1449) is loaded, at locus 1450. Two reads
+      start at 1451 and 71 at 1452 (downsampled to 50); taking in the second read at 1451 pulls
+      the 1452 start through the downsampler. GATK takes in the reads at 1451 first, so the
+      downsampler draws before the 1000 fix-up (pulling only through locus 1450 would draw it
+      after: all three QD values would differ).
+    - 1663-1737 is applied once 1738-2037 (padded to 2137) is loaded, at locus 2138. Three reads
+      start at 2140 and 70 at 2141; taking in the last read at 2140 pulls the 2141 start. GATK
+      has taken in the reads at 2139 only (and peeked at the first one at 2140), so these draws
+      come after the 1700 fix-up (pulling through locus 2140 would draw them first: the 1700 QD
+      would differ)."""
+    a = ref["chrA"]
+    h = Hap(a, {p: ("X", alt_of(a[p - 1])) for p in (1000, 1010, 1700)})
+    recs = tiled("chrA", [h], 850, 2400, 2, 100, "la")
+    for i in range(2):
+        recs.append(single(f"lr{i}", "chrA", h.take(1451, 100), i % 2 == 1))
+    for i in range(70):
+        recs.append(single(f"ld{i:03d}", "chrA", h.take(1452, 100), i % 2 == 1))
+    for i in range(2):
+        recs.append(single(f"lt{i}", "chrA", h.take(2140, 100), i % 2 == 1))
+    for i in range(70):
+        recs.append(single(f"le{i:03d}", "chrA", h.take(2141, 100), i % 2 == 1))
+    write_sam("lookahead.sam", asm_header(m5), recs, ASM_ORDER)
+
+
 def vcf_fixtures(ref, m5):
     deep_qd(ref, m5)
     spandel(ref, m5)
@@ -836,6 +866,31 @@ def vcf_fixtures(ref, m5):
     mq(ref, m5)
     ties(ref, m5)
     handoff(ref, m5)
+    lookahead(ref, m5)
+    failure_fixtures(ref, m5)
+
+
+def failure_fixtures(ref, m5):
+    """Inputs both GATK and rgatk reject (the `fail:` rows of vcf_cases.tsv), 30 reads each.
+    two_samples.sam: read groups rg1 (sample1) and rg2 (sample2), reads from both. partial.sam:
+    the header has no @SQ line for chrB. ghost.sam: an extra @SQ line (ghost, 500) that the
+    reference does not have, with a read on it."""
+    a = ref["chrA"]
+    h = Hap(a, {})
+    recs = tiled("chrA", [h], 300, 600, 10, 100, "fl")
+    hdr = asm_header(m5)
+    two = hdr[:-1] + [RG, "@RG\tID:rg2\tSM:sample2\tPL:ILLUMINA"]
+    rank = {c: i for i, c in enumerate(ASM_ORDER)}
+    recs.sort(key=lambda r: (rank[r.f[2]], r.f[3]))
+    with open(os.path.join(FIX, "two_samples.sam"), "w") as out:
+        out.write("\n".join(two) + "\n")
+        for i, r in enumerate(recs):
+            out.write(r.line().replace("RG:Z:rg1", "RG:Z:rg2" if i % 2 else "RG:Z:rg1") + "\n")
+    partial = [l for l in hdr if not l.startswith("@SQ\tSN:chrB\t")]
+    write_sam("partial.sam", partial, recs, ASM_ORDER)
+    ghost = hdr[:-1] + ["@SQ\tSN:ghost\tLN:500", RG]
+    gread = Rec("ghost0", 0, "ghost", 100, 60, "50M", "A" * 50, "I" * 50)
+    write_sam("ghost.sam", ghost, recs + [gread], ASM_ORDER + ("ghost",))
 
 
 def main():

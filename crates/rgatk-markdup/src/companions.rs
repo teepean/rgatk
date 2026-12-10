@@ -16,7 +16,7 @@ use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram};
 
 use crate::bam_io::BgzfReader;
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelCheck, CancelFlag};
 use crate::error::MarkDupError;
 use crate::output::OutputFormat;
 use crate::reference::Reference;

@@ -107,7 +107,7 @@ fn case_text(result: &Result<Option<RegionAssembly>, HcError>) -> String {
         .iter()
         .map(|r| format!("{}@{}:{}", r.name_str(), r.start, cigar_string(&r.cigar)))
         .collect();
-    let filtered: Vec<String> = t.filtered_reads.iter().map(HcRead::name_str).collect();
+    let filtered: Vec<String> = t.filtered_reads.iter().map(|r| r.name_str()).collect();
     format!(
         "{ev} | {}-{} {}-{} | {} | {} | {} | {} | {}",
         t.span.0,
@@ -278,7 +278,9 @@ fn region_pipeline_matches_gatk() {
         if alt_trimmed.len() < n_alt {
             bump("alternates merged");
         }
-        let clipped = trim_region_reads(&ra.untrimmed.region_reads, t.padded_span).unwrap();
+        // the untrimmed set's region reads are dropped after trimming: finalise them again
+        let region_reads = rgatk_hc::finalize::finalize_region(region).unwrap();
+        let clipped = trim_region_reads(&region_reads, t.padded_span).unwrap();
         if clipped.iter().any(|r| unclipped_read_length(r) < 10) {
             bump("read stubs removed");
         }

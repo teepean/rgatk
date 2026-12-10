@@ -10,7 +10,7 @@ no Java or C library dependency, using every core.
 | Tool | State |
 |---|---|
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
-| `HaplotypeCaller` (normal mode, VCF) | **In progress, not yet a user command.** The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Still to come: threads, the `HaplotypeCaller` command line and whole-genome runs (plan 5); then `-ERC GVCF` and `--flow-mode ADVANCED`. |
+| `HaplotypeCaller` (normal mode, VCF) | **In progress.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Still to come: the whole-genome gate at all thread counts (plan 5); then `-ERC GVCF` and `--flow-mode ADVANCED`. |
 
 What "checked against GATK" means for HaplotypeCaller so far:
 
@@ -38,6 +38,17 @@ What "checked against GATK" means for HaplotypeCaller so far:
     including those at downsampled read starts, where GATK's downsampler and QD fix-up share
     one random generator.
   - See `docs/superpowers/results/2026-12-hc-vcf.md`.
+- **Output files**: the type follows the `-O` name as htsjdk and GATK decide it: `.gz`, `.gzip`,
+  `.bgz`, `.bgzf` give BGZF with a `.tbi`; `.bcf` is refused (rgatk writes no BCF); any other name
+  is plain VCF text (as GATK, which defaults to VCF with a warning). Ruling: GATK also writes a
+  Tribble `.idx` beside a plain `.vcf`; rgatk does not (wgsextract-cli writes `.vcf.gz`). The
+  output is written to a hidden temporary file beside it and moved into place only when the run
+  succeeded, so an error or Ctrl-C leaves no partial file and an existing output (and its `.tbi`)
+  stays (the `.tbi` is moved first; only if the final move of the VCF itself then fails, the new
+  `.tbi` is removed and the earlier one is gone too); an `-O` that exists and is not a regular file (`/dev/stdout`, a pipe) is written directly.
+  With the index off, a `.tbi` left by an earlier run is not touched or removed (as GATK, which
+  just does not write one). Known
+  difference: GATK calls a reads file with several samples; rgatk refuses it (one sample).
 
 Developer tool for the gates (not the final CLI): `rgatk-hc-regions -R ref.fa -I in.cram -L x
 [--sample-ploidy N] [-O out.vcf.gz] [-AX QualByDepth] [--assembly-region-out regions.igv]
@@ -168,6 +179,43 @@ Exit codes:
 | 1 | runtime error (unreadable or invalid input, I/O error, ...); no output written |
 | 2 | usage error (unknown, missing or out-of-scope option or value) |
 | 130 | interrupted by SIGINT, SIGTERM or SIGHUP (the handler cannot tell them apart, so all give 130) |
+
+## Usage (HaplotypeCaller)
+
+Normal mode (VCF output, one sample). The command line wgsextract-cli uses works unchanged with
+`gatk` a symlink to `rgatk` (or with `rgatk` in its place):
+
+    gatk --java-options -Xmx4g HaplotypeCaller -R hs37d5.fa -I sample.cram --read-index sample.cram.crai \
+      -O out.vcf.gz --tmp-dir tmpdir --sample-ploidy 2 -L regions.bed \
+      --native-pair-hmm-threads 4 --native-pair-hmm-use-double-precision true
+
+- **Input**: one coordinate-sorted, indexed BAM or CRAM (`--read-index` when the index is not
+  beside it). **Output**: `-O` ending in `.gz` (also `.gzip`, `.bgz`, `.bgzf`) is BGZF-compressed
+  with a `.tbi` (`--create-output-variant-index false`: none), anything else plain VCF without an
+  index (GATK writes a Tribble `.idx` there); `.bcf` is refused. The records and the header equal
+  GATK's except the `##GATKCommandLine` line (`--add-output-vcf-command-line false` drops it and
+  `##source`, as GATK does).
+- **Options**: GATK syntax (`--name value`, short names such as `-I`, `-L`, `-ploidy`, `-AX`,
+  `--arguments_file`; GATK tools have no Picard `NAME=value` syntax; rgatk also takes
+  `--name=value`). Implemented: `-R`, `-I`, `--read-index`, `-O`, `-L` (repeatable; `contig`,
+  `contig:start-end`, `.bed`, `.intervals`, `.list`, `.interval_list`), `--sample-ploidy`,
+  `-AX QualByDepth`, `--create-output-variant-index`, `--add-output-vcf-command-line`. Accepted
+  with no effect on the output: `--tmp-dir` (must exist, as in GATK), both
+  `--native-pair-hmm-*` options, `--verbosity`, `--QUIET`, `--use-jdk-deflater`,
+  `--use-jdk-inflater`, `--read-validation-stringency`, `--seconds-between-progress-updates`.
+  Every other GATK HaplotypeCaller option is accepted at its default value and refused by name
+  otherwise (`-ERC`, `--flow-mode`, `-bamout`, `--dbsnp`, `--alleles`, `-A`, `-RF`, the
+  Smith-Waterman penalties, ...); a read-filter or annotation argument whose filter or annotation
+  is not one of HaplotypeCaller's defaults is refused, as GATK refuses it. `rgatk
+  HaplotypeCaller --help` lists the options.
+- **Threads**: `--RGATK_THREADS N` (default all cores) runs N region workers besides a reader
+  thread and the writing thread; `1` runs everything on one thread. The VCF records are the same
+  for any count, and the option is left out of `##GATKCommandLine`.
+- **Errors and Ctrl-C**: the VCF is written to a hidden `.<name>.XXXXXX.tmp` beside `-O` and
+  renamed into place on success; on an error or a signal nothing is left behind (except when `-O` is written directly, to a pipe
+  or device, and after a second Ctrl-C, which ends the process at once and can leave the output
+  or temporary files). Exit codes as for
+  MarkDuplicates (0, 1 runtime error, 2 usage error, 130 interrupted).
 
 ## Known differences from GATK (MarkDuplicates)
 

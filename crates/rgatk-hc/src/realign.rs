@@ -12,6 +12,8 @@
 //! GATK's exceptions here (`IllegalArgumentException`, `IllegalStateException`,
 //! `GATKException`, the `NullPointerException` of `Utils.nonNull`) are `HcError::Cigar`.
 
+use std::sync::Arc;
+
 use noodles::sam::alignment::record::data::field::Tag;
 use noodles::sam::alignment::record_buf::data::field::Value;
 
@@ -59,13 +61,14 @@ pub fn haplotype_alignment_tiebreaking_priority(h: &Haplotype) -> f64 {
 /// the reference coordinate of `alignmentStartHapwrtRef == 0`.
 ///
 /// Returned in evidence order, one per read, for `AlleleLikelihoods::change_evidence`; a read
-/// whose Smith-Waterman alignment fails is returned unchanged (GATK maps it to itself).
+/// whose Smith-Waterman alignment fails is returned unchanged (GATK maps it to itself: the same
+/// shared read).
 pub fn realign_reads_to_best_haplotype(
     likelihoods: &AlleleLikelihoods<usize>,
     haplotypes: &[Haplotype],
     ref_haplotype: &Haplotype,
     padded_reference_loc: (i32, i32),
-) -> Result<Vec<HcRead>, HcError> {
+) -> Result<Vec<Arc<HcRead>>, HcError> {
     if let Some(&h) = likelihoods.alleles.iter().find(|&&h| h >= haplotypes.len()) {
         return Err(err(format!(
             "haplotype index {h} out of range for {} haplotypes",
@@ -91,7 +94,7 @@ pub fn realign_reads_to_best_haplotype(
             best.is_informative(),
             &ALIGNMENT_TO_BEST_HAPLOTYPE,
         )?;
-        result.push(realigned.unwrap_or_else(|| original.clone()));
+        result.push(realigned.map_or_else(|| Arc::clone(original), Arc::new));
     }
     Ok(result)
 }
