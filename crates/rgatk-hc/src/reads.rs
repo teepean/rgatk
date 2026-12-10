@@ -444,7 +444,7 @@ impl QueryInterval {
 }
 
 /// htsjdk CoordMath.java:47-50.
-fn coord_overlaps(start: i32, end: i32, start2: i32, end2: i32) -> bool {
+pub(crate) fn coord_overlaps(start: i32, end: i32, start2: i32, end2: i32) -> bool {
     (start2 >= start && start2 <= end)
         || (end2 >= start && end2 <= end)
         || encloses(start2, end2, start, end)

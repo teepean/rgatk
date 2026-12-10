@@ -97,7 +97,7 @@ fn run_case(case: &Case) -> Result<(Vec<u8>, Vec<u8>, AssemblyStats), HcError> {
         &intervals,
         case.ploidy,
         &mut rng,
-        &mut |region| writer.region(&region, &header, &names[region.span.contig]),
+        &mut |region, _| writer.region(&region, &header, &names[region.span.contig]),
     )?;
     let stats = writer.stats().clone();
     drop(writer);

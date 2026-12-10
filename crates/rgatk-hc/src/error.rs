@@ -71,6 +71,11 @@ pub enum HcError {
     /// (`GATKException`, `IllegalArgumentException`, `NullPointerException`, array bounds).
     #[error("{0}")]
     ReadClipping(String),
+    /// A GATK exception from `PairHMM.computeReadLikelihoodGivenHaplotypeLog10` and
+    /// `PairHMMModel.qualToTransProbs` (`IllegalArgumentException` for mismatched array lengths or
+    /// a negative quality, `IllegalStateException` for a result above 0), message reproduced.
+    #[error("{0}")]
+    PairHmm(String),
     /// A GATK `IllegalStateException` from the assembly graphs (`BaseGraph`:
     /// `removePathsNotConnectedToRef` without a reference source or sink, or with several sinks
     /// or sources left; `SeqGraph.simplifyGraph` past 100 rounds; `KBestHaplotypeFinder` when
@@ -90,4 +95,21 @@ pub enum HcError {
     /// or null alleles; htsjdk `Allele.create`: a base other than `ACGTN`), message reproduced.
     #[error("{0}")]
     Event(String),
+    /// A GATK exception from the read likelihoods (`AlleleLikelihoods`: a non-negative
+    /// normalisation cap, no alleles to filter against, a missing old allele in `marginalize`;
+    /// `PairHMMLikelihoodCalculationEngine`: quality arrays of the wrong length), message
+    /// reproduced.
+    #[error("{0}")]
+    Likelihoods(String),
+    /// A GATK `IllegalArgumentException` / `MathArithmeticException` from the genotype
+    /// machinery (`GenotypeAlleleCounts`, `GenotypeIndexCalculator`), message reproduced where
+    /// GATK has one.
+    #[error("{0}")]
+    Genotyping(String),
+    /// An htsjdk `IllegalArgumentException` / `IllegalStateException` from `Allele` or
+    /// `VariantContext` (a bad allele, duplicate or missing reference alleles, a span that is not
+    /// the reference length), or from GATK's merge of the events at a site
+    /// (`GATKVariantContextUtils.simpleMerge`, `determineReferenceAllele`), message reproduced.
+    #[error("{0}")]
+    Variant(String),
 }

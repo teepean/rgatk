@@ -25,6 +25,7 @@
 //! | `new PriorityQueue<>(cmp)` `add` / `addAll` / `poll` / `peek` / `remove(Object)` / iteration order | [`priority_queue::JavaPriorityQueue`]`::new` / `add` / `add_all` / `poll` / `peek` / `remove_first` / `iter` |
 //! | `Stream.max(cmp)` / `Collections.max` (first of equal maxima) | [`priority_queue::stream_max_by`] |
 //! | `Stream.min(cmp)` / `Collections.min` (first of equal minima) | [`priority_queue::stream_min_by`] |
+//! | `Double.compare(a, b)` | [`jcompare::double_compare`] |
 //! | `String.hashCode` | [`string_hash_code`] |
 //! | `Arrays.hashCode(byte[])` | [`arrays_hash_code_bytes`] |
 //! | `Integer.hashCode` / `Long.hashCode` / `Double.hashCode` | [`int_hash_code`] / [`long_hash_code`] / [`double_hash_code`] |
@@ -42,6 +43,7 @@ mod decimal_format;
 mod hash;
 pub mod hash_order;
 mod hash_set_order;
+pub mod jcompare;
 pub mod jformat;
 pub mod jmath;
 pub mod priority_queue;

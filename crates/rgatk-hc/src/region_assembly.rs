@@ -77,6 +77,18 @@ pub fn assemble_region(
     region: &AssemblyRegion,
     header: &sam::Header,
 ) -> Result<Option<RegionAssembly>, HcError> {
+    assemble_region_with(region, header, &mut |_, _| Ok(()))
+}
+
+/// [`assemble_region`] with a hook called after local assembly and before the events and
+/// trimming, as GATK writes its `--debug-assembly-region-state` haplotypes there. The hook
+/// receives the region and the untrimmed assembly result; its error stops the region. It is not
+/// called for an inactive region or one without reads.
+pub fn assemble_region_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
+) -> Result<Option<RegionAssembly>, HcError> {
     if !region.span.active {
         // Not active so nothing to do!
         return Ok(None);
@@ -85,14 +97,14 @@ pub fn assemble_region(
         // No reads here so nothing to do!
         return Ok(None);
     }
-    let untrimmed = assemble_reads(region, &region.contig_ref, header)?;
+    let untrimmed = assemble_reads(region, header)?;
+    on_assembled(region, &untrimmed)?;
     finish_region(region, untrimmed).map(Some)
 }
 
 /// The steps of `callRegion` after local assembly (`untrimmed` is `assemble_reads`' result for
-/// `region`): the assembled events, trimming and the trimmed region. Split from
-/// [`assemble_region`] so a caller can write GATK's debug output between the two, as GATK does.
-pub fn finish_region(
+/// `region`): the assembled events, trimming and the trimmed region.
+fn finish_region(
     region: &AssemblyRegion,
     untrimmed: AssemblyResultSet,
 ) -> Result<RegionAssembly, HcError> {
@@ -105,6 +117,19 @@ pub fn finish_region(
         events,
         trimmed,
     })
+}
+
+impl RegionAssembly {
+    /// The reference over [`RegionAssembly::padded_reference_loc`] (the untrimmed set's
+    /// `getFullReferenceWithPadding`; trimming keeps it).
+    pub fn full_reference_with_padding(&self) -> &[u8] {
+        &self.untrimmed.full_reference_with_padding
+    }
+
+    /// The padded reference location, 1-based inclusive (`getPaddedReferenceLoc`).
+    pub fn padded_reference_loc(&self) -> (i32, i32) {
+        self.untrimmed.padded_reference_loc
+    }
 }
 
 /// The steps of `callRegion` after trimming: `None` without variation; otherwise the trimmed

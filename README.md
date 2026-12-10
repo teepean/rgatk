@@ -10,7 +10,7 @@ no Java or C library dependency, using every core.
 | Tool | State |
 |---|---|
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
-| `HaplotypeCaller` (normal mode, VCF) | **In progress, not yet a user command.** Built and checked against GATK so far (plans 1–3): the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and per-region local assembly (read clipping, Smith-Waterman, de Bruijn assembly, haplotypes, events, region trimming). Still to come: PairHMM, genotyping, annotations and VCF output (plan 4); threads, the `HaplotypeCaller` command line and the full real-data gate (plan 5); then `-ERC GVCF` and `--flow-mode ADVANCED`. |
+| `HaplotypeCaller` (normal mode, VCF) | **In progress, not yet a user command.** The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Still to come: threads, the `HaplotypeCaller` command line and whole-genome runs (plan 5); then `-ERC GVCF` and `--flow-mode ADVANCED`. |
 
 What "checked against GATK" means for HaplotypeCaller so far:
 
@@ -29,10 +29,19 @@ What "checked against GATK" means for HaplotypeCaller so far:
   per-region assembly state and every haplotype record) **passed** on all 24 goldens and 4 real-data
   runs (private WGS CRAM chr20, X outside the PARs, X PARs; Ultima HG002 chr20:1-10 Mb). See
   `docs/superpowers/results/2026-12-hc-assembly.md`.
+- **Calls (VCF)**: read likelihoods, realignment, genotype likelihoods, calling and each
+  annotation equal GATK's own Java classes on tens of thousands of generated cases.
+  - The VCF record gate compares GATK's VCF with default annotations: the same header (apart
+    from `##GATKCommandLine`) and the same records. It **passed** on all 39 synthetic goldens.
+  - It also passed on 4 real-data runs: the private WGS CRAM's chr20, X outside the PARs at
+    ploidy 1 and the X PARs, and Ultima HG002 chr20:1-10 Mb. That is 90,455 identical records,
+    including those at downsampled read starts, where GATK's downsampler and QD fix-up share
+    one random generator.
+  - See `docs/superpowers/results/2026-12-hc-vcf.md`.
 
 Developer tool for the gates (not the final CLI): `rgatk-hc-regions -R ref.fa -I in.cram -L x
-[--sample-ploidy N] --assembly-region-out regions.igv [--debug-assembly-region-state state.txt]
-[--haplotypes-out haplotypes.tsv]`.
+[--sample-ploidy N] [-O out.vcf.gz] [-AX QualByDepth] [--assembly-region-out regions.igv]
+[--debug-assembly-region-state state.txt] [--haplotypes-out haplotypes.tsv]`.
 
 ## Benchmarks
 
@@ -73,7 +82,19 @@ rgatk ran one at a time on the idle machine. Peak RSS is for the same runs:
 | Private WGS CRAM, X PARs (ploidy 2) | 9,283 | 20.7 s, 1,211 MiB | 10.8 s, 491 MiB |
 | Ultima HG002 chr20:1-10 Mb (~30–40x) | 24,185 | 542 s, 2,129 MiB | 75.6 s, 147 MiB |
 
-Whole HaplotypeCaller timings come with plan 5.
+**HaplotypeCaller, VCF** (`docs/superpowers/results/2026-12-hc-vcf.md`). The whole normal-mode
+pipeline (`rgatk-hc-regions -O`, one thread, release build, not yet optimised) against GATK
+HaplotypeCaller with default arguments. The output is identical. The four GATK runs were executed
+concurrently, which inflates GATK's times; rgatk ran one at a time on the idle machine:
+
+| Run | Records | GATK HaplotypeCaller | rgatk, 1 thread |
+|---|---:|---:|---:|
+| Private WGS CRAM, chr20 | 38,092 | 372 s, 2,258 MiB | 146 s, 212 MiB |
+| Private WGS CRAM, X outside the PARs (ploidy 1) | 25,993 | 477 s, 1,472 MiB | 124 s, 483 MiB |
+| Private WGS CRAM, X PARs (ploidy 2) | 2,784 | 19.2 s, 1,268 MiB | 11.9 s, 478 MiB |
+| Ultima HG002 chr20:1-10 Mb (~30–40x) | 23,586 | 441 s, 922 MiB | 375 s, 153 MiB |
+
+Multithreading comes with plan 5.
 
 ## Usage (MarkDuplicates)
 
@@ -201,7 +222,8 @@ oracle JVM with the `jshell` command in the header of `scripts/oracle/java-fixtu
 (run from the repo root, after `scripts/oracle/install.sh`). The HaplotypeCaller fixtures follow
 the same pattern: each `scripts/oracle/hc-*.jsh` drives GATK's own classes from the oracle jar on
 generated inputs, and its header gives the command; `scripts/oracle/make-hc-region-cases.sh` and
-`make-hc-assembly-cases.sh` rebuild the GATK goldens under `tests/golden/hc/`.
+`make-hc-assembly-cases.sh` and `make-hc-vcf-cases.sh` rebuild the GATK goldens under
+`tests/golden/hc/`.
 
 ## Oracle (real GATK, for golden tests)
 

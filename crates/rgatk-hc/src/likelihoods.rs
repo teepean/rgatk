@@ -1,0 +1,464 @@
+// Ported from GATK 4.6.2.0 AlleleLikelihoods.java and LikelihoodMatrix.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+//! GATK's `AlleleLikelihoods<GATKRead, A>` for one sample (normal mode genotypes one sample): the
+//! log10 likelihood of every read (the evidence) given every allele, `values[allele][read]` as
+//! GATK lays it out, plus the reads removed as poorly modelled (the filtered evidence).
+//!
+//! **Filtered evidence is shared as GATK shares it.** `marginalize` hands the new object the same
+//! outer `filteredEvidenceBySampleIndex` list (AlleleLikelihoods.java:741-748), and both
+//! `retainEvidence` (`set` on that list, :1194) and `filterPoorlyModeledEvidence` (`add` to its
+//! element, :1363-1369) write through it. So a per-event `marginalize` + `retain_evidence` shrinks
+//! the filtered evidence of the haplotype likelihoods it came from, and every later event sees
+//! only what earlier events left (`likelihood-genotyping.md` §2.3). Here the one sample's filtered
+//! list is an `Arc<Mutex<Vec<HcRead>>>` cloned by `marginalize`, so writes through either object
+//! are seen by both. Nothing else shares state: `marginalize` copies the evidence and values.
+//!
+//! Not ported (unused in normal mode): `groupEvidence`, `contaminationDownsampling`,
+//! `addMissingAlleles`, `addNonReferenceAllele`/`updateNonRefAlleleLikelihoods`,
+//! `switchToNaturalLog` (the informative threshold is the log10 one), `removeAllelesToSubset`,
+//! `changeAlleles`, and the evidence-to-index cache (an implementation detail; equality lookups
+//! are done directly where GATK's semantics need them).
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use rgatk_java::jmath;
+
+use crate::error::HcError;
+use crate::reads::HcRead;
+
+/// `AlleleLikelihoods.LOG_10_INFORMATIVE_THRESHOLD`.
+pub const LOG_10_INFORMATIVE_THRESHOLD: f64 = 0.2;
+
+/// An allele that knows whether it is the reference (htsjdk `Allele.isReference`), needed where a
+/// new likelihood collection finds its reference allele (`findReferenceAllele`).
+pub trait ReferenceFlag {
+    fn is_reference(&self) -> bool;
+}
+
+impl ReferenceFlag for crate::haplotype::Haplotype {
+    fn is_reference(&self) -> bool {
+        self.is_ref
+    }
+}
+
+/// `AlleleLikelihoods.BestAllele`: the best allele for one read and its confidence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BestAllele {
+    /// The read's index in the evidence.
+    pub evidence: usize,
+    /// `None` when there is no candidate allele (GATK's `null`).
+    pub allele: Option<usize>,
+    /// GATK's `second_best_allele`: index 0 when no other allele was a candidate (GATK starts
+    /// the search with `secondBestIndex = 0`); `None` only together with `allele`.
+    pub second_best_allele: Option<usize>,
+    pub likelihood: f64,
+    pub second_best_likelihood: f64,
+    /// `likelihood == secondBestLikelihood ? 0 : likelihood - secondBestLikelihood`.
+    pub confidence: f64,
+}
+
+impl BestAllele {
+    /// `isInformative()`: `confidence > 0.2`.
+    pub fn is_informative(&self) -> bool {
+        self.confidence > LOG_10_INFORMATIVE_THRESHOLD
+    }
+}
+
+/// Read likelihoods given alleles for one sample (GATK's `AlleleLikelihoods` with one sample).
+///
+/// `values[a][r]` is the log10 likelihood of `evidence[r]` given `alleles[a]`; every `values[a]`
+/// has `evidence.len()` entries. The fields are public for reading; change them only through the
+/// methods, which keep the shapes in step.
+#[derive(Debug)]
+pub struct AlleleLikelihoods<A> {
+    pub alleles: Vec<A>,
+    /// `referenceAlleleIndex` (`None` = GATK's `MISSING_INDEX`).
+    pub reference_index: Option<usize>,
+    pub evidence: Vec<HcRead>,
+    pub values: Vec<Vec<f64>>,
+    filtered: Arc<Mutex<Vec<HcRead>>>,
+}
+
+fn err(msg: impl Into<String>) -> HcError {
+    HcError::Likelihoods(msg.into())
+}
+
+impl<A> AlleleLikelihoods<A> {
+    /// `new AlleleLikelihoods(samples, alleles, evidenceBySample)`: every likelihood 0, no
+    /// filtered evidence. `reference_index` is GATK's `findReferenceAllele` (the first reference
+    /// allele) as the caller knows it.
+    pub fn new(alleles: Vec<A>, reference_index: Option<usize>, evidence: Vec<HcRead>) -> Self {
+        let values = vec![vec![0.0; evidence.len()]; alleles.len()];
+        AlleleLikelihoods {
+            alleles,
+            reference_index,
+            evidence,
+            values,
+            filtered: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Like [`AlleleLikelihoods::new`] for alleles that carry their reference flag.
+    pub fn with_alleles(alleles: Vec<A>, evidence: Vec<HcRead>) -> Self
+    where
+        A: ReferenceFlag,
+    {
+        let reference_index = alleles.iter().position(ReferenceFlag::is_reference);
+        Self::new(alleles, reference_index, evidence)
+    }
+
+    pub fn number_of_alleles(&self) -> usize {
+        self.alleles.len()
+    }
+
+    /// `evidenceCount()` / `sampleEvidenceCount(0)`.
+    pub fn evidence_count(&self) -> usize {
+        self.evidence.len()
+    }
+
+    /// `sampleMatrix(0).get(a, r)`.
+    pub fn get(&self, allele: usize, read: usize) -> f64 {
+        self.values[allele][read]
+    }
+
+    /// `sampleMatrix(0).set(a, r, value)`.
+    pub fn set(&mut self, allele: usize, read: usize, value: f64) {
+        self.values[allele][read] = value;
+    }
+
+    fn filtered_lock(&self) -> MutexGuard<'_, Vec<HcRead>> {
+        // a poisoned lock only means another holder panicked; the list itself is intact
+        self.filtered.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `filteredSampleEvidence(0)`: the reads removed as poorly modelled (as the shared list now
+    /// stands; see the module documentation).
+    pub fn filtered_evidence(&self) -> Vec<HcRead> {
+        self.filtered_lock().clone()
+    }
+
+    /// The number of reads in [`AlleleLikelihoods::filtered_evidence`].
+    pub fn filtered_evidence_count(&self) -> usize {
+        self.filtered_lock().len()
+    }
+
+    /// Whether `other` shares this collection's filtered evidence (one came from the other by
+    /// [`AlleleLikelihoods::marginalize`]).
+    pub fn shares_filtered_evidence_with<B>(&self, other: &AlleleLikelihoods<B>) -> bool {
+        Arc::ptr_eq(&self.filtered, &other.filtered)
+    }
+
+    /// `normalizeLikelihoods(maximumLikelihoodDifferenceCap, symmetricallyNormalizeAllelesToReference)`
+    /// (AlleleLikelihoods.java:416-458): per read, every likelihood below the best one plus the
+    /// (negative) cap is raised to it. Despite GATK's javadoc nothing is shifted to 0. The best
+    /// allele may be the reference only when `symmetric`. No-op with a cap of −∞ or fewer than two
+    /// alleles; a cap that is not negative is GATK's `IllegalArgumentException`.
+    pub fn normalize_likelihoods(
+        &mut self,
+        maximum_likelihood_difference_cap: f64,
+        symmetric: bool,
+    ) -> Result<(), HcError> {
+        if !(maximum_likelihood_difference_cap < 0.0 && !maximum_likelihood_difference_cap.is_nan())
+        {
+            return Err(err(
+                "the minimum reference likelihood fall must be negative",
+            ));
+        }
+        if maximum_likelihood_difference_cap == f64::NEG_INFINITY || self.alleles.len() <= 1 {
+            return Ok(());
+        }
+        for r in 0..self.evidence.len() {
+            let best = self.search_best_allele(r, symmetric, None);
+            let worst_likelihood_cap = best.likelihood + maximum_likelihood_difference_cap;
+            for a in 0..self.alleles.len() {
+                if self.values[a][r] < worst_likelihood_cap {
+                    self.values[a][r] = worst_likelihood_cap;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `searchBestAllele(sampleIndex, evidenceIndex, canBeReference, priorities)`
+    /// (AlleleLikelihoods.java:505-561), verbatim: ties keep the lower index; with `priorities`,
+    /// an uninformative best (within 0.2 of the second best) is replaced by the allele of highest
+    /// priority among those within 0.2 of it.
+    pub fn search_best_allele(
+        &self,
+        r: usize,
+        can_be_reference: bool,
+        priorities: Option<&[f64]>,
+    ) -> BestAllele {
+        let allele_count = self.alleles.len();
+        if allele_count == 0
+            || (allele_count == 1 && self.reference_index == Some(0) && !can_be_reference)
+        {
+            return BestAllele {
+                evidence: r,
+                allele: None,
+                second_best_allele: None,
+                likelihood: f64::NEG_INFINITY,
+                second_best_likelihood: f64::NEG_INFINITY,
+                confidence: 0.0, // -Infinity == -Infinity
+            };
+        }
+        let v = &self.values;
+        let mut best_index = if can_be_reference || self.reference_index != Some(0) {
+            0
+        } else {
+            1
+        };
+        let mut second_best_index = 0;
+        let mut best_likelihood = v[best_index][r];
+        let mut second_best_likelihood = f64::NEG_INFINITY;
+        for (a, row) in v.iter().enumerate().skip(best_index + 1) {
+            if !can_be_reference && self.reference_index == Some(a) {
+                continue;
+            }
+            let candidate = row[r];
+            if candidate > best_likelihood {
+                second_best_index = best_index;
+                best_index = a;
+                second_best_likelihood = best_likelihood;
+                best_likelihood = candidate;
+            } else if candidate > second_best_likelihood {
+                second_best_index = a;
+                second_best_likelihood = candidate;
+            }
+        }
+        if let Some(priorities) = priorities {
+            if best_likelihood - second_best_likelihood < LOG_10_INFORMATIVE_THRESHOLD {
+                let mut best_priority = priorities[best_index];
+                let mut second_best_priority = priorities[second_best_index];
+                for a in 0..allele_count {
+                    let candidate = v[a][r];
+                    if a == best_index
+                        || (!can_be_reference && self.reference_index == Some(a))
+                        || best_likelihood - candidate > LOG_10_INFORMATIVE_THRESHOLD
+                    {
+                        continue;
+                    }
+                    let candidate_priority = priorities[a];
+                    if candidate_priority > best_priority {
+                        second_best_index = best_index;
+                        best_index = a;
+                        second_best_priority = best_priority;
+                        best_priority = candidate_priority;
+                    } else if candidate_priority > second_best_priority {
+                        second_best_index = a;
+                        second_best_priority = candidate_priority;
+                    }
+                }
+            }
+        }
+        let likelihood = v[best_index][r];
+        let second_best_likelihood = if second_best_index != best_index {
+            v[second_best_index][r]
+        } else {
+            f64::NEG_INFINITY
+        };
+        BestAllele {
+            evidence: r,
+            allele: Some(best_index),
+            second_best_allele: Some(second_best_index),
+            likelihood,
+            second_best_likelihood,
+            confidence: if likelihood == second_best_likelihood {
+                0.0
+            } else {
+                likelihood - second_best_likelihood
+            },
+        }
+    }
+
+    /// `searchBestAllele(0, r, true)`: the best allele of read `r` over all alleles, ties to the
+    /// lowest index.
+    pub fn best_allele(&self, r: usize) -> BestAllele {
+        self.search_best_allele(r, true, None)
+    }
+
+    /// `bestAllelesBreakingTies(tieBreakingPriority)`: every read's best allele, the reference
+    /// allowed, uninformative ties broken by `priority(allele index, allele)` (higher wins).
+    pub fn best_alleles_breaking_ties(
+        &self,
+        mut priority: impl FnMut(usize, &A) -> f64,
+    ) -> Vec<BestAllele> {
+        let priorities: Vec<f64> = self
+            .alleles
+            .iter()
+            .enumerate()
+            .map(|(i, a)| priority(i, a))
+            .collect();
+        (0..self.evidence.len())
+            .map(|r| self.search_best_allele(r, true, Some(&priorities)))
+            .collect()
+    }
+
+    /// `bestAllelesBreakingTies()`: ties broken in favour of the reference allele
+    /// (`a.isReference() ? 1.0 : 0`).
+    pub fn best_alleles_breaking_ties_ref(&self) -> Vec<BestAllele> {
+        let reference = self.reference_index;
+        self.best_alleles_breaking_ties(|i, _| if Some(i) == reference { 1.0 } else { 0.0 })
+    }
+
+    /// `maximumLikelihoodOverAllAlleles(0, r)`: the largest value by `>` from −∞ (NaN never wins).
+    pub fn maximum_likelihood_over_all_alleles(&self, r: usize) -> f64 {
+        let mut result = f64::NEG_INFINITY;
+        for a in 0..self.alleles.len() {
+            if self.values[a][r] > result {
+                result = self.values[a][r];
+            }
+        }
+        result
+    }
+
+    /// `filterPoorlyModeledEvidence(log10MinTrueLikelihood)` (AlleleLikelihoods.java:1351-1376):
+    /// reads whose best likelihood is below `log10_min_true_likelihood(read)` are removed and
+    /// appended, in order, to the (shared) filtered evidence. GATK's `IllegalArgumentException`
+    /// for a collection without alleles is an error.
+    pub fn filter_poorly_modeled_evidence(
+        &mut self,
+        log10_min_true_likelihood: impl Fn(&HcRead) -> f64,
+    ) -> Result<(), HcError> {
+        if self.alleles.is_empty() {
+            return Err(err(
+                "unsupported for read-likelihood collections with no alleles",
+            ));
+        }
+        let remove: Vec<usize> = (0..self.evidence.len())
+            .filter(|&r| {
+                self.maximum_likelihood_over_all_alleles(r)
+                    < log10_min_true_likelihood(&self.evidence[r])
+            })
+            .collect();
+        {
+            let mut filtered = self.filtered_lock();
+            filtered.extend(remove.iter().map(|&r| self.evidence[r].clone()));
+        }
+        self.remove_evidence_by_index(&remove);
+        Ok(())
+    }
+
+    /// `removeEvidenceByIndex`: `remove` sorted, without duplicates.
+    fn remove_evidence_by_index(&mut self, remove: &[usize]) {
+        if remove.is_empty() {
+            return;
+        }
+        let mut k = 0;
+        let mut keep = Vec::with_capacity(self.evidence.len());
+        for r in 0..self.evidence.len() {
+            if k < remove.len() && remove[k] == r {
+                k += 1;
+            } else {
+                keep.push(r);
+            }
+        }
+        let old = std::mem::take(&mut self.evidence);
+        self.evidence = old
+            .into_iter()
+            .enumerate()
+            .filter(|(r, _)| keep.binary_search(r).is_ok())
+            .map(|(_, e)| e)
+            .collect();
+        for row in &mut self.values {
+            *row = keep.iter().map(|&r| row[r]).collect();
+        }
+    }
+
+    /// `retainEvidence(predicate)` (AlleleLikelihoods.java:1179-1196): reads failing `predicate`
+    /// are removed with their likelihoods, and the (shared) filtered evidence is replaced by its
+    /// reads that pass it.
+    pub fn retain_evidence(&mut self, mut predicate: impl FnMut(&HcRead) -> bool) {
+        let remove: Vec<usize> = (0..self.evidence.len())
+            .filter(|&r| !predicate(&self.evidence[r]))
+            .collect();
+        self.remove_evidence_by_index(&remove);
+        let mut filtered = self.filtered_lock();
+        let kept: Vec<HcRead> = filtered.drain(..).filter(|r| predicate(r)).collect();
+        *filtered = kept;
+    }
+
+    /// `addEvidence({sample: reads}, initialLikelihood)` (AlleleLikelihoods.java:870-890): each
+    /// read not equal to one already in the evidence (nor to an earlier read of `reads`) is
+    /// appended with `initial_likelihood` for every allele.
+    pub fn add_evidence(&mut self, reads: &[HcRead], initial_likelihood: f64) {
+        if reads.is_empty() {
+            return;
+        }
+        for read in reads {
+            if !self.evidence.contains(read) {
+                self.evidence.push(read.clone());
+            }
+        }
+        let new_count = self.evidence.len();
+        for row in &mut self.values {
+            row.resize(new_count, initial_likelihood);
+        }
+    }
+
+    /// `changeEvidence(evidenceReplacements)` with GATK's map given in evidence order:
+    /// `replacements[r]` replaces `evidence[r]`; likelihoods are kept.
+    ///
+    /// GATK keys the map by read equality (`realignReadsToTheirBestHaplotype` puts every read),
+    /// so equal reads get the replacement of the last of them. Equal reads have equal likelihoods
+    /// and equal realignments, so the positional replacement is the same. A length that is not the
+    /// evidence count is an error.
+    pub fn change_evidence(&mut self, replacements: Vec<HcRead>) -> Result<(), HcError> {
+        if replacements.len() != self.evidence.len() {
+            return Err(err(format!(
+                "changeEvidence: {} replacements for {} reads",
+                replacements.len(),
+                self.evidence.len()
+            )));
+        }
+        self.evidence = replacements;
+        Ok(())
+    }
+
+    /// `marginalize(newToOldAlleleMap)` (AlleleLikelihoods.java:718-806): a new collection with
+    /// the alleles `mapping[i].0` in the given order (the map's key order), each read's likelihood
+    /// for new allele `i` the `DoubleStream.max()` (Java `Math.max`: NaN wins, −0.0 < 0.0) over
+    /// the old alleles `mapping[i].1` (a `BitSet`: duplicates ignored), −∞ when it has none. The
+    /// evidence and values are copies; the filtered evidence is **shared** with `self`. An old
+    /// index out of range is GATK's "missing old allele" `IllegalArgumentException`.
+    pub fn marginalize<B>(
+        &self,
+        mapping: &[(B, Vec<usize>)],
+    ) -> Result<AlleleLikelihoods<B>, HcError>
+    where
+        B: ReferenceFlag + Clone,
+    {
+        let old_count = self.alleles.len();
+        let mut values = Vec::with_capacity(mapping.len());
+        for (_, old) in mapping {
+            let mut set: Vec<usize> = Vec::with_capacity(old.len());
+            for &o in old {
+                if o >= old_count {
+                    return Err(err(format!(
+                        "missing old allele {o} in likelihood collection "
+                    )));
+                }
+                set.push(o);
+            }
+            set.sort_unstable();
+            set.dedup();
+            let row: Vec<f64> = (0..self.evidence.len())
+                .map(|r| {
+                    set.iter()
+                        .map(|&o| self.values[o][r])
+                        .reduce(jmath::max)
+                        .unwrap_or(f64::NEG_INFINITY)
+                })
+                .collect();
+            values.push(row);
+        }
+        let alleles: Vec<B> = mapping.iter().map(|(b, _)| b.clone()).collect();
+        let reference_index = alleles.iter().position(ReferenceFlag::is_reference);
+        Ok(AlleleLikelihoods {
+            alleles,
+            reference_index,
+            evidence: self.evidence.clone(),
+            values,
+            filtered: Arc::clone(&self.filtered),
+        })
+    }
+}

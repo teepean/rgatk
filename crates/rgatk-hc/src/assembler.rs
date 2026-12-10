@@ -692,15 +692,20 @@ fn sample_names(reads: &[HcRead], header: &sam::Header) -> Vec<String> {
 
 /// `AssemblyBasedCallerUtils.assembleReads` in normal mode: finalises `region`'s reads, builds
 /// the reference haplotype over the padded span (`ReferenceConfidenceModel.createReferenceHaplotype`)
-/// from `contig_ref` (the whole contig as `Reference::contig_bases` gives it: index 0 is position
-/// 1, upper-cased, IUPAC codes as `N`, which is how GATK's `CachingIndexedFastaSequenceFile`
+/// from `region.contig_ref` (the whole contig as `Reference::contig_bases` gives it: index 0 is
+/// position 1, upper-cased, IUPAC codes as `N`, which is how GATK's `CachingIndexedFastaSequenceFile`
 /// presents it) and runs [`ReadThreadingAssembler::normal_mode`]'s `runLocalAssembly`. `header`
 /// gives the reads' samples.
 pub fn assemble_reads(
     region: &AssemblyRegion,
-    contig_ref: &[u8],
     header: &sam::Header,
 ) -> Result<AssemblyResultSet, HcError> {
+    let contig_ref: &[u8] = &region.contig_ref;
+    if contig_ref.is_empty() {
+        return Err(err(
+            "the assembly region has no reference (its contig_ref is empty)".to_string(),
+        ));
+    }
     let reads = finalize_region(region)?;
     let contig_len = contig_ref.len() as i32;
     let (start, end) = (region.padded_start, region.padded_end);

@@ -399,7 +399,7 @@ fn run(
 ) -> (Vec<AssemblyRegion>, rgatk_hc::regions::RegionRunStats) {
     let mut regions = Vec::new();
     let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let stats = find_regions(source, reference, intervals, 2, &mut rng, &mut |r| {
+    let stats = find_regions(source, reference, intervals, 2, &mut rng, &mut |r, _| {
         regions.push(r);
         Ok(())
     })
@@ -628,7 +628,7 @@ fn more_than_one_sample_is_rejected() {
         &[iv(0, 1, 3000)],
         2,
         &mut rng,
-        &mut |_| Ok(()),
+        &mut |_, _| Ok(()),
     )
     .unwrap_err();
     match err {
@@ -697,4 +697,51 @@ fn igv_and_reads_rows_are_byte_exact() {
         String::from_utf8(rows).unwrap(),
         "chr1:1-300\tfalse\t1\nchr1:301-362\ttrue\t2\nchr1:2950-3000\tfalse\t0\n"
     );
+}
+
+/// GATK's walker applies region i after region i+1 has been loaded
+/// (`AssemblyRegionIterator.next`), so the generator the sink receives for region i has seen the
+/// downsampler's draws for every read pulled while loading region i+1. In `handoff.sam` the
+/// reads at chrA:1400 (70 at one start, downsampled) are pulled between the point where the
+/// active region chrA:963-1037 is ready and the point where the next region is loaded: the
+/// region must be handed out after those draws (applying a region as soon as it is ready would
+/// hand it the untouched generator). `tests/golden/hc/vcf/handoff.p2.vcf` pins the same order
+/// against GATK through the QD fix-up.
+#[test]
+fn regions_are_handed_out_after_the_next_region_is_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let bam = bam_from_fixture(dir.path(), "handoff.sam");
+    let reference = reference::open(&hc_fixture("ref_asm.fa")).unwrap();
+    let mut source = ReadSource::open(&bam, None, &reference).unwrap();
+    let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
+    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
+    let initial = rng.seed();
+    let mut handed = Vec::new();
+    let stats = find_regions(
+        &mut source,
+        &reference,
+        &intervals,
+        2,
+        &mut rng,
+        &mut |r, rng| {
+            handed.push(((r.span.contig, r.span.start, r.span.end), rng.seed()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let events: Vec<(usize, i32)> = stats
+        .downsample_events
+        .iter()
+        .map(|e| (e.contig, e.start))
+        .collect();
+    assert_eq!(events, [(0, 1400)]);
+    let seed_of = |start: i32| {
+        handed
+            .iter()
+            .find(|((c, s, _), _)| *c == 0 && *s == start)
+            .unwrap_or_else(|| panic!("no region at chrA:{start}: {handed:?}"))
+            .1
+    };
+    assert_eq!(seed_of(901), initial, "{handed:?}");
+    assert_ne!(seed_of(963), initial, "{handed:?}");
 }

@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
+use rgatk_java::jcompare::double_compare;
 use rgatk_java::jmath;
 use rgatk_java::priority_queue::JavaPriorityQueue;
 
@@ -67,24 +68,6 @@ impl KBestHaplotype {
     }
 }
 
-/// Java `Double.compare` (all NaNs equal and above everything, -0.0 below 0.0).
-fn java_double_compare(a: f64, b: f64) -> Ordering {
-    let key = |x: f64| -> i64 {
-        let bits = if x.is_nan() {
-            0x7ff8_0000_0000_0000u64
-        } else {
-            x.to_bits()
-        } as i64;
-        // order the IEEE bit patterns as signed integers: flip the magnitude of negatives
-        if bits < 0 {
-            bits ^ 0x7fff_ffff_ffff_ffff
-        } else {
-            bits
-        }
-    };
-    key(a).cmp(&key(b))
-}
-
 /// `BaseUtils.BASES_COMPARATOR`: signed bytes lexicographically, then length.
 fn bases_cmp(a: &[u8], b: &[u8]) -> Ordering {
     for (&x, &y) in a.iter().zip(b) {
@@ -98,7 +81,7 @@ fn bases_cmp(a: &[u8], b: &[u8]) -> Ordering {
 
 /// `K_BEST_HAPLOTYPE_COMPARATOR`: score descending, then bases descending.
 fn k_best_cmp(a: &KBestHaplotype, b: &KBestHaplotype) -> Ordering {
-    java_double_compare(b.score, a.score).then_with(|| bases_cmp(&b.bases, &a.bases))
+    double_compare(b.score, a.score).then_with(|| bases_cmp(&b.bases, &a.bases))
 }
 
 /// GATK's `GraphBasedKBestHaplotypeFinder` over a graph (borrowed, or a cycle-free copy).

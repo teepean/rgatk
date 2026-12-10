@@ -1,0 +1,278 @@
+// Ported from GATK 4.6.2.0 PairHMMLikelihoodCalculationEngine.java, ReadLikelihoodCalculationEngine.java, StandardPairHMMInputScoreImputator.java, PairHMM.java (computeLog10Likelihoods), ReadUtils.java (base insertion and deletion qualities) and GATKVariantContextUtils.java (findNumberOfRepetitions) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+//! `PairHMMLikelihoodCalculationEngine.computeReadLikelihoods` as HaplotypeCaller runs it in
+//! normal mode (`AssemblyBasedCallerUtils.createLikelihoodCalculationEngine` with the default
+//! arguments): GCP 10, no DRAGstr, `--pcr-indel-model CONSERVATIVE`, base-quality threshold 18,
+//! global mismapping −4.5 (`45 · −0.1`), symmetric normalisation, base qualities capped to the
+//! mapping quality, soft-clipped bases kept (`modifySoftclippedBases = !softClipLowQualityEnds`),
+//! no dynamic disqualification, expected error rate 0.02.
+//!
+//! Per read (`modifyReadQualities`, in the reads' order): the base qualities, the insertion and
+//! deletion gap-open penalties (the `BI`/`BD` tags, or 45), the PCR error model (each GOP but the
+//! last base's capped by the tandem-repeat length at that base), then the minimum qualities
+//! (quality capped to MQ, below 18 → 6; GOPs below 6 → 6), every comparison on Java's signed
+//! bytes. Then every read against every haplotype in the [`crate::pairhmm::PairHmm`],
+//! `normalizeLikelihoods(-4.5, true)` and `filterPoorlyModeledEvidence` with
+//! `log10MinTrueLikelihood(0.02, true)` over the HMM read length.
+
+use crate::clipping::{base_deletion_qualities, base_insertion_qualities};
+use crate::error::HcError;
+use crate::gatk_math::{fast_round, qual_to_error_prob_log10};
+use crate::haplotype::Haplotype;
+use crate::likelihoods::AlleleLikelihoods;
+use crate::pairhmm::PairHmm;
+use crate::reads::HcRead;
+use crate::trimmer::find_number_of_repetitions;
+use rgatk_java::jmath;
+
+/// `ReadLikelihoodCalculationEngine.MAX_STR_UNIT_LENGTH`.
+pub const MAX_STR_UNIT_LENGTH: usize = 8;
+/// `ReadLikelihoodCalculationEngine.MAX_REPEAT_LENGTH`.
+pub const MAX_REPEAT_LENGTH: usize = 20;
+/// `--pair-hmm-gap-continuation-penalty` default (`gcpHMM`).
+pub const CONSTANT_GCP: u8 = 10;
+/// `PairHMM.BASE_QUALITY_SCORE_THRESHOLD` (`--base-quality-score-threshold`).
+pub const BASE_QUALITY_SCORE_THRESHOLD: u8 = 18;
+/// `QualityUtils.MIN_USABLE_Q_SCORE`.
+pub const MIN_USABLE_Q_SCORE: u8 = 6;
+/// `--phred-scaled-global-read-mismapping-rate` default.
+pub const PHRED_SCALED_GLOBAL_READ_MISMAPPING_RATE: u8 = 45;
+/// `ReadLikelihoodCalculationEngine.DEFAULT_EXPECTED_ERROR_RATE_PER_BASE`.
+pub const DEFAULT_EXPECTED_ERROR_RATE_PER_BASE: f64 = 0.02;
+/// `PairHMMLikelihoodCalculationEngine.PCRErrorModel.CONSERVATIVE.getRateFactor()`.
+pub const CONSERVATIVE_RATE_FACTOR: f64 = 3.0;
+/// `pcrIndelErrorModelCache` for CONSERVATIVE: `getErrorModelAdjustedQual(rl, 3.0)` for repeat
+/// lengths 0..=20 (`tests/read_likelihoods.rs` checks it against GATK and against
+/// [`error_model_adjusted_qual`]).
+pub const PCR_CONSERVATIVE_INDEL_GOP: [u8; MAX_REPEAT_LENGTH + 1] = [
+    40, 40, 40, 40, 39, 39, 39, 39, 39, 38, 38, 38, 37, 37, 37, 36, 36, 35, 34, 33, 33,
+];
+
+/// `log10globalReadMismappingRate`: `QualityUtils.qualToErrorProbLog10(45)` (−4.5).
+pub fn log10_global_read_mismapping_rate() -> f64 {
+    qual_to_error_prob_log10(PHRED_SCALED_GLOBAL_READ_MISMAPPING_RATE)
+}
+
+/// `PairHMMLikelihoodCalculationEngine.getErrorModelAdjustedQual(repeatLength, rateFactor)`:
+/// `(byte) max(10, fastRound(40.0 - Math.exp(repeatLength / (rateFactor * Math.PI)) + 1.0))`.
+pub fn error_model_adjusted_qual(repeat_length: i32, rate_factor: f64) -> u8 {
+    // MIN_ADJUSTED_QSCORE = 10, INITIAL_QSCORE = 40.0
+    let q = fast_round(
+        40.0 - jmath::exp(f64::from(repeat_length) / (rate_factor * std::f64::consts::PI)) + 1.0,
+    );
+    10.max(q) as u8
+}
+
+/// `ReadLikelihoodCalculationEngine.findTandemRepeatUnits(readBases, offset)`
+/// (ReadLikelihoodCalculationEngine.java:193-253), verbatim: the repeat unit and the repeat
+/// length (capped at 20) around the boundary after `offset`.
+///
+/// GATK's quirks are kept: the backward search keeps the count of the **last** unit length it
+/// tried when no unit repeats; when the backward and forward units differ, the backward count is
+/// recomputed as the trailing repeats of the forward unit over `bases[0..=offset]`.
+pub fn find_tandem_repeat_units(read_bases: &[u8], offset: usize) -> (Vec<u8>, usize) {
+    let mut max_bw = 0;
+    let mut best_bw_repeat_unit: Vec<u8> = vec![read_bases[offset]];
+    for str_len in 1..=MAX_STR_UNIT_LENGTH {
+        // edge case: if candidate tandem repeat unit falls beyond edge of read, skip
+        if offset + 1 < str_len {
+            break;
+        }
+        // get backward repeat unit and # repeats
+        let unit = &read_bases[offset + 1 - str_len..offset + 1];
+        max_bw = find_number_of_repetitions(unit, &read_bases[..offset + 1], false);
+        if max_bw > 1 {
+            best_bw_repeat_unit = unit.to_vec();
+            break;
+        }
+    }
+    let mut best_repeat_unit = best_bw_repeat_unit.clone();
+    let mut max_rl = max_bw;
+
+    if offset + 1 < read_bases.len() {
+        let mut best_fw_repeat_unit: Vec<u8> = vec![read_bases[offset + 1]];
+        let mut max_fw = 0;
+        for str_len in 1..=MAX_STR_UNIT_LENGTH {
+            // edge case: if candidate tandem repeat unit falls beyond edge of read, skip
+            if offset + str_len + 1 > read_bases.len() {
+                break;
+            }
+            // get forward repeat unit and # repeats
+            let unit = &read_bases[offset + 1..offset + 1 + str_len];
+            max_fw = find_number_of_repetitions(unit, &read_bases[offset + 1..], true);
+            if max_fw > 1 {
+                best_fw_repeat_unit = unit.to_vec();
+                break;
+            }
+        }
+        // if FW repeat unit = BW repeat unit it means we're in the middle of a tandem repeat -
+        // add FW and BW components
+        if best_fw_repeat_unit == best_bw_repeat_unit {
+            max_rl = max_bw + max_fw;
+            best_repeat_unit = best_fw_repeat_unit;
+        } else {
+            // the backward unit may still be part of the forward unit's repeat
+            let test_string = &read_bases[..offset + 1];
+            max_bw = find_number_of_repetitions(&best_fw_repeat_unit, test_string, false);
+            max_rl = max_fw + max_bw;
+            best_repeat_unit = best_fw_repeat_unit;
+        }
+    }
+    (best_repeat_unit, (max_rl as usize).min(MAX_REPEAT_LENGTH))
+}
+
+/// `applyPCRErrorModel(readBases, readInsQuals, readDelQuals)` with CONSERVATIVE: every GOP but
+/// the last base's becomes `min(gop, PCR_CONSERVATIVE_INDEL_GOP[repeat length])` (unsigned).
+/// GOP arrays shorter than the bases are GATK's `ArrayIndexOutOfBoundsException`.
+pub fn apply_pcr_error_model(
+    read_bases: &[u8],
+    read_ins_quals: &mut [u8],
+    read_del_quals: &mut [u8],
+) -> Result<(), HcError> {
+    for i in 1..read_bases.len() {
+        let repeat_length = find_tandem_repeat_units(read_bases, i - 1).1;
+        let cap = PCR_CONSERVATIVE_INDEL_GOP[repeat_length];
+        let (Some(ins), Some(del)) = (read_ins_quals.get_mut(i - 1), read_del_quals.get_mut(i - 1))
+        else {
+            return Err(HcError::Likelihoods(format!(
+                "ArrayIndexOutOfBoundsException: Index {} out of bounds for length {}",
+                i - 1,
+                read_ins_quals.len().min(read_del_quals.len())
+            )));
+        };
+        *ins = (*ins).min(cap);
+        *del = (*del).min(cap);
+    }
+    Ok(())
+}
+
+/// `capMinimumReadQualities` (PHLCE:307-316) with the cap to MQ on: per base, the quality becomes
+/// `(byte) min(q & 0xff, mappingQuality)`, then 6 when below 18; a GOP below 6 becomes 6. The
+/// comparisons are on Java's signed bytes, so a value above 127 becomes 6.
+pub fn cap_minimum_read_qualities(
+    mapping_quality: u8,
+    read_quals: &mut [u8],
+    read_ins_quals: &mut [u8],
+    read_del_quals: &mut [u8],
+) -> Result<(), HcError> {
+    let too_low = |v: u8, min: u8| (v as i8) < (min as i8);
+    for (i, qual) in read_quals.iter_mut().enumerate() {
+        let q = (*qual).min(mapping_quality);
+        *qual = if too_low(q, BASE_QUALITY_SCORE_THRESHOLD) {
+            MIN_USABLE_Q_SCORE
+        } else {
+            q
+        };
+        let (Some(ins), Some(del)) = (read_ins_quals.get_mut(i), read_del_quals.get_mut(i)) else {
+            return Err(HcError::Likelihoods(format!(
+                "ArrayIndexOutOfBoundsException: Index {i} out of bounds for length {}",
+                read_ins_quals.len().min(read_del_quals.len())
+            )));
+        };
+        if too_low(*ins, MIN_USABLE_Q_SCORE) {
+            *ins = MIN_USABLE_Q_SCORE;
+        }
+        if too_low(*del, MIN_USABLE_Q_SCORE) {
+            *del = MIN_USABLE_Q_SCORE;
+        }
+    }
+    Ok(())
+}
+
+/// The PairHMM inputs of one processed read (GATK's quality-modified read and the
+/// `StandardPairHMMInputScoreImputator`'s penalties).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HmmRead {
+    pub bases: Vec<u8>,
+    /// The HMM base qualities (GATK's `HMMQuals` transient attribute).
+    pub quals: Vec<u8>,
+    pub ins_gop: Vec<u8>,
+    pub del_gop: Vec<u8>,
+    /// `constantGCP` for every base.
+    pub gcp: Vec<u8>,
+}
+
+/// `modifyReadQualities` for one read (PHLCE:283-305) and the imputator's penalties.
+pub fn modify_read_qualities(read: &HcRead) -> Result<HmmRead, HcError> {
+    let bases = read.bases.clone();
+    let mut quals = read.quals.clone();
+    let mut ins = base_insertion_qualities(read)?;
+    let mut del = base_deletion_qualities(read)?;
+    apply_pcr_error_model(&bases, &mut ins, &mut del)?;
+    cap_minimum_read_qualities(read.mapq, &mut quals, &mut ins, &mut del)?;
+    // createQualityModifiedRead
+    if !(quals.len() == bases.len() && ins.len() == bases.len() && del.len() == bases.len()) {
+        return Err(HcError::Likelihoods(format!(
+            "Read bases and read quality arrays aren't the same size: Bases: {} vs Base Q's: {} \
+             vs Insert Q's: {} vs Delete Q's: {}.",
+            bases.len(),
+            quals.len(),
+            ins.len(),
+            del.len()
+        )));
+    }
+    // the GOPs go through the processed read's BI/BD tags (SAMUtils.phredToFastq); they are at
+    // most 93 here (a capped value, or the last base's tag value, which came from FASTQ)
+    let gcp = vec![CONSTANT_GCP; bases.len()];
+    Ok(HmmRead {
+        bases,
+        quals,
+        ins_gop: ins,
+        del_gop: del,
+        gcp,
+    })
+}
+
+/// `log10MinTrueLikelihood(maximumErrorPerBase, capLikelihoods)` for a read whose HMM qualities
+/// have `hmm_read_length` entries: `min(2, ceil(len · rate))` (uncapped without
+/// `cap_likelihoods`) errors at −4 each. With the defaults: −4 for reads up to 50 bases, −8 above.
+pub fn log10_min_true_likelihood(
+    hmm_read_length: usize,
+    maximum_error_per_base: f64,
+    cap_likelihoods: bool,
+) -> f64 {
+    let errors = (hmm_read_length as f64 * maximum_error_per_base).ceil();
+    let max_errors_for_read = if cap_likelihoods {
+        jmath::min(2.0, errors)
+    } else {
+        errors
+    };
+    max_errors_for_read * -4.0
+}
+
+/// `PairHMMLikelihoodCalculationEngine.computeReadLikelihoods(haplotypes, ..., reads, true)` in
+/// normal mode: the likelihood of every read given every haplotype (alleles are the haplotypes'
+/// indexes; the reference index is the first reference haplotype), normalised and with the
+/// poorly modelled reads moved to the filtered evidence. `reads` are the genotyping region's reads
+/// in their order (`TrimmedAssembly::reads`).
+pub fn compute_read_likelihoods(
+    haplotypes: &[Haplotype],
+    reads: &[HcRead],
+) -> Result<AlleleLikelihoods<usize>, HcError> {
+    let reference_index = haplotypes.iter().position(|h| h.is_ref);
+    let mut result = AlleleLikelihoods::new(
+        (0..haplotypes.len()).collect(),
+        reference_index,
+        reads.to_vec(),
+    );
+    let processed: Vec<HmmRead> = reads
+        .iter()
+        .map(modify_read_qualities)
+        .collect::<Result<_, _>>()?;
+    // PairHMM.computeLog10Likelihoods: reads outer, haplotypes inner
+    let mut hmm = PairHmm::new();
+    for (r, p) in processed.iter().enumerate() {
+        for (a, h) in haplotypes.iter().enumerate() {
+            let lk = hmm.compute_read_likelihood_given_haplotype_log10(
+                &h.bases, &p.bases, &p.quals, &p.ins_gop, &p.del_gop, &p.gcp,
+            )?;
+            result.set(a, r, lk);
+        }
+    }
+    result.normalize_likelihoods(log10_global_read_mismapping_rate(), true)?;
+    // filterPoorlyModeledEvidence(result, false, 0.02, 1.0): the HMMQuals length is the read's
+    // base-quality count
+    result.filter_poorly_modeled_evidence(|read| {
+        log10_min_true_likelihood(read.quals.len(), DEFAULT_EXPECTED_ERROR_RATE_PER_BASE, true)
+    })?;
+    Ok(result)
+}
