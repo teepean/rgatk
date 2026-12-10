@@ -1,0 +1,5 @@
+# Check every file out byte for byte, with no line-ending conversion on any platform. The test
+# fixtures and goldens (VCF, SAM text, TSV, metrics, digests) are compared byte for byte, and the
+# shell scripts must keep LF to run under bash; Git for Windows' default core.autocrlf=true would
+# otherwise turn their LF into CRLF on checkout.
+* -text
