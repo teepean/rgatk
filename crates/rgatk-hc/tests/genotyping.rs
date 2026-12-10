@@ -59,7 +59,7 @@ fn values_fnv(lk: &AlleleLikelihoods<Allele>) -> String {
     let mut f = Fnv64::new();
     for row in &lk.values {
         for &v in row {
-            f.bytes(hex(v.to_bits()).as_bytes());
+            f.bytes(hex(common::java_bits(v)).as_bytes());
         }
     }
     hex(f.finish())
@@ -109,7 +109,7 @@ fn gl_tokens(c: &EventCall) -> Vec<String> {
     t.push(
         c.gls
             .iter()
-            .map(|g| hex(g.to_bits()))
+            .map(|g| hex(common::java_bits(*g)))
             .collect::<Vec<_>>()
             .join(","),
     );
@@ -725,7 +725,7 @@ fn call_text(vc: Option<&VariantContext>, sep: &str) -> String {
                     InfoValue::DoubleList(l) => format!(
                         "d{}",
                         l.iter()
-                            .map(|&d| hex(d.to_bits()))
+                            .map(|&d| hex(common::java_bits(d)))
                             .collect::<Vec<_>>()
                             .join(",")
                     ),
@@ -746,7 +746,8 @@ fn call_text(vc: Option<&VariantContext>, sep: &str) -> String {
         vc.start.to_string(),
         vc.end.to_string(),
         join(&vc.alleles, ","),
-        vc.qual.map_or("-".to_string(), |q| hex(q.to_bits())),
+        vc.qual
+            .map_or("-".to_string(), |q| hex(common::java_bits(q))),
         gt_text(g),
         g.gq.map_or("-".to_string(), |q| q.to_string()),
         g.pl.as_ref().map_or("-".to_string(), |p| join(p, ",")),

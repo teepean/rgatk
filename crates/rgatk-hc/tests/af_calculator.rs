@@ -21,7 +21,7 @@ fn parse_allele(s: &str) -> Allele {
 }
 
 fn bits(d: f64) -> String {
-    format!("{:016x}", d.to_bits())
+    format!("{:016x}", common::java_bits(d))
 }
 
 fn alleles(s: &str) -> Vec<Allele> {

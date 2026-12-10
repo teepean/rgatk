@@ -58,7 +58,7 @@ fn hex64(v: u64) -> String {
 }
 
 fn bits(d: f64) -> String {
-    hex64(d.to_bits())
+    hex64(common::java_bits(d))
 }
 
 fn join<T: ToString>(v: &[T], sep: &str) -> String {
