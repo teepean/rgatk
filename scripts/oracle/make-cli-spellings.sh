@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Regenerate tests/golden/cli/spellings.exit.tsv: run every command line of
+# Regenerate the command-line spelling verdicts of the GATK/Picard oracles.
+# Usage: scripts/oracle/make-cli-spellings.sh [all|markdup|hc]   (default all)
+#
+# markdup: tests/golden/cli/spellings.exit.tsv: run every command line of
 # tests/fixtures/cli/spellings.tsv through the GATK or Picard oracle and record its exit status and
 # whether its output equals the basic.wgse golden (bamdiff --strict + metricsdiff).
-# Usage: scripts/oracle/make-cli-spellings.sh
 #
 # spellings.tsv: `case<TAB>invocation<TAB>arg<TAB>arg...` (one argv token per field, after the tool
 # name MarkDuplicates, which is prepended). invocation `gatk` runs scripts/oracle/gatk, `picard`
@@ -22,7 +24,22 @@
 # name, the case directory written {DIR} and tests/golden/markdup written {GOLD}. Cases whose run
 # prints no such line (a parse error, or QUIET=true) have no row.
 # Oracle logs go to data/cli-spellings-logs/<case>.log (git-ignored).
+#
+# hc: tests/golden/cli/hc-spellings.exit.tsv: run every command line of
+# tests/fixtures/cli/hc-spellings.tsv as `gatk HaplotypeCaller <args>` (GATK_XMX default 4g) and
+# record `case<TAB>exit<TAB>md5`, md5 being that of the VCF it wrote (<dir>/out.vcf or, gunzipped,
+# <dir>/out.vcf.gz) without its `##GATKCommandLine` line (`-` when there is none). The VCF of case
+# `wgse`, so normalised, is kept as tests/golden/cli/hc-wgse.vcf. Placeholders, expanded per case
+# in a fresh directory <dir>:
+#   {REF}        tests/fixtures/hc/ref.fa       {BAM} {CRAM} {CRAI}  tests/golden/hc/inputs/synthetic.*
+#   {OUT} {OUTGZ} <dir>/out.vcf, <dir>/out.vcf.gz   {TMP} <dir>/tmp   {DIR} <dir>
+#   {BED} {INTERVALS} {LIST} {ILIST}  tests/fixtures/cli/hc/wgse.{bed,intervals,list,interval_list}
+#   {IN_LIST}    <dir>/in.list, a Barclay collection list file holding {BAM}
+#   {ARGS_FILE}  <dir>/args1.txt, made from tests/fixtures/cli/argfiles/hc/<case>.txt
+# Oracle logs go to data/cli-spellings-logs/hc.<case>.log (git-ignored).
 set -uo pipefail
+MODE="${1:-all}"
+case "$MODE" in all|markdup|hc) ;; *) echo "usage: $0 [all|markdup|hc]" >&2; exit 2 ;; esac
 export TZ=America/St_Johns
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/fixtures/cli"
@@ -32,6 +49,7 @@ RESOLVED_TSV="$ROOT/tests/golden/cli/spellings.resolved.tsv"
 LOGS="$ROOT/data/cli-spellings-logs"
 mkdir -p "$(dirname "$OUT_TSV")" "$LOGS"
 
+run_markdup() {
 # Picard's --version exits 1, so only GATK's is checked; both run the same jar.
 if ! "$ROOT/scripts/oracle/gatk" --version </dev/null >/dev/null 2>&1; then
   echo "GATK oracle is not usable (scripts/oracle/gatk --version failed)" >&2
@@ -94,7 +112,77 @@ while IFS=$'\t' read -r -a fields; do
     line="${line//"$GOLD"/$GOLD_PH}"
     printf '%s\t%s\n' "$name" "$line" >>"$RESOLVED_TSV.new"
   fi
-  rm -rf "$dir"
+  rm -rf "${dir:?}"
 done <"$FIX/spellings.tsv"
 mv "$OUT_TSV.new" "$OUT_TSV"
 mv "$RESOLVED_TSV.new" "$RESOLVED_TSV"
+}
+
+HC_IN="$ROOT/tests/golden/hc/inputs"
+HC_REF="$ROOT/tests/fixtures/hc/ref.fa"
+HC_TSV="$ROOT/tests/golden/cli/hc-spellings.exit.tsv"
+HC_WGSE="$ROOT/tests/golden/cli/hc-wgse.vcf"
+
+hc_expand() { # text dir -> text with the HaplotypeCaller placeholders expanded
+  local t="$1" d="$2"
+  t="${t//\{REF\}/$HC_REF}"
+  t="${t//\{BAM\}/$HC_IN/synthetic.bam}"
+  t="${t//\{CRAM\}/$HC_IN/synthetic.cram}"
+  t="${t//\{CRAI\}/$HC_IN/synthetic.cram.crai}"
+  t="${t//\{OUTGZ\}/$d/out.vcf.gz}"
+  t="${t//\{OUT\}/$d/out.vcf}"
+  t="${t//\{TMP\}/$d/tmp}"
+  t="${t//\{BED\}/$FIX/hc/wgse.bed}"
+  t="${t//\{INTERVALS\}/$FIX/hc/wgse.intervals}"
+  t="${t//\{ILIST\}/$FIX/hc/wgse.interval_list}"
+  t="${t//\{LIST\}/$FIX/hc/wgse.list}"
+  t="${t//\{IN_LIST\}/$d/in.list}"
+  t="${t//\{ARGS_FILE\}/$d/args1.txt}"
+  t="${t//\{DIR\}/$d}"
+  printf '%s' "$t"
+}
+
+hc_vcf_text() { # dir -> the case's VCF without ##GATKCommandLine on stdout; fails without one
+  local d="$1"
+  if [ -f "$d/out.vcf.gz" ]; then
+    gzip -dc "$d/out.vcf.gz" | grep -v '^##GATKCommandLine'
+  elif [ -f "$d/out.vcf" ]; then
+    grep -v '^##GATKCommandLine' "$d/out.vcf"
+  else
+    return 1
+  fi
+}
+
+md5_of() { # stdin -> hex md5
+  if command -v md5 >/dev/null 2>&1; then md5 -q; else md5sum | cut -d' ' -f1; fi
+}
+
+run_hc() {
+export GATK_XMX="${GATK_XMX:-4g}"
+: >"$HC_TSV.new"
+while IFS=$'\t' read -r -a fields; do
+  [ "${#fields[@]}" -eq 0 ] && continue
+  case "${fields[0]}" in '#'*) continue ;; esac
+  name="${fields[0]}"
+  dir="$(mktemp -d)"
+  mkdir "$dir/tmp"
+  printf '%s\n' "$HC_IN/synthetic.bam" >"$dir/in.list"
+  t="$FIX/argfiles/hc/$name.txt"
+  [ -f "$t" ] && { hc_expand "$(cat "$t")" "$dir"; echo; } >"$dir/args1.txt"
+  args=()
+  for tok in "${fields[@]:2}"; do args+=("$(hc_expand "$tok" "$dir")"); done
+  (cd "$dir" && "$ROOT/scripts/oracle/gatk" HaplotypeCaller "${args[@]}") >"$LOGS/hc.$name.log" 2>&1 </dev/null
+  rc=$?
+  md5=-
+  if [ "$rc" -eq 0 ] && hc_vcf_text "$dir" >"$dir/normalised.vcf"; then
+    md5="$(md5_of <"$dir/normalised.vcf")"
+    [ "$name" = wgse ] && cp "$dir/normalised.vcf" "$HC_WGSE"
+  fi
+  printf '%s\t%s\t%s\n' "$name" "$rc" "$md5" | tee -a "$HC_TSV.new"
+  rm -rf "${dir:?}"
+done <"$FIX/hc-spellings.tsv"
+mv "$HC_TSV.new" "$HC_TSV"
+}
+
+if [ "$MODE" = all ] || [ "$MODE" = markdup ]; then run_markdup; fi
+if [ "$MODE" = all ] || [ "$MODE" = hc ]; then run_hc; fi

@@ -119,7 +119,7 @@ enum Format {
 enum Source {
     Bam {
         reader: bam::io::Reader<bgzf::io::Reader<BufReader<File>>>,
-        index: Box<dyn BinningIndex>,
+        index: Box<dyn BinningIndex + Send>,
     },
     Cram {
         reader: cram::io::Reader<BufReader<File>>,
@@ -186,7 +186,7 @@ impl ReadSource {
                     .file_name()
                     .map(|n| n.to_string_lossy().to_lowercase().ends_with(".csi"))
                     .unwrap_or(false);
-                let index: Box<dyn BinningIndex> = if is_csi {
+                let index: Box<dyn BinningIndex + Send> = if is_csi {
                     Box::new(csi::fs::read(&index_path).map_err(index_err)?)
                 } else {
                     Box::new(bam::bai::fs::read(&index_path).map_err(index_err)?)

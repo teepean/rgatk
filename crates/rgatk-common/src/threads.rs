@@ -1,0 +1,57 @@
+//! `--RGATK_THREADS`: how many threads a run uses (an rgatk extension; GATK and Picard have no
+//! thread option for the tools rgatk ports). One thread means no thread is started: everything
+//! runs on the calling thread. Every tool's output is the same for any count.
+use std::num::NonZeroUsize;
+
+/// A thread count of at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Threads(NonZeroUsize);
+
+impl Threads {
+    /// One thread: no worker threads at all.
+    pub const ONE: Threads = Threads(NonZeroUsize::MIN);
+
+    /// The available parallelism (`std::thread::available_parallelism`), or 1 when it cannot be
+    /// determined: the default.
+    pub fn available() -> Threads {
+        Threads(std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
+    }
+
+    /// `n` threads; None for 0.
+    pub fn new(n: usize) -> Option<Threads> {
+        NonZeroUsize::new(n).map(Threads)
+    }
+
+    pub fn get(self) -> usize {
+        self.0.get()
+    }
+
+    /// The count as noodles' worker counts take it.
+    pub fn non_zero(self) -> NonZeroUsize {
+        self.0
+    }
+
+    /// True for one thread (run everything on the calling thread).
+    pub fn is_single(self) -> bool {
+        self.0.get() == 1
+    }
+}
+
+impl Default for Threads {
+    fn default() -> Threads {
+        Threads::available()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts() {
+        assert_eq!(Threads::new(0), None);
+        assert_eq!(Threads::new(3).unwrap().get(), 3);
+        assert!(Threads::ONE.is_single() && !Threads::new(2).unwrap().is_single());
+        assert!(Threads::available().get() >= 1);
+    }
+}

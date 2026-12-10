@@ -814,7 +814,9 @@ dependencies = [
  "ctrlc",
  "md-5",
  "noodles",
+ "rgatk-common",
  "rgatk-compare",
+ "rgatk-hc",
  "rgatk-markdup",
  "tempfile",
 ]
@@ -842,6 +844,7 @@ dependencies = [
 name = "rgatk-hc"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "noodles",
  "rgatk-common",
  "rgatk-java",

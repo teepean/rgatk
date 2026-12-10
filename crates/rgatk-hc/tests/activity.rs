@@ -497,6 +497,8 @@ fn high_quality_soft_clip_count() {
 
 /// `AlignmentStateMachine.stepForwardOnGenome` throws `UserException.MalformedRead` for a read
 /// whose first reference element is a deletion (one behind a pad passes the HC cigar filter).
+/// GATK throws before handing out the first locus: `IntervalAlignmentContextIterator`'s
+/// constructor already takes the read in (IntervalAlignmentContextIterator.java:41-48).
 #[test]
 fn read_starting_with_deletion_is_malformed() {
     let read = hand_read(&[
@@ -512,7 +514,6 @@ fn read_starting_with_deletion_is_malformed() {
     let mut it = LocusIterator::new(&[iv(0, 999, 1010)]);
     it.push(read);
     it.finish();
-    assert_eq!(it.next_locus().unwrap(), LocusPoll::Ready(999, Vec::new()));
     let err = it.next_locus().unwrap_err().to_string();
     assert!(
         err.starts_with("Read bad is malformed: read starts with deletion. Cigar: 1P2D5M."),

@@ -25,6 +25,7 @@ pub mod intervals;
 pub mod likelihoods;
 pub mod output_stage;
 pub mod pairhmm;
+pub mod par;
 pub mod pileup;
 pub mod profile;
 pub mod read_likelihood_engine;
@@ -34,6 +35,7 @@ pub mod realign;
 pub mod region_assembly;
 pub mod region_out;
 pub mod regions;
+pub mod run;
 pub mod sw;
 pub mod trimmer;
 pub mod variant;
@@ -48,5 +50,7 @@ pub use pileup::{LocusIterator, LocusPoll, PileupElement};
 pub use profile::{BandPassActivityProfile, RegionSpan};
 pub use reads::{iupac_transform, CigarOp, HcRead, ReadSource};
 pub use regions::{
-    find_regions, whole_contigs_in_reads_order, AssemblyRegion, RegionRunStats, RegionSink,
+    find_regions, whole_contigs_in_reads_order, AssemblyRegion, CellRandom, RegionRunStats,
+    RegionSink, RunRandom,
 };
+pub use run::{run_haplotype_caller, HcRunConfig, HcRunSummary};

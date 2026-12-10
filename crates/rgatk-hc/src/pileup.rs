@@ -21,6 +21,13 @@
 //! starting after it has arrived, or `finish` was called), so the output never depends on how the
 //! input was batched. Only the reads overlapping the current locus, plus those pushed ahead of it,
 //! are held.
+//!
+//! Reads are asked for exactly when GATK's iterators pull them: `IntervalAlignmentContextIterator`
+//! holds `LocusIteratorByState`'s next non-empty context, and before handing out a locus it has
+//! already moved that context on to the next interval locus. `next_locus` produces the pileup;
+//! `look_ahead`, called once the pileup has been used, does the moving on, so a caller that acts
+//! on the locus afterwards (the activity profile, region hand-off, QD draws) sees the reads GATK's
+//! `AssemblyRegionIterator` has seen at that point.
 
 use std::collections::VecDeque;
 
@@ -67,7 +74,7 @@ pub struct PileupElement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocusPoll {
     /// The pileup of the next interval locus (empty where nothing covers it). `read` indexes
-    /// [`LocusIterator::reads`] until the next `push` or `next_locus`.
+    /// [`LocusIterator::reads`] until the next `look_ahead` or `next_locus`.
     Ready(i32, Vec<PileupElement>),
     /// More reads (or `finish`) are needed before the next locus is known.
     NeedReads,
@@ -321,8 +328,11 @@ pub struct LocusIterator {
     /// Reads with a live state, in arrival order (`readStatesByAlignmentStart`).
     reads: Vec<HcRead>,
     states: Vec<ReadState>,
-    /// The states have produced the current position and must step before the next.
-    must_step: bool,
+    /// `IntervalAlignmentContextIterator.currentAlignmentContext` when it is a real
+    /// `LocusIteratorByState` context: the states sit at this position, where their pileup is
+    /// not empty, and have not stepped past it yet (so [`LocusIterator::reads`] still indexes the
+    /// pileup produced there).
+    held: Option<i64>,
     last_pushed_start: Option<i32>,
     finished: bool,
 }
@@ -345,7 +355,7 @@ impl LocusIterator {
             pending: VecDeque::new(),
             reads: Vec::new(),
             states: Vec::new(),
-            must_step: false,
+            held: None,
             last_pushed_start: None,
             finished: false,
         }
@@ -363,7 +373,7 @@ impl LocusIterator {
         self.finished = true;
     }
 
-    /// The reads the elements of the last produced pileup index.
+    /// The reads the elements of the last produced pileup index (until `look_ahead`).
     pub fn reads(&self) -> &[HcRead] {
         &self.reads
     }
@@ -374,6 +384,9 @@ impl LocusIterator {
     }
 
     /// `PerSampleReadStateManager.updateReadStates`: step every state, dropping finished reads.
+    ///
+    /// GATK steps the read states as soon as it has built a context, so a read ending in a
+    /// deletion fails one context earlier in GATK than here (no pull or RNG effect).
     fn step_states(&mut self) -> Result<(), HcError> {
         let mut keep = Vec::with_capacity(self.states.len());
         for (state, read) in self.states.iter_mut().zip(&self.reads) {
@@ -417,13 +430,18 @@ impl LocusIterator {
     fn pileup(&self, pos: i32) -> Vec<PileupElement> {
         let mut out = Vec::with_capacity(self.states.len());
         for (i, (state, read)) in self.states.iter().zip(&self.reads).enumerate() {
-            let op = state.current.expect("live state").0;
-            if op == CigarOp::Skip || is_base_inside_adaptor(read, pos) {
+            if Self::excluded(state, read, pos) {
                 continue;
             }
             out.push(state.element(i, read));
         }
         out
+    }
+
+    /// An `N` element, or a base inside the read's adaptor: left out of the pileup.
+    fn excluded(state: &ReadState, read: &HcRead, pos: i32) -> bool {
+        let op = state.current.expect("live state").0;
+        op == CigarOp::Skip || is_base_inside_adaptor(read, pos)
     }
 
     /// Moves to the next interval locus.
@@ -439,45 +457,87 @@ impl LocusIterator {
         }
     }
 
-    /// The pileup of the next interval locus, or what is needed first.
-    pub fn next_locus(&mut self) -> Result<LocusPoll, HcError> {
+    /// `IntervalAlignmentContextIterator.advanceAlignmentContextToCurrentInterval`
+    /// (IntervalAlignmentContextIterator.java:93-109) over `LocusIteratorByState.next`
+    /// (`lazyLoadNextAlignmentContext`, LocusIteratorByState.java:285-326): moves the states to
+    /// their first non-empty pileup at or after `target`, taking in the reads that start at each
+    /// position on the way. `Ok(false)`: more reads (or `finish`) are needed first. `Ok(true)`:
+    /// there, or out of reads (`held` is `None`).
+    fn advance_context(&mut self, target: i64) -> Result<bool, HcError> {
         loop {
-            if self.interval >= self.intervals.len() {
-                return Ok(LocusPoll::Done);
-            }
-            if self.must_step {
-                self.step_states()?;
-                self.must_step = false;
-            }
-            let locus = self.locus;
-            let Some(pos) = self.libs_position() else {
-                if !self.finished {
-                    return Ok(LocusPoll::NeedReads);
+            if let Some(held) = self.held {
+                if held >= target {
+                    return Ok(true);
                 }
-                // No more data: every remaining locus is empty.
-                self.advance_locus();
-                return Ok(LocusPoll::Ready(locus, Vec::new()));
-            };
-            if pos > i64::from(locus) {
-                // Nothing covers the locus (IntervalAlignmentContextIterator's empty context).
-                self.advance_locus();
-                return Ok(LocusPoll::Ready(locus, Vec::new()));
+                // updateReadStates: GATK steps right after building the pileup; stepping here,
+                // when the next one is wanted, keeps `reads` valid for the last pileup.
+                self.step_states()?;
+                self.held = None;
             }
+            let Some(pos) = self.libs_position() else {
+                return Ok(self.finished);
+            };
             if !self.complete_through(pos) {
-                return Ok(LocusPoll::NeedReads);
+                return Ok(false);
             }
             self.collect_pending(pos)?;
             if self.states.is_empty() {
                 // Every read starting here was dropped; look again.
                 continue;
             }
-            self.must_step = true;
-            if pos == i64::from(locus) {
-                let elements = self.pileup(locus);
-                self.advance_locus();
-                return Ok(LocusPoll::Ready(locus, elements));
+            let pos32 = pos as i32;
+            if self
+                .states
+                .iter()
+                .zip(&self.reads)
+                .all(|(state, read)| Self::excluded(state, read, pos32))
+            {
+                // No element: LocusIteratorByState produces no context here and moves on.
+                self.step_states()?;
+            } else {
+                self.held = Some(pos);
             }
-            // A position before the locus (padding or a gap between intervals): step past it.
         }
+    }
+
+    /// The pileup of the next interval locus, or what is needed first
+    /// (`IntervalAlignmentContextIterator.next`, IntervalAlignmentContextIterator.java:57-87:
+    /// the held context if it is at the locus, else an empty pileup).
+    ///
+    /// Call [`LocusIterator::look_ahead`] after using the pileup, as GATK has done by the time
+    /// `AssemblyRegionIterator` sees the locus.
+    pub fn next_locus(&mut self) -> Result<LocusPoll, HcError> {
+        if self.interval >= self.intervals.len() {
+            return Ok(LocusPoll::Done);
+        }
+        let locus = self.locus;
+        if !self.advance_context(i64::from(locus))? {
+            return Ok(LocusPoll::NeedReads);
+        }
+        let elements = if self.held == Some(i64::from(locus)) {
+            self.pileup(locus)
+        } else {
+            // Nothing covers the locus (IntervalAlignmentContextIterator's empty context).
+            Vec::new()
+        };
+        self.advance_locus();
+        Ok(LocusPoll::Ready(locus, elements))
+    }
+
+    /// The read look-ahead of `IntervalAlignmentContextIterator.next`: before it hands out a
+    /// locus, GATK's iterator moves on to the next interval locus and, if the context it holds is
+    /// before that locus, advances `LocusIteratorByState` to its first context at or after it
+    /// (IntervalAlignmentContextIterator.java:66-69, 72-82, 93-101), taking in every read that
+    /// starts up to that context and peeking at the next one. After the last locus it pulls
+    /// nothing (`currentInterval` is null).
+    ///
+    /// `Ok(false)`: push more reads (or `finish`) and call again. The elements of the pileup
+    /// [`LocusIterator::next_locus`] just produced no longer index [`LocusIterator::reads`]
+    /// once this has been called.
+    pub fn look_ahead(&mut self) -> Result<bool, HcError> {
+        if self.interval >= self.intervals.len() {
+            return Ok(true);
+        }
+        self.advance_context(i64::from(self.locus))
     }
 }

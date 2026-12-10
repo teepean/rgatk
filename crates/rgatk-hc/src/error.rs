@@ -112,4 +112,15 @@ pub enum HcError {
     /// (`GATKVariantContextUtils.simpleMerge`, `determineReferenceAllele`), message reproduced.
     #[error("{0}")]
     Variant(String),
+    /// The run was cancelled (Ctrl-C / SIGTERM, `rgatk_common::cancel`), or a thread of the run
+    /// was told to stop because an earlier error or panic ended it (that error is the one
+    /// returned).
+    #[error("interrupted")]
+    Interrupted,
+    /// A bug in rgatk itself (a state that cannot happen).
+    #[error("internal error: {0}")]
+    Internal(String),
+    /// An option or value rgatk does not support (rgatk's own message; GATK has none).
+    #[error("{0}")]
+    Usage(String),
 }

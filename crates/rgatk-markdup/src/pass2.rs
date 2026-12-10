@@ -878,6 +878,7 @@ fn write_marked_sequential<I>(
 where
     I: IntoIterator<Item = Result<i64, MarkDupError>>,
 {
+    use crate::cancel::CancelCheck;
     let OpenedInput {
         header,
         blocks: mut input,

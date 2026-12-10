@@ -3,140 +3,17 @@
 //! Every row of `tests/fixtures/hc/vcf_cases.tsv` was run through GATK by
 //! `scripts/oracle/make-hc-vcf-cases.sh` (`-O <case>.vcf`, default annotations) on the committed
 //! inputs of `tests/golden/hc/inputs/`; `tests/golden/hc/vcf/<case>.vcf` is GATK's VCF without
-//! its `##GATKCommandLine` line. Each case here runs the flow of `rgatk-hc-regions -O` (one
-//! `JavaRandom` shared by the downsampler and the QD fix-up, regions in traversal order) on
-//! exactly those files and requires the VCF to be byte-identical to the golden.
+//! its `##GATKCommandLine` line. Each case here runs `rgatk-hc-regions -O`
+//! (`run_haplotype_caller`: one `JavaRandom` shared by the downsampler and the QD fix-up, drawn
+//! in GATK's order) on exactly those files, on one thread and on four, and requires the VCF to be
+//! byte-identical to the golden.
+
+mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use rgatk_common::reference;
-use rgatk_hc::call_region::{AnnotationOptions, VcfCaller};
-use rgatk_hc::{find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource};
-use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-struct Case {
-    name: String,
-    fixture: String,
-    reference: String,
-    input: String,
-    ploidy: usize,
-    expect: String,
-    args: Vec<String>,
-}
-
-fn cases() -> Vec<Case> {
-    let path = root().join("tests/fixtures/hc/vcf_cases.tsv");
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    text.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            assert_eq!(f.len(), 7, "vcf_cases.tsv row: {l}");
-            Case {
-                name: f[0].to_string(),
-                fixture: f[1].to_string(),
-                reference: f[2].to_string(),
-                input: f[3].to_string(),
-                ploidy: f[4].parse().unwrap(),
-                expect: f[5].to_string(),
-                args: if f[6] == "-" {
-                    Vec::new()
-                } else {
-                    f[6].split(' ').map(str::to_string).collect()
-                },
-            }
-        })
-        .collect()
-}
-
-/// The `-L` values of `args` (a file value, relative to the repository root, made absolute) and
-/// the annotation options (`-AX QualByDepth`).
-fn parse_args(args: &[String]) -> (Vec<String>, AnnotationOptions) {
-    assert!(args.len().is_multiple_of(2), "args: {args:?}");
-    let mut intervals = Vec::new();
-    let mut options = AnnotationOptions::default();
-    for pair in args.chunks(2) {
-        match (pair[0].as_str(), pair[1].as_str()) {
-            ("-L", v) if v.starts_with("tests/") => {
-                intervals.push(root().join(v).to_string_lossy().into_owned())
-            }
-            ("-L", v) => intervals.push(v.to_string()),
-            ("-AX", "QualByDepth") => options.exclude_qual_by_depth = true,
-            _ => panic!("args: {args:?}"),
-        }
-    }
-    (intervals, options)
-}
-
-/// `rgatk-hc-regions -O <dir>/out.vcf`: the VCF's bytes.
-fn run_case(case: &Case, dir: &Path) -> Result<Vec<u8>, HcError> {
-    let inputs = root().join("tests/golden/hc/inputs");
-    let input = match case.input.as_str() {
-        "bam" => inputs.join(format!("{}.bam", case.fixture)),
-        "cram" => inputs.join(format!("{}.cram", case.fixture)),
-        other => panic!("{}: unknown input kind {other}", case.name),
-    };
-    let reference = reference::open(&root().join("tests/fixtures/hc").join(&case.reference))?;
-    let mut source = ReadSource::open(&input, None, &reference)?;
-    let (interval_args, options) = parse_args(&case.args);
-    let intervals = if interval_args.is_empty() {
-        whole_contigs_in_reads_order(&source, &reference)?
-    } else {
-        parse_intervals(&interval_args, &reference.dictionary())?
-    };
-    let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
-    let out = dir.join(format!("{}.vcf", case.name));
-    let mut vcf = VcfCaller::create(&out, source.header(), &names, case.ploidy, options, "")?;
-    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
-    find_regions(
-        &mut source,
-        &reference,
-        &intervals,
-        case.ploidy,
-        &mut rng,
-        &mut |region, rng| vcf.region(&region, rng),
-    )?;
-    vcf.finish()?;
-    Ok(fs::read(&out).unwrap())
-}
-
-fn golden(name: &str, ext: &str) -> Vec<u8> {
-    let path = root().join(format!("tests/golden/hc/vcf/{name}.{ext}"));
-    fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// The first differing line of two outputs, for the failure message.
-fn first_difference(gatk: &[u8], rgatk: &[u8]) -> String {
-    let (g, r) = (
-        String::from_utf8_lossy(gatk),
-        String::from_utf8_lossy(rgatk),
-    );
-    let (gl, rl): (Vec<&str>, Vec<&str>) = (g.lines().collect(), r.lines().collect());
-    for i in 0..gl.len().max(rl.len()) {
-        if gl.get(i) != rl.get(i) {
-            return format!(
-                "line {}: GATK {:?}, rgatk {:?}",
-                i + 1,
-                gl.get(i),
-                rl.get(i)
-            );
-        }
-    }
-    "line endings differ".to_string()
-}
-
-fn records(vcf: &[u8]) -> Vec<&str> {
-    std::str::from_utf8(vcf)
-        .unwrap()
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .collect()
-}
+use common::vcfcases::{cases, check_cases, golden, records};
+use rgatk_hc::run_haplotype_caller;
 
 /// A record line without its `QD=...;` INFO entry.
 fn without_qd(record: &str) -> String {
@@ -152,53 +29,20 @@ fn without_qd(record: &str) -> String {
 #[test]
 fn vcf_matches_gatk_goldens() {
     let cases = cases();
-    assert_eq!(cases.len(), 39, "vcf_cases.tsv");
+    // 40 `ok` cases, 2 `fail:` cases (no output file is left behind)
+    assert_eq!(cases.len(), 42, "vcf_cases.tsv");
     let dir = tempfile::tempdir().unwrap();
-    let mut failures = Vec::new();
-    let mut total_records = 0;
-    for case in &cases {
-        let exit: i32 = String::from_utf8(golden(&case.name, "exit"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        match (
-            exit,
-            case.expect.strip_prefix("fail:"),
-            run_case(case, dir.path()),
-        ) {
-            (0, None, Ok(vcf)) => {
-                let g = golden(&case.name, "vcf");
-                total_records += records(&g).len();
-                if vcf != g {
-                    failures.push(format!(
-                        "{}: VCF differs at {}",
-                        case.name,
-                        first_difference(&g, &vcf)
-                    ));
-                }
-            }
-            (e, Some(text), Err(err)) if e != 0 => {
-                let msg = err.to_string();
-                if !msg.contains(text) {
-                    failures.push(format!(
-                        "{}: rgatk error {msg:?} does not contain {text:?}",
-                        case.name
-                    ));
-                }
-            }
-            (e, expect, Ok(_)) => failures.push(format!(
-                "{}: GATK exit {e} (expect {expect:?}), rgatk succeeded",
-                case.name
-            )),
-            (e, expect, Err(err)) => failures.push(format!(
-                "{}: GATK exit {e} (expect {expect:?}), rgatk failed: {err}",
-                case.name
-            )),
+    for threads in [1, 4] {
+        let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
+            run_haplotype_caller(config)?;
+            Ok(fs::read(&config.output).unwrap())
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert_eq!(total_records, 213, "golden records");
+        for case in cases.iter().filter(|c| c.expect.starts_with("fail:")) {
+            assert!(!dir.path().join(format!("{}.vcf", case.name)).exists());
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(total_records, 210, "golden records");
 }
 
 /// The QD fix-up records of a golden: hom-alt calls whose raw QD (QUAL / FORMAT DP, the

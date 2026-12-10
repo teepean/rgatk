@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use crate::args::{FlowArgs, ProgramRecordArgs, RecordEdits};
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelCheck, CancelFlag};
 use crate::error::MarkDupError;
 use crate::input::{open_input, InputFormat};
 use crate::output::{create_sink, OutputFile, OutputFormat};

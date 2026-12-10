@@ -1,0 +1,5 @@
+# HaplotypeCaller arguments
+-R {REF}
+-I {BAM}   -O {OUT}
+
+--sample-ploidy	1

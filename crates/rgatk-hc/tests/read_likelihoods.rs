@@ -457,8 +457,8 @@ fn reads(n: usize) -> Vec<HcRead> {
         .collect()
 }
 
-fn names(reads: &[HcRead]) -> Vec<String> {
-    reads.iter().map(HcRead::name_str).collect()
+fn names<R: std::borrow::Borrow<HcRead>>(reads: &[R]) -> Vec<String> {
+    reads.iter().map(|r| r.borrow().name_str()).collect()
 }
 
 /// A collection with `values[a][r]`.
@@ -709,7 +709,7 @@ fn filtered_evidence_is_shared_as_gatk_shares_it() {
 #[test]
 fn adding_and_changing_evidence() {
     let mut lk = matrix(&[&[-1.0, -2.0], &[-3.0, -4.0]]);
-    let mut extra = reads(4);
+    let mut extra: Vec<Arc<HcRead>> = reads(4).into_iter().map(Arc::new).collect();
     extra.remove(0); // r1 (already present), r2, r3
     extra.push(extra[1].clone()); // r2 again
     lk.add_evidence(&extra, 0.0);
@@ -720,19 +720,100 @@ fn adding_and_changing_evidence() {
     );
     lk.add_evidence(&[], -7.0);
     assert_eq!(lk.evidence_count(), 4);
-    let r9 = named(read(b"ACGTACGTAC", &[30; 10], 60), "r9");
+    let r9 = Arc::new(named(read(b"ACGTACGTAC", &[30; 10], 60), "r9"));
     lk.add_evidence(std::slice::from_ref(&r9), -7.0);
     assert_eq!(lk.values[1], vec![-3.0, -4.0, 0.0, 0.0, -7.0]);
 
     // changeEvidence: same likelihoods, new reads
-    let mut replaced: Vec<HcRead> = lk.evidence.clone();
-    for r in &mut replaced {
-        r.start += 100;
-    }
+    let replaced: Vec<Arc<HcRead>> = lk
+        .evidence
+        .iter()
+        .map(|r| {
+            let mut r = (**r).clone();
+            r.start += 100;
+            Arc::new(r)
+        })
+        .collect();
     lk.change_evidence(replaced).unwrap();
     assert!(lk.evidence.iter().all(|r| r.start == 101));
     assert_eq!(lk.values[0], vec![-1.0, -2.0, 0.0, 0.0, -7.0]);
-    assert!(lk.change_evidence(reads(2)).is_err());
+    assert!(lk
+        .change_evidence(reads(2).into_iter().map(Arc::new).collect())
+        .is_err());
+}
+
+#[test]
+fn adding_many_reads_keeps_first_occurrence_order() {
+    // 10,000 reads present; 20,000 added: every present read again (as the same shared read or
+    // an equal copy) interleaved with 10,000 new ones, the new ones each twice
+    let present: Vec<Arc<HcRead>> = (0..10_000)
+        .map(|i| Arc::new(named(read(b"ACGTACGTAC", &[30; 10], 60), &format!("p{i}"))))
+        .collect();
+    let mut lk = AlleleLikelihoods::new(vec![0usize, 1], Some(0), present.clone());
+    for r in 0..present.len() {
+        lk.set(0, r, -1.0);
+    }
+    let fresh: Vec<Arc<HcRead>> = (0..5_000)
+        .map(|i| Arc::new(named(read(b"ACGTACGTAC", &[30; 10], 60), &format!("n{i}"))))
+        .collect();
+    let mut added: Vec<Arc<HcRead>> = Vec::with_capacity(20_000);
+    for i in 0..5_000 {
+        added.push(Arc::clone(&fresh[i]));
+        added.push(if i % 2 == 0 {
+            Arc::clone(&present[2 * i])
+        } else {
+            Arc::new((*present[2 * i]).clone())
+        });
+        added.push(Arc::new((*fresh[i]).clone()));
+        added.push(Arc::clone(&present[2 * i + 1]));
+    }
+    assert_eq!(added.len(), 20_000);
+    lk.add_evidence(&added, -3.0);
+    assert_eq!(lk.evidence_count(), 15_000);
+    for (r, e) in lk.evidence.iter().enumerate() {
+        if r < 10_000 {
+            assert!(Arc::ptr_eq(e, &present[r]), "existing read {r} kept");
+            assert_eq!(lk.get(0, r), -1.0);
+        } else {
+            // the first occurrence of each new read
+            assert!(Arc::ptr_eq(e, &fresh[r - 10_000]), "new read {r}");
+            assert_eq!((lk.get(0, r), lk.get(1, r)), (-3.0, -3.0));
+        }
+    }
+    assert_eq!(lk.values[1].len(), 15_000);
+}
+
+#[test]
+fn copies_of_a_collection_share_its_reads() {
+    let mut lk = matrix(&[&[-1.0, -2.0, -30.0], &[-3.0, -4.0, -31.0]]);
+    lk.filter_poorly_modeled_evidence(|_| -8.0).unwrap();
+    let copy = lk.clone();
+    assert_eq!(copy.evidence_count(), 2);
+    for (a, b) in lk.evidence.iter().zip(&copy.evidence) {
+        assert!(Arc::ptr_eq(a, b));
+    }
+    assert_eq!(copy.values, lk.values);
+    // a clone has its own filtered list, holding the same reads
+    assert!(!copy.shares_filtered_evidence_with(&lk));
+    assert!(Arc::ptr_eq(
+        &copy.filtered_evidence()[0],
+        &lk.filtered_evidence()[0]
+    ));
+    // a marginalisation shares the reads too, and can carry other evidence
+    let m = lk
+        .marginalize(&[(TestAllele("A", true), vec![0, 1])])
+        .unwrap();
+    assert!(Arc::ptr_eq(&m.evidence[1], &lk.evidence[1]));
+    let other: Vec<Arc<HcRead>> = reads(2).into_iter().map(Arc::new).collect();
+    let m = lk
+        .marginalize_with_evidence(&[(TestAllele("A", true), vec![1])], &other)
+        .unwrap();
+    assert!(Arc::ptr_eq(&m.evidence[0], &other[0]));
+    assert_eq!(m.values, vec![vec![-3.0, -4.0]]);
+    assert!(m.shares_filtered_evidence_with(&lk));
+    assert!(lk
+        .marginalize_with_evidence(&[(TestAllele("A", true), vec![1])], &other[..1])
+        .is_err());
 }
 
 // ---- the engine on hand cases --------------------------------------------------------------
@@ -749,7 +830,7 @@ fn engine_hand_cases() {
     // a read matching neither: below −4 everywhere (20 bases: one error allowed)
     let mut r_bad = read(b"TTTTTTTTTTTTTTTTTTTT", &[30; 20], 60);
     r_bad.name = b"bad".to_vec();
-    let lk = compute_read_likelihoods(&haps, &[r_ref, r_alt, r_bad]).unwrap();
+    let lk = compute_read_likelihoods(&haps, &[r_ref, r_alt, r_bad].map(Arc::new)).unwrap();
     assert_eq!(lk.alleles, vec![0, 1]);
     assert_eq!(lk.reference_index, Some(1));
     assert_eq!(names(&lk.evidence), ["ref", "alt"]);

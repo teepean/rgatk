@@ -30,7 +30,6 @@ pub mod strand_bias;
 use rgatk_java::random::JavaRandom;
 
 use crate::error::HcError;
-use crate::genotyping::EventCall;
 use crate::likelihoods::AlleleLikelihoods;
 use crate::variant::{Allele, Genotype, InfoValue, VariantContext};
 
@@ -116,6 +115,25 @@ pub fn annotate(
     rng: &mut JavaRandom,
     ploidy: usize,
 ) -> Result<VariantContext, HcError> {
+    let (mut vc, qd) = annotate_except_qd(vc, likelihoods, ploidy)?;
+    if let Some(v) = qd.resolve(rng) {
+        vc.info
+            .insert(qual_by_depth::QUAL_BY_DEPTH_KEY.to_string(), v);
+    }
+    Ok(vc)
+}
+
+/// [`annotate`] without the QD key: every other annotation written, and the call's QD before
+/// `fixTooHighQD` ([`qual_by_depth::qd_value`], computed on the genotype-annotated call as GATK
+/// computes it). No random generator: the caller resolves the QD
+/// ([`qual_by_depth::QdValue::resolve`]) where GATK draws, or drops it for `-AX QualByDepth`.
+/// The INFO annotations write disjoint keys, so the QD key inserted afterwards gives the same
+/// record.
+pub fn annotate_except_qd(
+    vc: VariantContext,
+    likelihoods: &AlleleLikelihoods<Allele>,
+    ploidy: usize,
+) -> Result<(VariantContext, qual_by_depth::QdValue), HcError> {
     let mut vc = vc;
     // annotateGenotypes: DepthPerAlleleBySample, DepthPerSampleHC
     if let Some(mut g) = vc.genotype.take() {
@@ -155,10 +173,7 @@ pub fn annotate(
         rank_sum::MAP_QUAL_RANK_SUM_KEY,
         rank_sum::rank_sum(rank_sum::RankSumKind::MappingQuality, &vc, likelihoods)?,
     );
-    put(
-        qual_by_depth::QUAL_BY_DEPTH_KEY,
-        qual_by_depth::qual_by_depth(&vc, likelihoods, rng),
-    );
+    let qd = qual_by_depth::qd_value(&vc, likelihoods);
     put(
         mapping_quality::RMS_MAPPING_QUALITY_KEY,
         mapping_quality::rms_mapping_quality(likelihoods),
@@ -174,13 +189,5 @@ pub fn annotate(
     for (k, v) in added {
         vc.info.insert(k.to_string(), v);
     }
-    Ok(vc)
-}
-
-/// The annotator `OutputStage::emit_region` takes: [`annotate`] with the event's annotation
-/// likelihoods.
-pub fn annotator(
-    ploidy: usize,
-) -> impl FnMut(VariantContext, &EventCall, &mut JavaRandom) -> Result<VariantContext, HcError> {
-    move |vc, event, rng| annotate(vc, &event.annotation_likelihoods, rng, ploidy)
+    Ok((vc, qd))
 }

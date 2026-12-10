@@ -8,6 +8,8 @@ license.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 rgatk-markdup = { path = "../rgatk-markdup" }
+rgatk-common = { path = "../rgatk-common" }
+rgatk-hc = { path = "../rgatk-hc" }
 
 [dev-dependencies]
 noodles.workspace = true

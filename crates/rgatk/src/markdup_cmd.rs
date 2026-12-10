@@ -6,36 +6,12 @@ use clap::ArgAction;
 use rgatk_markdup::args::{
     FlowArgs, FlowDupStrategy, ProgramRecordArgs, RecordEdits, TaggingPolicy,
 };
-use rgatk_markdup::cancel::CancelFlag;
 use rgatk_markdup::error::MarkDupError;
 use rgatk_markdup::output::output_format;
 use rgatk_markdup::threads::Threads;
 use rgatk_markdup::{run, MarkDupArgs};
 
-/// Exit status after an interrupted run: 128 + SIGINT, the shell convention for Ctrl-C. The
-/// handler cannot tell which signal arrived, so SIGTERM and SIGHUP exit 130 too.
-const EXIT_INTERRUPTED: u8 = 130;
-
-/// Sets `cancel` on SIGINT, SIGTERM or SIGHUP (Windows: Ctrl-C, Ctrl-Break, console close) so
-/// the run stops at its next check and removes its temporary files. A second signal exits at
-/// once, leaving temporary files behind. SIGKILL cannot be handled: after `kill -9` the spill
-/// directory (`rgatk-sort-*` in TMP_DIR) and the hidden `.<output>.XXXXXX.tmp` files remain.
-fn install_cancel_handler(cancel: &CancelFlag) {
-    let flag = cancel.clone();
-    let installed = ctrlc::set_handler(move || {
-        if flag.is_cancelled() {
-            eprintln!("rgatk MarkDuplicates: interrupted again, exiting without cleanup");
-            std::process::exit(i32::from(EXIT_INTERRUPTED));
-        }
-        eprintln!("rgatk MarkDuplicates: interrupted, removing temporary files");
-        flag.cancel();
-    });
-    if let Err(e) = installed {
-        eprintln!(
-            "rgatk MarkDuplicates: warning: cannot install a signal handler ({e}); an interrupted run may leave temporary files"
-        );
-    }
-}
+use crate::signals::{install_cancel_handler, EXIT_INTERRUPTED};
 
 /// The command-line value meaning null (see `cli_compat`).
 const NULL: &str = "null";
@@ -402,7 +378,7 @@ pub fn main(args: MarkDuplicatesArgs, command_line: String) -> ExitCode {
         threads: args.rgatk_threads.unwrap_or_else(Threads::available),
         ..MarkDupArgs::new(args.input[0].clone(), args.output, args.metrics_file)
     };
-    install_cancel_handler(&run_args.cancel);
+    install_cancel_handler("rgatk MarkDuplicates", &run_args.cancel);
     match run(&run_args) {
         Ok(s) => {
             if s.records_removed == 0 {

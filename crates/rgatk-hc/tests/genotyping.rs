@@ -105,14 +105,15 @@ fn event_text(c: &EventCall, sep: &str) -> String {
     );
     let n = c.read_likelihoods.evidence_count();
     t.push("A".into());
-    t.push(c.annotation_likelihoods.evidence_count().to_string());
+    let annotation_likelihoods = c.annotation_likelihoods();
+    t.push(annotation_likelihoods.evidence_count().to_string());
     t.extend(
-        c.annotation_likelihoods.evidence[n..]
+        annotation_likelihoods.evidence[n..]
             .iter()
             .map(|r| r.name_str()),
     );
     t.push("W".into());
-    t.push(values_fnv(&c.annotation_likelihoods));
+    t.push(values_fnv(&annotation_likelihoods));
     t.join(sep)
 }
 
@@ -378,19 +379,20 @@ fn hand_cases() -> Vec<Hand> {
 
 fn run_hand(c: &Hand) -> Result<Vec<EventCall>, rgatk_hc::HcError> {
     let ref_index = c.haplotypes.iter().position(|h| h.is_ref).unwrap();
+    let reads: Vec<Arc<HcRead>> = c.reads.iter().cloned().map(Arc::new).collect();
     let trimmed = TrimmedAssembly {
         span: c.window,
         padded_span: c.window,
         haplotypes: c.haplotypes.clone(),
         ref_index,
-        reads: c.reads.clone(),
-        filtered_reads: c.filtered.clone(),
+        reads: reads.clone(),
+        filtered_reads: c.filtered.iter().cloned().map(Arc::new).collect(),
         reaches_genotyping: true,
     };
     let mut lk = AlleleLikelihoods::new(
         (0..c.haplotypes.len()).collect(),
         Some(ref_index),
-        c.reads.clone(),
+        reads.clone(),
     );
     for (r, row) in c.values.iter().enumerate() {
         for (a, &v) in row.iter().enumerate() {
@@ -401,7 +403,7 @@ fn run_hand(c: &Hand) -> Result<Vec<EventCall>, rgatk_hc::HcError> {
     genotype_region_events_with_max_genotype_count(
         &trimmed,
         &lk,
-        &c.reads,
+        &reads,
         &c.reference,
         ref_loc,
         c.ploidy,
@@ -456,10 +458,10 @@ fn hand_case_details() {
         .any(|n| n == "outL" || n == "outR" || n == "soft"));
     // the MQ-filtered read overlapping the window is added for annotation at likelihood 0
     let n = e.read_likelihoods.evidence_count();
-    assert_eq!(e.annotation_likelihoods.evidence_count(), n + 1);
-    assert_eq!(e.annotation_likelihoods.evidence[n].name_str(), "f1");
+    assert_eq!(e.annotation_likelihoods().evidence_count(), n + 1);
+    assert_eq!(e.annotation_likelihoods().evidence[n].name_str(), "f1");
     assert!(e
-        .annotation_likelihoods
+        .annotation_likelihoods()
         .values
         .iter()
         .all(|row| row[n] == 0.0));
@@ -519,7 +521,7 @@ fn overlap_is_clipped_to_the_contig() {
     alt[9] = b'G';
     let mut a = Haplotype::new(&alt, false);
     a.set_cigar(&parse_cigar("10M").unwrap()).unwrap();
-    let reads = vec![hand_read("x", 1, "10M", 60)];
+    let reads = vec![Arc::new(hand_read("x", 1, "10M", 60))];
     let trimmed = TrimmedAssembly {
         span: (1, 10),
         padded_span: (1, 10),
@@ -542,7 +544,7 @@ fn input_errors() {
     let reference = b"ACGTACGTAC".to_vec();
     let mut r = Haplotype::new(&reference, true);
     r.set_cigar(&parse_cigar("10M").unwrap()).unwrap();
-    let reads = vec![hand_read("x", 1, "10M", 60)];
+    let reads = vec![Arc::new(hand_read("x", 1, "10M", 60))];
     let trimmed = TrimmedAssembly {
         span: (1, 10),
         padded_span: (1, 10),

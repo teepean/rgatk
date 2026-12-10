@@ -3,8 +3,9 @@
 //! sequence repository CRAM decoding reads from, and the check of the header's `@SQ` lines
 //! (`LN`, `M5`) against it.
 use std::collections::HashMap;
-use std::io::{self, BufRead, Seek, SeekFrom};
+use std::io::{self, BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use md5::{Digest, Md5};
 use noodles::core::Region;
@@ -76,7 +77,7 @@ pub fn open(path: &Path) -> Result<Reference, RefError> {
         Ok(index) => index,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             eprintln!(
-                "rgatk MarkDuplicates: note: {} has no .fai index; indexing it in memory",
+                "rgatk: note: {} has no .fai index; indexing it in memory",
                 path.display()
             );
             fasta::fs::index(path).map_err(read_error)?
@@ -277,21 +278,36 @@ impl Reference {
         let mut bases = UppercaseContigs { reader, file_len }
             .read_contig(name.as_bytes())
             .map_err(|e| self.read_error(e))?;
-        for (i, b) in bases.iter_mut().enumerate() {
-            match *b {
-                b'A' | b'C' | b'G' | b'T' => {}
-                b'N' | b'R' | b'Y' | b'M' | b'K' | b'W' | b'S' | b'B' | b'D' | b'H' | b'V' => {
-                    *b = b'N'
-                }
-                base => {
-                    return Err(RefError::BadReferenceBase {
-                        contig: name.to_string(),
-                        position: i as u64 + 1,
-                        base,
-                    })
-                }
-            }
+        convert_iupac_to_n(name, &mut bases)?;
+        Ok(bases)
+    }
+
+    /// [`Reference::contig_bases`] read straight into a shared buffer: the bases go into the
+    /// `Arc<[u8]>` as they are read, so the contig is never held twice (`Arc::from` a `Vec`
+    /// copies it). When the sequence is not exactly the `.fai` length the bytes come from
+    /// [`Reference::contig_bases`] instead, so the result is the same in every case.
+    pub fn contig_bases_shared(&self, name: &str) -> Result<Arc<[u8]>, RefError> {
+        if self.contig_len(name).is_none() {
+            return Err(RefError::MissingContig {
+                contig: name.to_string(),
+                path: self.path.clone(),
+            });
         }
+        let reader = fasta::io::indexed_reader::Builder::default()
+            .set_index(self.index.clone())
+            .build_from_path(&self.path)
+            .map_err(|e| self.read_error(e))?;
+        let file_len = std::fs::metadata(&self.path)
+            .map_err(|e| self.read_error(e))?
+            .len();
+        let read = UppercaseContigs { reader, file_len }
+            .read_contig_shared(name.as_bytes())
+            .map_err(|e| self.read_error(e))?;
+        let Some(mut bases) = read else {
+            return self.contig_bases(name).map(Arc::from);
+        };
+        let buf = Arc::get_mut(&mut bases).expect("a new Arc has no other owner");
+        convert_iupac_to_n(name, buf)?;
         Ok(bases)
     }
 
@@ -411,6 +427,66 @@ where
     }
 }
 
+impl<R> UppercaseContigs<R>
+where
+    R: BufRead + Seek,
+{
+    /// `read_contig` into an `Arc<[u8]>` of the `.fai` length, allocated once: `None` when the
+    /// sequence (up to the next definition or the end) is not exactly that long, or the length
+    /// exceeds the file.
+    fn read_contig_shared(&mut self, name: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
+        let index = self.reader.index();
+        let offset = index.query(&Region::new(name, ..))?;
+        let length = index
+            .as_ref()
+            .iter()
+            .find(|r| r.name() == name)
+            .map_or(0, fai::Record::length);
+        let Some(length) = usize::try_from(length)
+            .ok()
+            .filter(|&l| l as u64 <= self.file_len)
+        else {
+            return Ok(None);
+        };
+        // a TrustedLen iterator: one allocation of the final size
+        let mut bases: Arc<[u8]> = std::iter::repeat_n(0u8, length).collect();
+        let buf = Arc::get_mut(&mut bases).expect("a new Arc has no other owner");
+        let inner = self.reader.get_mut();
+        inner.seek(SeekFrom::Start(offset))?;
+        let mut fasta_reader = fasta::io::Reader::new(inner);
+        let mut sequence = fasta_reader.sequence_reader();
+        match sequence.read_exact(buf) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        if !sequence.fill_buf()?.is_empty() {
+            return Ok(None);
+        }
+        buf.make_ascii_uppercase();
+        Ok(Some(bases))
+    }
+}
+
+/// The base conversion of [`Reference::contig_bases`] on upper-cased bases
+/// (`BaseUtils.convertIUPACtoN(bases, true, ..)`).
+fn convert_iupac_to_n(name: &str, bases: &mut [u8]) -> Result<(), RefError> {
+    for (i, b) in bases.iter_mut().enumerate() {
+        match *b {
+            b'A' | b'C' | b'G' | b'T' => {}
+            b'N' | b'R' | b'Y' | b'M' | b'K' | b'W' | b'S' | b'B' | b'D' | b'H' | b'V' => *b = b'N',
+            base => {
+                return Err(RefError::BadReferenceBase {
+                    contig: name.to_string(),
+                    position: i as u64 + 1,
+                    base,
+                })
+            }
+        }
+    }
+    Ok(())
+}
+
 impl<R> fasta::repository::Adapter for UppercaseContigs<R>
 where
     R: BufRead + Seek + Send + Sync,
@@ -481,6 +557,47 @@ mod tests {
             r.contig_bases("nope"),
             Err(RefError::MissingContig { .. })
         ));
+    }
+
+    /// `contig_bases_shared` gives what `contig_bases` gives, the error included.
+    fn assert_shared_matches(r: &Reference, name: &str) {
+        match (r.contig_bases(name), r.contig_bases_shared(name)) {
+            (Ok(a), Ok(b)) => assert_eq!(&a[..], &b[..], "{name}"),
+            (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{name}"),
+            (a, b) => panic!("{name}: {a:?} vs {b:?}"),
+        }
+    }
+
+    #[test]
+    fn contig_bases_shared_reads_the_same_bases() {
+        let dir = tempfile::tempdir().unwrap();
+        for text in [
+            ">c1 desc\nacGTnRYKMswBDHV\n>c2\nGGcc\n",
+            ">c1\nACGTA\nCCGTA\nGG\n>c2\nAC\n>c3\nA\n\n>c4\nTTTT",
+            ">c1\r\nACGTA\r\nCCGTA\r\nGG\r\n>c2\r\nAC\r\n",
+            ">c1\nACGTA\nCCxTA\n>c2\nACGT\n",
+            ">c1\nACG\n",
+        ] {
+            let path = fasta_file(dir.path(), text);
+            let r = open(&path).unwrap();
+            for name in ["c1", "c2", "c3", "c4", "nope"] {
+                assert_shared_matches(&r, name);
+            }
+        }
+        // a .fai whose lengths are wrong: one too short, one too long
+        let path = dir.path().join("f.fa");
+        std::fs::write(&path, ">c1\nACGTA\nCCGTA\n>c2\nACGT\n").unwrap();
+        std::fs::write(
+            dir.path().join("f.fa.fai"),
+            "c1\t8\t4\t5\t6\nc2\t9\t20\t4\t5\n",
+        )
+        .unwrap();
+        let r = open(&path).unwrap();
+        assert_eq!(r.contig_bases_shared("c1").unwrap().len(), 10);
+        assert_eq!(&r.contig_bases_shared("c2").unwrap()[..], b"ACGT");
+        for name in ["c1", "c2"] {
+            assert_shared_matches(&r, name);
+        }
     }
 
     #[test]

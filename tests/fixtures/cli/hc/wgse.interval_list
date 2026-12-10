@@ -1,0 +1,5 @@
+@HD	VN:1.6	SO:coordinate
+@SQ	SN:chr1	LN:3000	M5:fe99a62981ea7dcf87522ff6de76a9af	UR:ref.fa
+@SQ	SN:chr2	LN:1500	M5:00b79bab52b11f9115dcd3c3f464ca55	UR:ref.fa
+chr1	650	1400	+	a
+chr2	280	320	-	b

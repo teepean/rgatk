@@ -26,8 +26,10 @@
 //!    INFO `MLEAC` / `MLEAF` (`min(1, AC / AN)` with AN the called alleles of the genotype).
 //!
 //! GATK records the call's deletions (`recordDeletions`) inside `calculateGenotypes`, after step 5;
-//! here the caller does it ([`crate::output_stage::OutputStage::emit_region`]) right after a call
-//! is returned, before the annotations, which is the same point in the sequence.
+//! here the ordered stage does it ([`crate::output_stage::OutputStage::emit_region`]): for a `*`
+//! event right after the call is returned, before the annotations; for any other event (genotyped
+//! in the region stage, where the queue is never read) from the call's recorded deletion sizes,
+//! at the same place in event order.
 
 use rgatk_java::jcompare::double_compare;
 use rgatk_java::jmath;

@@ -76,7 +76,7 @@ fn realign(
     haplotypes: &[Haplotype],
     ref_index: usize,
     padded: (i32, i32),
-) -> Result<Vec<(usize, HcRead)>, rgatk_hc::HcError> {
+) -> Result<Vec<(usize, Arc<HcRead>)>, rgatk_hc::HcError> {
     let best: Vec<usize> = lk
         .best_alleles_breaking_ties(|_, &h| {
             haplotype_alignment_tiebreaking_priority(&haplotypes[h])

@@ -104,3 +104,4 @@ pub fn same_f64(a: f64, b: f64) -> bool {
 
 pub mod asmgen;
 pub mod clipgen;
+pub mod vcfcases;

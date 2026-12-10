@@ -149,7 +149,8 @@ ____________________________________
 
 crates/rgatk/src/cli_compat.rs ports the command-line parsing rules of Barclay
 (https://github.com/broadinstitute/barclay), tag 5.0.0 (CommandLineArgumentParser,
-LegacyCommandLineArgumentParser, NamedArgumentDefinition, StrictBooleanConverter), distributed under
+LegacyCommandLineArgumentParser, NamedArgumentDefinition, StrictBooleanConverter, Argument
+(suppressFileExpansion)), distributed under
 the BSD 3-Clause licence below.
 
 Copyright (c) 2009-2016, GATK Authors. All rights reserved.

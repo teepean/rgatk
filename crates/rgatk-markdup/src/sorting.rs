@@ -11,7 +11,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 
-use crate::cancel::CancelFlag;
+use crate::cancel::{CancelCheck, CancelFlag};
 use crate::error::MarkDupError;
 use crate::read_ends::ReadEnds;
 use crate::threads::Threads;

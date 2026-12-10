@@ -10,8 +10,9 @@
 //!   `ExcessHet.calculateEH` and `QualByDepth.fixTooHighQD` on their own;
 //! - hand cases (`annotation_hand.tsv`: specs and GATK's outputs) for the printing edge cases;
 //! - end to end: the first 2,000 generated regions of `tests/common/asmgen.rs` through the region
-//!   stage (the pipeline of `tests/calling.rs`) and [`OutputStage::emit_region`] with
-//!   [`annotate::annotator`], one run generator shared by both ploidies.
+//!   stage (the pipeline of `tests/calling.rs`, then [`finish_events`]) and
+//!   [`OutputStage::emit_region`] with the default annotations, one run generator shared by both
+//!   ploidies.
 
 mod common;
 
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use common::asmgen::{build_read, gen_cases, header, write_fasta, N_CASES};
 use common::{fixture, Fnv64};
 use rgatk_hc::annotate::{self, excess_het, qual_by_depth, rank_sum, strand_bias};
+use rgatk_hc::call_region::{finish_events, AnnotationOptions};
 use rgatk_hc::cigar::{parse_cigar, reference_length};
 use rgatk_hc::clipping::{set_deletion_base_qualities, set_insertion_base_qualities};
 use rgatk_hc::genotype_counts::genotype_count;
@@ -775,7 +777,7 @@ fn regions() -> Vec<AssemblyRegion> {
 }
 
 /// The region stage (as `tests/calling.rs` runs it), then the output stage with the default
-/// annotations; `rng` is the run's one generator, lent to the stage for the region.
+/// annotations; `rng` is the run's one generator, lent to the ordered stage for the region.
 fn region_text(
     region: &AssemblyRegion,
     ploidy: usize,
@@ -816,9 +818,9 @@ fn region_text(
         Ok(c) => c,
         Err(e) => return format!("GEXC {e}"),
     };
-    std::mem::swap(&mut stage.rng, rng);
-    let finals = stage.emit_region(calls, ploidy, &mut annotate::annotator(ploidy));
-    std::mem::swap(&mut stage.rng, rng);
+    let options = AnnotationOptions::default();
+    let finals = finish_events(calls, ploidy, options)
+        .and_then(|pending| stage.emit_region(pending, ploidy, options, rng));
     let finals = match finals {
         Ok(f) => f,
         Err(e) => return format!("GEXC {e}"),

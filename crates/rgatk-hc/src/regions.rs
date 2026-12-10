@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyRegionIterator.java, AssemblyRegion.java, AssemblyRegionWalker.java, MultiIntervalLocalReadShard.java, PushToPullIterator.java, ReadCachingIterator.java, IntervalUtils.java, ReadUtils.java and AssemblyRegionArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyRegionIterator.java, IntervalAlignmentContextIterator.java, AssemblyRegion.java, AssemblyRegionWalker.java, MultiIntervalLocalReadShard.java, PushToPullIterator.java, ReadCachingIterator.java, IntervalUtils.java, ReadUtils.java and AssemblyRegionArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The `AssemblyRegionWalker` traversal up to the assembly regions (AssemblyRegionWalker.java:
 //! 157-207 with `AssemblyRegionIterator`): one shard per contig holding all of its intervals, the
 //! shard's reads (query over the intervals padded by 100 → IUPAC transform → HC read filters →
@@ -7,7 +7,9 @@
 //!
 //! Reads are pulled lazily, in the order GATK pulls them: the downsampler is driven as
 //! `PushToPullIterator` (one read ahead; a whole start group filled when its cache runs dry) and a
-//! read is taken only when the locus iterator asks for one. A region is handed to the sink after
+//! read is taken only when the locus iterator asks for one, including the one-locus look-ahead of
+//! `IntervalAlignmentContextIterator` (the reads up to the next locus's pileup are in before a
+//! locus is acted on, [`LocusIterator::look_ahead`]). A region is handed to the sink after
 //! the next region of the shard has been loaded (or the shard has ended), as
 //! `AssemblyRegionIterator.next` loads region i+1 before the walker applies region i.
 //!
@@ -15,6 +17,7 @@
 //! spans of the pending regions; the reference is held one contig at a time, shared by the
 //! contig's regions (`AssemblyRegion::contig_ref`).
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::iter::Peekable;
 use std::sync::Arc;
@@ -148,6 +151,33 @@ pub fn whole_contigs_in_reads_order(
     Ok(out)
 }
 
+/// What the positional downsampler draws through: the run's one `java.util.Random`
+/// (`Utils.getRandomGenerator()`, seeded `GATK_RANDOM_SEED`). With one thread it is the
+/// [`JavaRandom`] itself (or a [`CellRandom`] when the sink draws from it too); with several, the
+/// reader's handle of `par::SharedRandom`, whose draw waits until every region already handed to
+/// the sink has been through the ordered stage, so the generator sees GATK's sequence of draws.
+pub trait RunRandom {
+    /// `Random.nextInt(bound)`.
+    fn next_int_bounded(&mut self, bound: i32) -> i32;
+}
+
+impl RunRandom for JavaRandom {
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        JavaRandom::next_int_bounded(self, bound)
+    }
+}
+
+/// The run's generator shared on one thread between the downsampler (through this handle) and a
+/// sink that draws from it too (`RefCell::borrow_mut`, never held across a call into
+/// [`find_regions`]).
+pub struct CellRandom<'a>(pub &'a RefCell<JavaRandom>);
+
+impl RunRandom for CellRandom<'_> {
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        self.0.borrow_mut().next_int_bounded(bound)
+    }
+}
+
 /// The shard read stream after the filters: `MultiIntervalLocalReadShard.iterator`'s
 /// `ReadsDownsamplingIterator` (a `PushToPullIterator`, PushToPullIterator.java) over the
 /// filtered reads, one element ahead.
@@ -160,7 +190,7 @@ struct ReadPipeline<I: Iterator<Item = Result<HcRead, HcError>>> {
 
 impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
     /// The constructor advances to the first element.
-    fn new(input: I, rng: &mut JavaRandom) -> Result<Self, HcError> {
+    fn new(input: I, rng: &mut dyn RunRandom) -> Result<Self, HcError> {
         let mut p = ReadPipeline {
             input: input.peekable(),
             downsampler: PositionalDownsampler::new(MAX_READS_PER_ALIGNMENT_START),
@@ -172,7 +202,7 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
     }
 
     /// `advanceToNextElement`.
-    fn advance(&mut self, rng: &mut JavaRandom) -> Result<(), HcError> {
+    fn advance(&mut self, rng: &mut dyn RunRandom) -> Result<(), HcError> {
         if self.cached.is_empty() {
             self.fill_cache(rng)?;
         }
@@ -182,7 +212,7 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
 
     /// `fillCache`: submit reads until a start group is finalized; signal the end of input
     /// when there are no more reads.
-    fn fill_cache(&mut self, rng: &mut JavaRandom) -> Result<(), HcError> {
+    fn fill_cache(&mut self, rng: &mut dyn RunRandom) -> Result<(), HcError> {
         while self.input.peek().is_some() && !self.downsampler.has_ready() {
             let read = self.input.next().expect("peeked")?;
             self.downsampler.submit(read, rng)?;
@@ -194,8 +224,27 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
         Ok(())
     }
 
+    /// `ReadStateManager`'s `PeekableIterator` taking one read through `ReadCachingIterator`:
+    /// the next read into the locus iterator and the region read cache, or the end of the shard.
+    fn feed(
+        &mut self,
+        libs: &mut LocusIterator,
+        cache: &mut VecDeque<Arc<HcRead>>,
+        rng: &mut dyn RunRandom,
+    ) -> Result<(), HcError> {
+        match self.next(rng)? {
+            Some(read) => {
+                // ReadCachingIterator: the region read cache keeps its own handle.
+                cache.push_back(Arc::new(read.clone()));
+                libs.push(read);
+            }
+            None => libs.finish(),
+        }
+        Ok(())
+    }
+
     /// `next`: the next downsampled read, `None` at the end of the shard.
-    fn next(&mut self, rng: &mut JavaRandom) -> Result<Option<HcRead>, HcError> {
+    fn next(&mut self, rng: &mut dyn RunRandom) -> Result<Option<HcRead>, HcError> {
         let read = self.next.take();
         if read.is_some() {
             self.advance(rng)?;
@@ -204,11 +253,13 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
     }
 }
 
-/// The consumer of [`find_regions`]' regions: GATK's `AssemblyRegionWalker.apply`. It also
-/// receives the run's random generator (`Utils.getRandomGenerator()`), which the downsampler has
-/// drawn from for every read pulled so far: the walker applies region i after region i+1 has
-/// been loaded, so a consumer that draws (HaplotypeCaller's QD fix-up) draws exactly there.
-pub type RegionSink<'a> = dyn FnMut(AssemblyRegion, &mut JavaRandom) -> Result<(), HcError> + 'a;
+/// The consumer of [`find_regions`]' regions: GATK's `AssemblyRegionWalker.apply`. It receives
+/// each region with its index in traversal order (0, 1, 2, ... over the whole run). The walker
+/// applies region i after region i+1 has been loaded, so when the sink is called for region i the
+/// downsampler has drawn from the run's generator for every read pulled so far, and has drawn
+/// nothing for later reads: a consumer that draws (HaplotypeCaller's QD fix-up) for region i
+/// before its next return, or (threads) before any later downsampler draw, draws in GATK's order.
+pub type RegionSink<'a> = dyn FnMut(AssemblyRegion, u64) -> Result<(), HcError> + 'a;
 
 /// Regions of one shard on their way out: fills each loaded region with its reads and hands
 /// the previous one to the sink (`AssemblyRegionIterator.next` / `fillNextAssemblyRegionWithReads`).
@@ -227,7 +278,7 @@ struct RegionLoader<'s> {
 }
 
 impl RegionLoader<'_> {
-    fn load(&mut self, span: RegionSpan, rng: &mut JavaRandom) -> Result<(), HcError> {
+    fn load(&mut self, span: RegionSpan) -> Result<(), HcError> {
         let mut region = AssemblyRegion::new(span, self.contig_len);
         region.contig_ref = Arc::clone(&self.contig_ref);
         if let Some(previous) = &self.previous_reads {
@@ -250,22 +301,23 @@ impl RegionLoader<'_> {
         debug_assert!(region.reads.windows(2).all(|w| w[0].start <= w[1].start));
         self.previous_reads = Some(region.reads.clone());
         if let Some(out) = self.held.replace(region) {
-            self.emit(out, rng)?;
+            self.emit(out)?;
         }
         Ok(())
     }
 
-    fn emit(&mut self, region: AssemblyRegion, rng: &mut JavaRandom) -> Result<(), HcError> {
+    fn emit(&mut self, region: AssemblyRegion) -> Result<(), HcError> {
+        let index = self.stats.regions as u64;
         self.stats.regions += 1;
         if region.span.active {
             self.stats.active += 1;
         }
-        (self.sink)(region, rng)
+        (self.sink)(region, index)
     }
 
-    fn finish(&mut self, rng: &mut JavaRandom) -> Result<(), HcError> {
+    fn finish(&mut self) -> Result<(), HcError> {
         if let Some(out) = self.held.take() {
-            self.emit(out, rng)?;
+            self.emit(out)?;
         }
         Ok(())
     }
@@ -273,17 +325,17 @@ impl RegionLoader<'_> {
 
 /// `AssemblyRegionWalker.traverse` up to `apply`: the assembly regions of `intervals` (sorted and
 /// merged as `parse_intervals` gives them, or [`whole_contigs_in_reads_order`] without `-L`),
-/// each handed to `sink` with its reads and `rng`, in traversal order. Consecutive intervals on one contig
+/// each handed to `sink` with its reads and its index, in traversal order. Consecutive intervals on one contig
 /// form one shard (`IntervalUtils.groupIntervalsByContig`). No intervals: nothing is traversed.
 ///
 /// `sample_ploidy` is `--sample-ploidy` (activity uses at least 2); `rng` is the run's
-/// `Utils.getRandomGenerator()`. Input whose header has more than one sample is rejected.
+/// `Utils.getRandomGenerator()` ([`RunRandom`]). Input whose header has more than one sample is rejected.
 pub fn find_regions(
     source: &mut ReadSource,
     reference: &Reference,
     intervals: &[Interval],
     sample_ploidy: usize,
-    rng: &mut JavaRandom,
+    rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
 ) -> Result<RegionRunStats, HcError> {
     let samples = samples_from_header(source.header());
@@ -326,7 +378,7 @@ fn run_shard(
     name: &str,
     shard: &[Interval],
     sample_ploidy: usize,
-    rng: &mut JavaRandom,
+    rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
     stats: &mut RegionRunStats,
 ) -> Result<(), HcError> {
@@ -342,7 +394,8 @@ fn run_shard(
     // MultiIntervalLocalReadShard.java:48-62: the intervals sorted and merged, and padded by 100.
     let intervals = padded(shard, 0, contig_len);
     let padded_intervals = padded(&intervals, ASSEMBLY_REGION_PADDING, contig_len);
-    let ref_bases: Arc<[u8]> = Arc::from(reference.contig_bases(name)?);
+    // read into the shared buffer directly: the contig is never held twice
+    let ref_bases: Arc<[u8]> = reference.contig_bases_shared(name)?;
     let last_locus = intervals.last().expect("non-empty shard").end;
 
     let query = source.query(contig, &padded_intervals)?;
@@ -370,29 +423,14 @@ fn run_shard(
     loop {
         let (pos, pileup) = match libs.next_locus()? {
             LocusPoll::NeedReads => {
-                match pipeline.next(rng)? {
-                    Some(read) => {
-                        // ReadCachingIterator: the region read cache keeps its own handle.
-                        loader.cache.push_back(Arc::new(read.clone()));
-                        libs.push(read);
-                    }
-                    None => libs.finish(),
-                }
+                pipeline.feed(&mut libs, &mut loader.cache, rng)?;
                 continue;
             }
             LocusPoll::Done => break,
             LocusPoll::Ready(pos, pileup) => (pos, pileup),
         };
-        // Pop before adding the locus; a locus that does not follow the profile forces
-        // conversion (an -L gap).
-        if !profile.is_empty() {
-            let force = pos != profile.end() + 1;
-            pending.extend(profile.pop_ready(
-                force,
-                MAX_ASSEMBLY_REGION_SIZE,
-                MIN_ASSEMBLY_REGION_SIZE,
-            ));
-        }
+        // isActive reads the pileup's reads, which the look-ahead below moves on from; it draws
+        // nothing and depends on nothing below, so it runs first here.
         let ref_base = *ref_bases.get((pos - 1) as usize).ok_or_else(|| {
             HcError::Interval(format!(
                 "{name}:{pos} is past the end of the reference contig"
@@ -406,6 +444,23 @@ fn run_shard(
             sample_ploidy,
             MIN_BASE_QUALITY_SCORE,
         );
+        // IntervalAlignmentContextIterator.next has moved LocusIteratorByState on to the next
+        // interval locus before AssemblyRegionIterator gets this locus
+        // (AssemblyRegionIterator.java:123): the reads starting there are pulled, and the
+        // downsampler has drawn for them, before any region is loaded or applied below.
+        while !libs.look_ahead()? {
+            pipeline.feed(&mut libs, &mut loader.cache, rng)?;
+        }
+        // Pop before adding the locus; a locus that does not follow the profile forces
+        // conversion (an -L gap).
+        if !profile.is_empty() {
+            let force = pos != profile.end() + 1;
+            pending.extend(profile.pop_ready(
+                force,
+                MAX_ASSEMBLY_REGION_SIZE,
+                MIN_ASSEMBLY_REGION_SIZE,
+            ));
+        }
         profile.add(state);
         // A pending region is ready once the locus is past its padded span; one per locus.
         let mut next_region = None;
@@ -431,16 +486,16 @@ fn run_shard(
             }
         }
         if let Some(span) = next_region {
-            loader.load(span, rng)?;
+            loader.load(span)?;
         }
         if pos == last_locus {
             while let Some(span) = pending.pop_front() {
-                loader.load(span, rng)?;
+                loader.load(span)?;
             }
             break;
         }
     }
-    loader.finish(rng)?;
+    loader.finish()?;
     loader
         .stats
         .downsample_events

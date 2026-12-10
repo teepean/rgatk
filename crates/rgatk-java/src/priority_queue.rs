@@ -10,13 +10,13 @@
 
 use std::cmp::Ordering;
 
-type Comparator<T> = Box<dyn Fn(&T, &T) -> Ordering>;
+type Comparator<T> = Box<dyn Fn(&T, &T) -> Ordering + Send + Sync>;
 
 /// A binary min-heap over a `Vec<T>` with Java's exact tie behaviour.
 ///
-/// The comparator is a boxed `Fn(&T, &T) -> Ordering` (it may capture state, but GATK's
-/// comparators capture nothing). It must be consistent, as Java requires. For `f64` keys use a
-/// total order (`Double.compare`), never `partial_cmp`.
+/// The comparator is a boxed `Fn(&T, &T) -> Ordering + Send + Sync` (it may capture state, but
+/// GATK's comparators capture nothing), so a queue of `Send` elements can move between threads.
+/// It must be consistent, as Java requires. For `f64` keys use a total order (`Double.compare`), never `partial_cmp`.
 ///
 /// The `PriorityQueue(int)` capacity has no effect on order and is not modelled.
 pub struct JavaPriorityQueue<T> {
@@ -26,7 +26,7 @@ pub struct JavaPriorityQueue<T> {
 
 impl<T> JavaPriorityQueue<T> {
     /// `new PriorityQueue<>(comparator)`. For natural order pass `|a, b| a.cmp(b)`.
-    pub fn new(cmp: impl Fn(&T, &T) -> Ordering + 'static) -> Self {
+    pub fn new(cmp: impl Fn(&T, &T) -> Ordering + Send + Sync + 'static) -> Self {
         JavaPriorityQueue {
             a: Vec::new(),
             cmp: Box::new(cmp),

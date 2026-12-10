@@ -3,7 +3,7 @@
 //! alignment start, random replacement) over a `ReservoirDownsampler`.
 //!
 //! Draws come from the run's single `java.util.Random(47382911)` (`Utils.getRandomGenerator()`),
-//! passed in by the caller: one `nextInt(t)` for the t-th read at a start, t > 50, drawn when that
+//! passed in by the caller as a [`RunRandom`]: one `nextInt(t)` for the t-th read at a start, t > 50, drawn when that
 //! read is submitted. To reproduce GATK's interleaving of these draws with other users of the
 //! generator, drive it as `PushToPullIterator.fillCache` (PushToPullIterator.java) does: submit
 //! reads while `has_ready()` is false, then `drain_ready()`; at the end of the shard `finish()`
@@ -11,8 +11,7 @@
 
 use std::collections::VecDeque;
 
-use rgatk_java::random::JavaRandom;
-
+use crate::regions::RunRandom;
 use crate::{HcError, HcRead};
 
 /// `--max-reads-per-alignment-start` default (AssemblyRegionArgumentCollection.java).
@@ -66,7 +65,7 @@ impl PositionalDownsampler {
 
     /// PositionalDownsampler.java:59-79 (`submit`). An error where GATK throws: a read that
     /// starts before the previous one (`IllegalStateException`).
-    pub fn submit(&mut self, read: HcRead, rng: &mut JavaRandom) -> Result<(), HcError> {
+    pub fn submit(&mut self, read: HcRead, rng: &mut dyn RunRandom) -> Result<(), HcError> {
         self.handle_positional_change(&read)?;
         self.previous = Some((read.contig, read.start, read.name.clone()));
         // ReadUtils.readHasNoAssignedPosition (ReadUtils.java:193-199): every HcRead has a

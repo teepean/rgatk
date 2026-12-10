@@ -1,6 +1,10 @@
 // Ported from GATK 4.6.2.0 QualByDepth.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `QualByDepth`: INFO QD, the call's QUAL over the depth of its variant genotypes, with GATK's
 //! random fix-up of values ≥ 35.
+//!
+//! Split in two for the stages of `call_region`: [`qd_value`] (everything but the draw, a pure
+//! function of the call) and [`QdValue::resolve`] (`fixTooHighQD` and the formatting, drawing
+//! from the run's generator in the ordered stage).
 
 use rgatk_java::jformat::format_fixed;
 use rgatk_java::random::JavaRandom;
@@ -22,7 +26,46 @@ pub fn fix_too_high_qd(qd: f64, rng: &mut JavaRandom) -> f64 {
     if qd < MAX_QD_BEFORE_FIXING {
         qd
     } else {
-        IDEAL_HIGH_QD + rng.next_gaussian() * JITTER_SIGMA
+        draw_high_qd(rng)
+    }
+}
+
+/// The `else` branch of `fixTooHighQD`: `30 + nextGaussian() * 3`.
+fn draw_high_qd(rng: &mut JavaRandom) -> f64 {
+    IDEAL_HIGH_QD + rng.next_gaussian() * JITTER_SIGMA
+}
+
+/// A call's QD before `fixTooHighQD`'s draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QdValue {
+    /// No QD key: `QualByDepth` writes nothing (no QUAL, no genotype, depth 0), or `-AX
+    /// QualByDepth`.
+    None,
+    /// QD below 35: written as is.
+    Fixed(f64),
+    /// QD ≥ 35 or NaN: `fixTooHighQD` replaces it with a draw.
+    NeedsFixup,
+}
+
+impl QdValue {
+    /// The raw QD `qd` as `fixTooHighQD` will treat it.
+    pub fn of(qd: f64) -> QdValue {
+        if qd < MAX_QD_BEFORE_FIXING {
+            QdValue::Fixed(qd)
+        } else {
+            QdValue::NeedsFixup
+        }
+    }
+
+    /// The INFO value GATK writes: `String.format("%.2f", fixTooHighQD(QD))`, drawing one
+    /// `nextGaussian` from `rng` for [`QdValue::NeedsFixup`].
+    pub fn resolve(self, rng: &mut JavaRandom) -> Option<InfoValue> {
+        let qd = match self {
+            QdValue::None => return None,
+            QdValue::Fixed(qd) => qd,
+            QdValue::NeedsFixup => draw_high_qd(rng),
+        };
+        Some(InfoValue::Str(format_fixed(qd, 2)))
     }
 }
 
@@ -55,24 +98,31 @@ pub fn depth(g: &Genotype, likelihoods: &AlleleLikelihoods<Allele>) -> i32 {
     depth
 }
 
-/// `QualByDepth.annotate`: absent without QUAL, without a genotype or at depth 0; else
-/// `String.format("%.2f", fixTooHighQD(qual / depth))` with `qual = -10 * log10PError`.
+/// `QualByDepth.annotate` up to `fixTooHighQD`: [`QdValue::None`] without QUAL, without a
+/// genotype or at depth 0; else `qual / depth` with `qual = -10 * log10PError`.
 ///
 /// `vc.qual` is htsjdk's `getPhredScaledQual()` (`log10PError * -10 + 0.0`), equal to
 /// `-10.0 * log10PError` bit for bit except that a QUAL of `+0.0` came from `log10PError` `+0.0`
 /// (calling adds `0.0` to it), for which GATK's product is `-0.0`.
+pub fn qd_value(vc: &VariantContext, likelihoods: &AlleleLikelihoods<Allele>) -> QdValue {
+    let (Some(q), Some(g)) = (vc.qual, vc.genotype.as_ref()) else {
+        return QdValue::None;
+    };
+    let depth = depth(g, likelihoods);
+    if depth == 0 {
+        return QdValue::None;
+    }
+    let qual = if q == 0.0 { -0.0 } else { q };
+    QdValue::of(qual / depth as f64)
+}
+
+/// `QualByDepth.annotate`: absent without QUAL, without a genotype or at depth 0; else
+/// `String.format("%.2f", fixTooHighQD(qual / depth))` ([`qd_value`] then
+/// [`QdValue::resolve`]).
 pub fn qual_by_depth(
     vc: &VariantContext,
     likelihoods: &AlleleLikelihoods<Allele>,
     rng: &mut JavaRandom,
 ) -> Option<InfoValue> {
-    let q = vc.qual?;
-    let g = vc.genotype.as_ref()?;
-    let depth = depth(g, likelihoods);
-    if depth == 0 {
-        return None;
-    }
-    let qual = if q == 0.0 { -0.0 } else { q };
-    let qd = fix_too_high_qd(qual / depth as f64, rng);
-    Some(InfoValue::Str(format_fixed(qd, 2)))
+    qd_value(vc, likelihoods).resolve(rng)
 }
