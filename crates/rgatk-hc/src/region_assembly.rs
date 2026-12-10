@@ -63,11 +63,17 @@ pub struct TrimmedAssembly {
 #[derive(Clone, Debug)]
 pub struct RegionAssembly {
     pub span: RegionSpan,
-    /// The assembly result before trimming (`untrimmedAssemblyResult`). Its `region_reads` are
-    /// emptied once trimming has used them (nothing after trimming reads them).
+    /// The assembly result before trimming (`untrimmedAssemblyResult`). Its `region_reads` (the
+    /// finalised region's reads) are emptied once trimming has used them when the region reaches
+    /// genotyping in normal mode (nothing after trimming reads them there); otherwise, and always
+    /// in GVCF mode ([`assemble_region_keeping_reads`]), they are kept for the reference model
+    /// (the whole region, or the flanks clipped from them).
     pub untrimmed: AssemblyResultSet,
     /// `getVariationEvents(0)` of the untrimmed set, in `HAPLOTYPE_EVENT_COMPARATOR` order.
     pub events: Vec<Event>,
+    /// The trimmer's result (`AssemblyRegionTrimmer.Result`): the variant span and the
+    /// non-variant flanks.
+    pub trim: trimmer::TrimResult,
     /// `None` when no event overlaps the active span.
     pub trimmed: Option<TrimmedAssembly>,
 }
@@ -83,6 +89,16 @@ pub fn assemble_region(
     assemble_region_with(region, header, &mut |_, _| Ok(()))
 }
 
+/// [`assemble_region`] for GVCF mode: the finalised region's reads
+/// (`untrimmed.region_reads`) are kept even when the region reaches genotyping, as the flanks'
+/// reference model and the `containsCalls` fallback read them.
+pub fn assemble_region_keeping_reads(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, &mut |_, _| Ok(()), true)
+}
+
 /// [`assemble_region`] with a hook called after local assembly and before the events and
 /// trimming, as GATK writes its `--debug-assembly-region-state` haplotypes there. The hook
 /// receives the region and the untrimmed assembly result; its error stops the region. It is not
@@ -91,6 +107,15 @@ pub fn assemble_region_with(
     region: &AssemblyRegion,
     header: &sam::Header,
     on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, on_assembled, false)
+}
+
+fn assemble(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
+    keep_region_reads: bool,
 ) -> Result<Option<RegionAssembly>, HcError> {
     if !region.span.active {
         // Not active so nothing to do!
@@ -102,24 +127,31 @@ pub fn assemble_region_with(
     }
     let untrimmed = assemble_reads(region, header)?;
     on_assembled(region, &untrimmed)?;
-    finish_region(region, untrimmed).map(Some)
+    finish_region(region, untrimmed, keep_region_reads).map(Some)
 }
 
 /// The steps of `callRegion` after local assembly (`untrimmed` is `assemble_reads`' result for
-/// `region`): the assembled events, trimming and the trimmed region.
+/// `region`): the assembled events, trimming and the trimmed region. `keep_region_reads` keeps
+/// the finalised reads in every case (GVCF mode).
 fn finish_region(
     region: &AssemblyRegion,
     mut untrimmed: AssemblyResultSet,
+    keep_region_reads: bool,
 ) -> Result<RegionAssembly, HcError> {
     let events = variation_events(&untrimmed)?;
     let trim = trimmer::trim(region, &events)?;
     let trimmed = trim_assembly(region, &untrimmed, &trim)?;
-    // the trimmed region holds its own (clipped) reads from here on
-    untrimmed.region_reads = Vec::new();
+    // A region that reaches genotyping holds its own (clipped) reads from here on. Otherwise
+    // the finalised reads stay: GVCF mode runs the reference model over them
+    // (`referenceModelForNoVariation(region, false)`), as it does over its flanks.
+    if !keep_region_reads && trimmed.as_ref().is_some_and(|t| t.reaches_genotyping) {
+        untrimmed.region_reads = Vec::new();
+    }
     Ok(RegionAssembly {
         span: region.span,
         untrimmed,
         events,
+        trim,
         trimmed,
     })
 }

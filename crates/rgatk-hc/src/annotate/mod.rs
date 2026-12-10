@@ -134,20 +134,7 @@ pub fn annotate_except_qd(
     likelihoods: &AlleleLikelihoods<Allele>,
     ploidy: usize,
 ) -> Result<(VariantContext, qual_by_depth::QdValue), HcError> {
-    let mut vc = vc;
-    // annotateGenotypes: DepthPerAlleleBySample, DepthPerSampleHC
-    if let Some(mut g) = vc.genotype.take() {
-        if g.alleles.len() != ploidy {
-            return Err(err(format!(
-                "genotype ploidy {} at {}:{} is not the calling ploidy {ploidy}",
-                g.alleles.len(),
-                vc.contig,
-                vc.start
-            )));
-        }
-        depth::annotate_genotype(&vc, &mut g, likelihoods)?;
-        vc.genotype = Some(g);
-    }
+    let mut vc = annotate_genotypes(vc, likelihoods, ploidy, false)?;
 
     // addInfoAnnotations on the genotype-annotated call
     let mut added: Vec<(&'static str, InfoValue)> = Vec::new();
@@ -190,4 +177,72 @@ pub fn annotate_except_qd(
         vc.info.insert(k.to_string(), v);
     }
     Ok((vc, qd))
+}
+
+/// `annotateGenotypes`: DepthPerAlleleBySample and DepthPerSampleHC, and in GVCF mode
+/// StrandBiasBySample, on the call's one genotype.
+fn annotate_genotypes(
+    mut vc: VariantContext,
+    likelihoods: &AlleleLikelihoods<Allele>,
+    ploidy: usize,
+    gvcf: bool,
+) -> Result<VariantContext, HcError> {
+    if let Some(mut g) = vc.genotype.take() {
+        if g.alleles.len() != ploidy {
+            return Err(err(format!(
+                "genotype ploidy {} at {}:{} is not the calling ploidy {ploidy}",
+                g.alleles.len(),
+                vc.contig,
+                vc.start
+            )));
+        }
+        depth::annotate_genotype(&vc, &mut g, likelihoods)?;
+        if gvcf {
+            g.sb = strand_bias::strand_bias_by_sample(&vc, &g, likelihoods);
+        }
+        vc.genotype = Some(g);
+    }
+    Ok(vc)
+}
+
+/// [`annotate`] for `-ERC GVCF` (`HaplotypeCallerEngine.filterReferenceConfidenceAnnotations`
+/// and an engine with `useRaw`): the default set without `ChromosomeCounts`, `FisherStrand`,
+/// `StrandOddsRatio` and `QualByDepth`, with FORMAT SB (`StrandBiasBySample`) and the reducible
+/// `RMSMappingQuality` as `annotateRawData`'s INFO `RAW_MQandDP` instead of `MQ`. There is no QD,
+/// so nothing draws from the run's generator. The call carries `<NON_REF>` last; `likelihoods` are
+/// its annotation likelihoods.
+pub fn annotate_gvcf(
+    vc: VariantContext,
+    likelihoods: &AlleleLikelihoods<Allele>,
+    ploidy: usize,
+) -> Result<VariantContext, HcError> {
+    let mut vc = annotate_genotypes(vc, likelihoods, ploidy, true)?;
+    let mut added: Vec<(&'static str, InfoValue)> = Vec::new();
+    let mut put = |key: &'static str, v: Option<InfoValue>| {
+        if let Some(v) = v {
+            added.push((key, v));
+        }
+    };
+    put(
+        rank_sum::BASE_QUAL_RANK_SUM_KEY,
+        rank_sum::rank_sum(rank_sum::RankSumKind::BaseQuality, &vc, likelihoods)?,
+    );
+    put(depth::DEPTH_KEY, depth::coverage(likelihoods));
+    put(excess_het::EXCESS_HET_KEY, excess_het::excess_het(&vc)?);
+    put(
+        rank_sum::MAP_QUAL_RANK_SUM_KEY,
+        rank_sum::rank_sum(rank_sum::RankSumKind::MappingQuality, &vc, likelihoods)?,
+    );
+    put(
+        mapping_quality::RAW_RMS_MAPPING_QUALITY_KEY,
+        mapping_quality::raw_mapping_quality(likelihoods),
+    );
+    put(
+        rank_sum::READ_POS_RANK_SUM_KEY,
+        rank_sum::rank_sum(rank_sum::RankSumKind::ReadPosition, &vc, likelihoods)?,
+    );
+    for (k, v) in added {
+        vc.info.insert(k.to_string(), v);
+    }
+    Ok(vc)
 }

@@ -1,0 +1,153 @@
+##fileformat=VCFv4.2
+##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">
+##FILTER=<ID=LowQual,Description="Low quality">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Minimum DP observed within the GVCF block">
+##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">
+##FORMAT=<ID=SB,Number=4,Type=Integer,Description="Per-sample component statistics which comprise the Fisher's Exact Test to detect strand bias.">
+##GVCFBlock0-1=minGQ=0(inclusive),maxGQ=1(exclusive)
+##GVCFBlock1-2=minGQ=1(inclusive),maxGQ=2(exclusive)
+##GVCFBlock10-11=minGQ=10(inclusive),maxGQ=11(exclusive)
+##GVCFBlock11-12=minGQ=11(inclusive),maxGQ=12(exclusive)
+##GVCFBlock12-13=minGQ=12(inclusive),maxGQ=13(exclusive)
+##GVCFBlock13-14=minGQ=13(inclusive),maxGQ=14(exclusive)
+##GVCFBlock14-15=minGQ=14(inclusive),maxGQ=15(exclusive)
+##GVCFBlock15-16=minGQ=15(inclusive),maxGQ=16(exclusive)
+##GVCFBlock16-17=minGQ=16(inclusive),maxGQ=17(exclusive)
+##GVCFBlock17-18=minGQ=17(inclusive),maxGQ=18(exclusive)
+##GVCFBlock18-19=minGQ=18(inclusive),maxGQ=19(exclusive)
+##GVCFBlock19-20=minGQ=19(inclusive),maxGQ=20(exclusive)
+##GVCFBlock2-3=minGQ=2(inclusive),maxGQ=3(exclusive)
+##GVCFBlock20-21=minGQ=20(inclusive),maxGQ=21(exclusive)
+##GVCFBlock21-22=minGQ=21(inclusive),maxGQ=22(exclusive)
+##GVCFBlock22-23=minGQ=22(inclusive),maxGQ=23(exclusive)
+##GVCFBlock23-24=minGQ=23(inclusive),maxGQ=24(exclusive)
+##GVCFBlock24-25=minGQ=24(inclusive),maxGQ=25(exclusive)
+##GVCFBlock25-26=minGQ=25(inclusive),maxGQ=26(exclusive)
+##GVCFBlock26-27=minGQ=26(inclusive),maxGQ=27(exclusive)
+##GVCFBlock27-28=minGQ=27(inclusive),maxGQ=28(exclusive)
+##GVCFBlock28-29=minGQ=28(inclusive),maxGQ=29(exclusive)
+##GVCFBlock29-30=minGQ=29(inclusive),maxGQ=30(exclusive)
+##GVCFBlock3-4=minGQ=3(inclusive),maxGQ=4(exclusive)
+##GVCFBlock30-31=minGQ=30(inclusive),maxGQ=31(exclusive)
+##GVCFBlock31-32=minGQ=31(inclusive),maxGQ=32(exclusive)
+##GVCFBlock32-33=minGQ=32(inclusive),maxGQ=33(exclusive)
+##GVCFBlock33-34=minGQ=33(inclusive),maxGQ=34(exclusive)
+##GVCFBlock34-35=minGQ=34(inclusive),maxGQ=35(exclusive)
+##GVCFBlock35-36=minGQ=35(inclusive),maxGQ=36(exclusive)
+##GVCFBlock36-37=minGQ=36(inclusive),maxGQ=37(exclusive)
+##GVCFBlock37-38=minGQ=37(inclusive),maxGQ=38(exclusive)
+##GVCFBlock38-39=minGQ=38(inclusive),maxGQ=39(exclusive)
+##GVCFBlock39-40=minGQ=39(inclusive),maxGQ=40(exclusive)
+##GVCFBlock4-5=minGQ=4(inclusive),maxGQ=5(exclusive)
+##GVCFBlock40-41=minGQ=40(inclusive),maxGQ=41(exclusive)
+##GVCFBlock41-42=minGQ=41(inclusive),maxGQ=42(exclusive)
+##GVCFBlock42-43=minGQ=42(inclusive),maxGQ=43(exclusive)
+##GVCFBlock43-44=minGQ=43(inclusive),maxGQ=44(exclusive)
+##GVCFBlock44-45=minGQ=44(inclusive),maxGQ=45(exclusive)
+##GVCFBlock45-46=minGQ=45(inclusive),maxGQ=46(exclusive)
+##GVCFBlock46-47=minGQ=46(inclusive),maxGQ=47(exclusive)
+##GVCFBlock47-48=minGQ=47(inclusive),maxGQ=48(exclusive)
+##GVCFBlock48-49=minGQ=48(inclusive),maxGQ=49(exclusive)
+##GVCFBlock49-50=minGQ=49(inclusive),maxGQ=50(exclusive)
+##GVCFBlock5-6=minGQ=5(inclusive),maxGQ=6(exclusive)
+##GVCFBlock50-51=minGQ=50(inclusive),maxGQ=51(exclusive)
+##GVCFBlock51-52=minGQ=51(inclusive),maxGQ=52(exclusive)
+##GVCFBlock52-53=minGQ=52(inclusive),maxGQ=53(exclusive)
+##GVCFBlock53-54=minGQ=53(inclusive),maxGQ=54(exclusive)
+##GVCFBlock54-55=minGQ=54(inclusive),maxGQ=55(exclusive)
+##GVCFBlock55-56=minGQ=55(inclusive),maxGQ=56(exclusive)
+##GVCFBlock56-57=minGQ=56(inclusive),maxGQ=57(exclusive)
+##GVCFBlock57-58=minGQ=57(inclusive),maxGQ=58(exclusive)
+##GVCFBlock58-59=minGQ=58(inclusive),maxGQ=59(exclusive)
+##GVCFBlock59-60=minGQ=59(inclusive),maxGQ=60(exclusive)
+##GVCFBlock6-7=minGQ=6(inclusive),maxGQ=7(exclusive)
+##GVCFBlock60-70=minGQ=60(inclusive),maxGQ=70(exclusive)
+##GVCFBlock7-8=minGQ=7(inclusive),maxGQ=8(exclusive)
+##GVCFBlock70-80=minGQ=70(inclusive),maxGQ=80(exclusive)
+##GVCFBlock8-9=minGQ=8(inclusive),maxGQ=9(exclusive)
+##GVCFBlock80-90=minGQ=80(inclusive),maxGQ=90(exclusive)
+##GVCFBlock9-10=minGQ=9(inclusive),maxGQ=10(exclusive)
+##GVCFBlock90-99=minGQ=90(inclusive),maxGQ=99(exclusive)
+##GVCFBlock99-100=minGQ=99(inclusive),maxGQ=100(exclusive)
+##INFO=<ID=BaseQRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt Vs. Ref base qualities">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">
+##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">
+##INFO=<ID=ExcessHet,Number=1,Type=Float,Description="Phred-scaled p-value for exact test of excess heterozygosity">
+##INFO=<ID=InbreedingCoeff,Number=1,Type=Float,Description="Inbreeding coefficient as estimated from the genotype likelihoods per-sample when compared against the Hardy-Weinberg expectation">
+##INFO=<ID=MLEAC,Number=A,Type=Integer,Description="Maximum likelihood expectation (MLE) for the allele counts (not necessarily the same as the AC), for each ALT allele, in the same order as listed">
+##INFO=<ID=MLEAF,Number=A,Type=Float,Description="Maximum likelihood expectation (MLE) for the allele frequency (not necessarily the same as the AF), for each ALT allele, in the same order as listed">
+##INFO=<ID=MQRankSum,Number=1,Type=Float,Description="Z-score From Wilcoxon rank sum test of Alt vs. Ref read mapping qualities">
+##INFO=<ID=RAW_MQandDP,Number=2,Type=Integer,Description="Raw data (sum of squared MQ and total depth) for improved RMS Mapping Quality calculation. Incompatible with deprecated RAW_MQ formulation.">
+##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">
+##contig=<ID=chrA,length=4000>
+##contig=<ID=chrB,length=1500>
+##contig=<ID=str1,length=4000>
+##contig=<ID=edge1,length=700>
+##contig=<ID=edge2,length=260>
+##contig=<ID=nref,length=1500>
+##source=HaplotypeCaller
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	sample1
+chrA	1	.	A	<NON_REF>	.	.	END=599	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+chrA	600	.	C	<NON_REF>	.	.	END=605	GT:DP:GQ:MIN_DP:PL	0:1:45:1:0,45
+chrA	606	.	G	<NON_REF>	.	.	END=611	GT:DP:GQ:MIN_DP:PL	0:2:90:2:0,90
+chrA	612	.	C	<NON_REF>	.	.	END=999	GT:DP:GQ:MIN_DP:PL	0:35:99:3:0,134
+chrA	1000	.	G	<NON_REF>	.	.	END=1003	GT:DP:GQ:MIN_DP:PL	0:52:0:51:0,0
+chrA	1004	.	C	<NON_REF>	.	.	END=1004	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1005	.	A	<NON_REF>	.	.	END=1005	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1006	.	C	<NON_REF>	.	.	END=1006	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1007	.	T	<NON_REF>	.	.	END=1007	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1008	.	G	<NON_REF>	.	.	END=1008	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1009	.	T	<NON_REF>	.	.	END=1010	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1011	.	G	<NON_REF>	.	.	END=1011	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1012	.	C	<NON_REF>	.	.	END=1020	GT:DP:GQ:MIN_DP:PL	0:52:0:51:0,0
+chrA	1021	.	A	<NON_REF>	.	.	END=1021	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1022	.	T	<NON_REF>	.	.	END=1022	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1023	.	A	<NON_REF>	.	.	END=1023	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1024	.	G	<NON_REF>	.	.	END=1029	GT:DP:GQ:MIN_DP:PL	0:52:0:51:0,0
+chrA	1030	.	A	<NON_REF>	.	.	END=1031	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1032	.	A	<NON_REF>	.	.	END=1033	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1034	.	C	<NON_REF>	.	.	END=1034	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1035	.	G	<NON_REF>	.	.	END=1038	GT:DP:GQ:MIN_DP:PL	0:52:0:51:0,0
+chrA	1039	.	T	<NON_REF>	.	.	END=1040	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1041	.	T	<NON_REF>	.	.	END=1043	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1044	.	A	<NON_REF>	.	.	END=1045	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1046	.	C	<NON_REF>	.	.	END=1047	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1048	.	C	<NON_REF>	.	.	END=1048	GT:DP:GQ:MIN_DP:PL	0:51:99:51:0,613
+chrA	1049	.	A	<NON_REF>	.	.	END=1049	GT:DP:GQ:MIN_DP:PL	0:51:0:51:0,0
+chrA	1050	.	C	<NON_REF>	.	.	END=1050	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1051	.	C	<NON_REF>	.	.	END=1052	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1053	.	A	<NON_REF>	.	.	END=1053	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1054	.	G	<NON_REF>	.	.	END=1054	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1055	.	G	<NON_REF>	.	.	END=1055	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1056	.	G	<NON_REF>	.	.	END=1059	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1060	.	A	<NON_REF>	.	.	END=1060	GT:DP:GQ:MIN_DP:PL	0:51:99:51:0,613
+chrA	1061	.	T	<NON_REF>	.	.	END=1063	GT:DP:GQ:MIN_DP:PL	0:52:0:51:0,0
+chrA	1064	.	T	<NON_REF>	.	.	END=1064	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1065	.	A	<NON_REF>	.	.	END=1066	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1067	.	A	<NON_REF>	.	.	END=1067	GT:DP:GQ:MIN_DP:PL	0:52:99:52:0,658
+chrA	1068	.	A	<NON_REF>	.	.	END=1071	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1072	.	T	<NON_REF>	.	.	END=1073	GT:DP:GQ:MIN_DP:PL	0:51:99:51:0,613
+chrA	1074	.	G	<NON_REF>	.	.	END=1074	GT:DP:GQ:MIN_DP:PL	0:52:0:52:0,0
+chrA	1075	.	T	<NON_REF>	.	.	END=1099	GT:DP:GQ:MIN_DP:PL	0:42:99:41:0,165
+chrA	1100	.	G	A,<NON_REF>	3.01	.	DP=42;MLEAC=0,0;MLEAF=0.00,0.00;RAW_MQandDP=151200,42	GT:AD:DP:GQ:PL:SB	1:0,21,0:21:99:938,0,942:0,0,0,21
+chrA	1101	.	A	<NON_REF>	.	.	END=1583	GT:DP:GQ:MIN_DP:PL	0:51:99:4:0,135
+chrA	1584	.	T	<NON_REF>	.	.	END=1589	GT:DP:GQ:MIN_DP:PL	0:4:90:3:0,90
+chrA	1590	.	T	<NON_REF>	.	.	END=1590	GT:DP:GQ:MIN_DP:PL	0:3:45:3:0,45
+chrA	1591	.	C	<NON_REF>	.	.	END=4000	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+chrB	1	.	T	<NON_REF>	.	.	END=149	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+chrB	150	.	T	<NON_REF>	.	.	END=155	GT:DP:GQ:MIN_DP:PL	0:1:45:1:0,45
+chrB	156	.	A	<NON_REF>	.	.	END=161	GT:DP:GQ:MIN_DP:PL	0:2:90:2:0,90
+chrB	162	.	T	<NON_REF>	.	.	END=579	GT:DP:GQ:MIN_DP:PL	0:37:99:3:0,134
+chrB	580	.	G	A,<NON_REF>	35.04	.	BaseQRankSum=0.000;DP=43;MLEAC=1,0;MLEAF=1.00,0.00;MQRankSum=0.000;RAW_MQandDP=154800,43;ReadPosRankSum=-0.197	GT:AD:DP:GQ:PL:SB	1:19,20,0:39:45:45,0,945:19,0,0,20
+chrB	581	.	A	<NON_REF>	.	.	END=1223	GT:DP:GQ:MIN_DP:PL	0:42:99:4:0,135
+chrB	1224	.	C	<NON_REF>	.	.	END=1229	GT:DP:GQ:MIN_DP:PL	0:4:90:3:0,90
+chrB	1230	.	C	<NON_REF>	.	.	END=1235	GT:DP:GQ:MIN_DP:PL	0:3:45:2:0,45
+chrB	1236	.	G	<NON_REF>	.	.	END=1500	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+str1	1	.	T	<NON_REF>	.	.	END=4000	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+edge1	1	.	G	<NON_REF>	.	.	END=700	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+edge2	1	.	A	<NON_REF>	.	.	END=260	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0
+nref	1	.	C	<NON_REF>	.	.	END=1500	GT:DP:GQ:MIN_DP:PL	0:0:0:0:0,0

@@ -24,6 +24,7 @@ use rgatk_hc::call_region::{
     call_region, finish_events, finish_events_with, AnnotationOptions, FinishedCall, PendingRecord,
     QdValue, RegionCalls,
 };
+use rgatk_hc::calling::CallingMode;
 use rgatk_hc::gatk_math::gls_from_pls;
 use rgatk_hc::genotyping::EventCall;
 use rgatk_hc::likelihoods::AlleleLikelihoods;
@@ -291,6 +292,7 @@ fn event_call(contig: usize, start: i32, alleles: &[&str], pls: Vec<i32>) -> Eve
         pls,
         read_likelihoods: AlleleLikelihoods::new(alleles, Some(0), Vec::<Arc<HcRead>>::new()),
         overlapping_filtered_reads: Vec::new(),
+        mode: CallingMode::Normal,
     }
 }
 
@@ -434,6 +436,7 @@ fn qd_call(qual: f64) -> VariantContext {
         ad: Some(vec![1, 1]),
         dp: Some(2),
         gq: Some(99),
+        ..Default::default()
     });
     vc
 }
@@ -450,6 +453,7 @@ fn finished_qd(qual: f64) -> (QdValue, String, bool) {
             call_contig: 0,
             call_start: 10,
             qd,
+            called_haplotypes: Vec::new(),
         })],
     };
     let mut stage = OutputStage::new();
@@ -485,6 +489,7 @@ fn finished_qd_fixup_boundary() {
 fn excluded_qd_neither_writes_nor_draws() {
     let options = AnnotationOptions {
         exclude_qual_by_depth: true,
+        ..Default::default()
     };
     let calls = RegionCalls {
         records: vec![PendingRecord::Finished(FinishedCall {
@@ -493,6 +498,7 @@ fn excluded_qd_neither_writes_nor_draws() {
             call_contig: 0,
             call_start: 10,
             qd: QdValue::None,
+            called_haplotypes: Vec::new(),
         })],
     };
     let mut stage = OutputStage::new();

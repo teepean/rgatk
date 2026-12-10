@@ -1,0 +1,11 @@
+#partition 0 10
+#partition 10 20
+#partition 20 30
+#partition 30 60
+#partition 60 100
+chr1	1500	.	A	<NON_REF>	.	.	END=1501	GT:DP:GQ	0/0:11:30
+chr1	1502	.	G	<NON_REF>	.	.	END=1502	GT:DP:GQ	0/0:12:0
+chr1	1503	.	T	<NON_REF>	.	.	END=1503	GT:DP:GQ	0/0:13:60
+chr1	1504	.	A	<NON_REF>	.	.	END=1504	GT:DP:GQ	0:14:60
+chr1	1505	.	T	<NON_REF>	.	.	END=1505	GT:GQ	0/0:0
+chr1	1506	.	A	C,<NON_REF>	30	.	DP=8	GT:AD:DP:GQ:PL	0/1:4,4,0:8:30:38,0,30,50,52,100

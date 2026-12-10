@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Regenerate the command-line spelling verdicts of the GATK/Picard oracles.
 # Usage: scripts/oracle/make-cli-spellings.sh [all|markdup|hc]   (default all)
+#        scripts/oracle/make-cli-spellings.sh hc <case> ...  (only those HaplotypeCaller cases;
+#        their rows of hc-spellings.exit.tsv are replaced or appended, the others kept)
 #
 # markdup: tests/golden/cli/spellings.exit.tsv: run every command line of
 # tests/fixtures/cli/spellings.tsv through the GATK or Picard oracle and record its exit status and
@@ -27,19 +29,30 @@
 #
 # hc: tests/golden/cli/hc-spellings.exit.tsv: run every command line of
 # tests/fixtures/cli/hc-spellings.tsv as `gatk HaplotypeCaller <args>` (GATK_XMX default 4g) and
-# record `case<TAB>exit<TAB>md5`, md5 being that of the VCF it wrote (<dir>/out.vcf or, gunzipped,
-# <dir>/out.vcf.gz) without its `##GATKCommandLine` line (`-` when there is none). The VCF of case
+# record `case<TAB>exit<TAB>md5`, md5 being that of the VCF it wrote (<dir>/out.vcf, out.g.vcf or,
+# gunzipped, <dir>/out.vcf.gz, out.g.vcf.gz) without its `##GATKCommandLine` line (`-` when there
+# is none). The VCF of case
 # `wgse`, so normalised, is kept as tests/golden/cli/hc-wgse.vcf. Placeholders, expanded per case
 # in a fresh directory <dir>:
 #   {REF}        tests/fixtures/hc/ref.fa       {BAM} {CRAM} {CRAI}  tests/golden/hc/inputs/synthetic.*
 #   {OUT} {OUTGZ} <dir>/out.vcf, <dir>/out.vcf.gz   {TMP} <dir>/tmp   {DIR} <dir>
 #   {BED} {INTERVALS} {LIST} {ILIST}  tests/fixtures/cli/hc/wgse.{bed,intervals,list,interval_list}
+#   {OUTG} {OUTGGZ} <dir>/out.g.vcf, <dir>/out.g.vcf.gz
+#   {GVCF_REF}   tests/fixtures/hc/ref_asm.fa   {GVCF_BAM} {GVCF_CRAM} {GVCF_CRAI}
+#                tests/golden/hc/inputs/gvcf_allref.* (a fixture without calls, for -ERC GVCF;
+#                built by scripts/oracle/make-hc-gvcf-cases.sh)   {GVCF_BED} tests/fixtures/hc/gvcf_allref.bed
 #   {IN_LIST}    <dir>/in.list, a Barclay collection list file holding {BAM}
 #   {ARGS_FILE}  <dir>/args1.txt, made from tests/fixtures/cli/argfiles/hc/<case>.txt
 # Oracle logs go to data/cli-spellings-logs/hc.<case>.log (git-ignored).
 set -uo pipefail
 MODE="${1:-all}"
-case "$MODE" in all|markdup|hc) ;; *) echo "usage: $0 [all|markdup|hc]" >&2; exit 2 ;; esac
+case "$MODE" in all|markdup|hc) ;; *) echo "usage: $0 [all|markdup|hc [case ...]]" >&2; exit 2 ;; esac
+[ $# -gt 0 ] && shift
+HC_WANT=("$@")
+if [ "${#HC_WANT[@]}" -gt 0 ] && [ "$MODE" != hc ]; then
+  echo "usage: $0 [all|markdup|hc [case ...]]" >&2
+  exit 2
+fi
 export TZ=America/St_Johns
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 FIX="$ROOT/tests/fixtures/cli"
@@ -130,7 +143,14 @@ hc_expand() { # text dir -> text with the HaplotypeCaller placeholders expanded
   t="${t//\{CRAM\}/$HC_IN/synthetic.cram}"
   t="${t//\{CRAI\}/$HC_IN/synthetic.cram.crai}"
   t="${t//\{OUTGZ\}/$d/out.vcf.gz}"
+  t="${t//\{OUTGGZ\}/$d/out.g.vcf.gz}"
+  t="${t//\{OUTG\}/$d/out.g.vcf}"
   t="${t//\{OUT\}/$d/out.vcf}"
+  t="${t//\{GVCF_REF\}/$ROOT/tests/fixtures/hc/ref_asm.fa}"
+  t="${t//\{GVCF_BAM\}/$HC_IN/gvcf_allref.bam}"
+  t="${t//\{GVCF_CRAM\}/$HC_IN/gvcf_allref.cram}"
+  t="${t//\{GVCF_CRAI\}/$HC_IN/gvcf_allref.cram.crai}"
+  t="${t//\{GVCF_BED\}/$ROOT/tests/fixtures/hc/gvcf_allref.bed}"
   t="${t//\{TMP\}/$d/tmp}"
   t="${t//\{BED\}/$FIX/hc/wgse.bed}"
   t="${t//\{INTERVALS\}/$FIX/hc/wgse.intervals}"
@@ -143,14 +163,21 @@ hc_expand() { # text dir -> text with the HaplotypeCaller placeholders expanded
 }
 
 hc_vcf_text() { # dir -> the case's VCF without ##GATKCommandLine on stdout; fails without one
-  local d="$1"
-  if [ -f "$d/out.vcf.gz" ]; then
-    gzip -dc "$d/out.vcf.gz" | grep -v '^##GATKCommandLine'
-  elif [ -f "$d/out.vcf" ]; then
-    grep -v '^##GATKCommandLine' "$d/out.vcf"
-  else
-    return 1
-  fi
+  local d="$1" n
+  for n in out.vcf.gz out.g.vcf.gz; do
+    [ -f "$d/$n" ] && { gzip -dc "$d/$n" | grep -v '^##GATKCommandLine'; return; }
+  done
+  for n in out.vcf out.g.vcf; do
+    [ -f "$d/$n" ] && { grep -v '^##GATKCommandLine' "$d/$n"; return; }
+  done
+  return 1
+}
+
+hc_selected() { # case -> 0 if it is to be run
+  [ "${#HC_WANT[@]}" -eq 0 ] && return 0
+  local w
+  for w in "${HC_WANT[@]}"; do [ "$w" = "$1" ] && return 0; done
+  return 1
 }
 
 md5_of() { # stdin -> hex md5
@@ -164,6 +191,7 @@ while IFS=$'\t' read -r -a fields; do
   [ "${#fields[@]}" -eq 0 ] && continue
   case "${fields[0]}" in '#'*) continue ;; esac
   name="${fields[0]}"
+  hc_selected "$name" || continue
   dir="$(mktemp -d)"
   mkdir "$dir/tmp"
   printf '%s\n' "$HC_IN/synthetic.bam" >"$dir/in.list"
@@ -181,6 +209,20 @@ while IFS=$'\t' read -r -a fields; do
   printf '%s\t%s\t%s\n' "$name" "$rc" "$md5" | tee -a "$HC_TSV.new"
   rm -rf "${dir:?}"
 done <"$FIX/hc-spellings.tsv"
+if [ "${#HC_WANT[@]}" -gt 0 ]; then
+  # Keep the rows of the cases not run, in the order of hc-spellings.tsv.
+  local merged="$HC_TSV.merged" c row
+  : >"$merged"
+  while IFS=$'\t' read -r -a fields; do
+    [ "${#fields[@]}" -eq 0 ] && continue
+    c="${fields[0]}"
+    case "$c" in '#'*) continue ;; esac
+    row="$(awk -F'\t' -v c="$c" '$1 == c' "$HC_TSV.new")"
+    [ -n "$row" ] || row="$(awk -F'\t' -v c="$c" '$1 == c' "$HC_TSV")"
+    [ -n "$row" ] && printf '%s\n' "$row" >>"$merged"
+  done <"$FIX/hc-spellings.tsv"
+  mv "$merged" "$HC_TSV.new"
+fi
 mv "$HC_TSV.new" "$HC_TSV"
 }
 

@@ -1,0 +1,9 @@
+#partition 0 10
+#partition 10 20
+#partition 20 30
+#partition 30 60
+#partition 60 100
+chr1	900	.	A	<NON_REF>	.	.	END=900	GT:DP:GQ:MIN_DP:PL	0/0:10:40:10:0,40,400
+chr1	901	.	CGTAC	C,<NON_REF>	40	.	DP=9	GT:AD:DP:GQ:PL	0/1:4,5,0:9:40:48,0,40,60,62,120
+chr1	903	.	T	G,<NON_REF>	30	.	DP=8	GT:AD:DP:GQ:PL	0/1:4,4,0:8:30:38,0,30,50,52,100
+chr1	904	.	A	<NON_REF>	.	.	END=906	GT:DP:GQ:MIN_DP:PL	0/0:15:40:14:0,40,400

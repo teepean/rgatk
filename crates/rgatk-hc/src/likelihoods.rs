@@ -16,9 +16,14 @@
 //! `Arc<HcRead>`: `marginalize`, `Clone`, `add_evidence` and the filtered list only clone the
 //! pointers, as GATK's lists hold references to the same `GATKRead` objects.
 //!
+//! **`<NON_REF>`** (GVCF mode, AlleleLikelihoods.java:956-1009):
+//! [`AlleleLikelihoods::add_non_reference_allele`] appends the `<NON_REF>` row (−∞, as
+//! `addMissingAlleles` fills it) and [`AlleleLikelihoods::update_non_ref_allele_likelihoods`]
+//! sets it per read to the Commons Math `Median` of the other likelihoods strictly below the
+//! read's best ([`crate::gatk_math::commons_median`]), or to the best when that median is NaN.
+//!
 //! Not ported (unused in normal mode): `groupEvidence`, `contaminationDownsampling`,
-//! `addMissingAlleles`, `addNonReferenceAllele`/`updateNonRefAlleleLikelihoods`,
-//! `switchToNaturalLog` (the informative threshold is the log10 one), `removeAllelesToSubset`,
+//! `addMissingAlleles` (but for `<NON_REF>`), `switchToNaturalLog` (the informative threshold is the log10 one), `removeAllelesToSubset`,
 //! `changeAlleles`, and the evidence-to-index cache (an implementation detail; `add_evidence`
 //! builds the equivalent read set where it needs it).
 
@@ -29,7 +34,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rgatk_java::jmath;
 
 use crate::error::HcError;
+use crate::gatk_math::commons_median;
 use crate::reads::HcRead;
+use crate::variant::Allele;
 
 /// `AlleleLikelihoods.LOG_10_INFORMATIVE_THRESHOLD`.
 pub const LOG_10_INFORMATIVE_THRESHOLD: f64 = 0.2;
@@ -560,5 +567,70 @@ impl<A> AlleleLikelihoods<A> {
             values,
             filtered: Arc::clone(&self.filtered),
         })
+    }
+}
+
+impl AlleleLikelihoods<Allele> {
+    /// `addNonReferenceAllele(nonRefAllele)`: anything but `<NON_REF>` is GATK's
+    /// `IllegalArgumentException`; nothing happens when the alleles already hold it; otherwise
+    /// `<NON_REF>` is appended with every read at −∞ (`addMissingAlleles`) and then
+    /// [`AlleleLikelihoods::update_non_ref_allele_likelihoods`] over all alleles runs.
+    pub fn add_non_reference_allele(&mut self, non_ref_allele: Allele) -> Result<(), HcError> {
+        if !non_ref_allele.is_non_ref() {
+            return Err(err("the non-ref allele is not valid"));
+        }
+        if self.alleles.contains(&non_ref_allele) {
+            return Ok(());
+        }
+        self.alleles.push(non_ref_allele);
+        self.values
+            .push(vec![f64::NEG_INFINITY; self.evidence.len()]);
+        self.update_non_ref_allele_likelihoods(None);
+        Ok(())
+    }
+
+    /// `updateNonRefAlleleLikelihoods(allelesToConsider)` (`None`: every allele): nothing without
+    /// a `<NON_REF>` allele. Per read, the best allele (`searchBestAllele(s, r, true)`, the
+    /// `<NON_REF>` row included); then the likelihoods of the alleles other than `<NON_REF>` that
+    /// are strictly below the best, not NaN and among `alleles_to_consider` (`Allele.equals`),
+    /// in allele order; `<NON_REF>` becomes their Commons Math `Median` (LEGACY: NaN for none, and
+    /// NaN by arithmetic when the interpolated pair holds a −∞), or when that is NaN the best
+    /// likelihood — NaN instead when the alleles other than `<NON_REF>` number at most one.
+    pub fn update_non_ref_allele_likelihoods(&mut self, alleles_to_consider: Option<&[Allele]>) {
+        let Some(non_ref_index) = self.alleles.iter().position(Allele::is_non_ref) else {
+            return;
+        };
+        let allele_count = self.alleles.len();
+        let non_symbolic_allele_count = allele_count - 1;
+        let considered: Vec<bool> = self
+            .alleles
+            .iter()
+            .map(|a| alleles_to_consider.is_none_or(|c| c.contains(a)))
+            .collect();
+        let mut qualified: Vec<f64> = Vec::with_capacity(non_symbolic_allele_count);
+        for r in 0..self.evidence.len() {
+            let best = self.search_best_allele(r, true, None);
+            qualified.clear();
+            for (i, row) in self.values.iter().enumerate() {
+                let allele_likelihood = row[r];
+                if i != non_ref_index
+                    && allele_likelihood < best.likelihood
+                    && !allele_likelihood.is_nan()
+                    && considered[i]
+                {
+                    qualified.push(allele_likelihood);
+                }
+            }
+            // Percentile works on a sorted copy (KthSelector); no NaN is left to order
+            qualified.sort_by(|x, y| x.total_cmp(y));
+            let non_ref_likelihood = commons_median(&qualified);
+            self.values[non_ref_index][r] = if !non_ref_likelihood.is_nan() {
+                non_ref_likelihood
+            } else if non_symbolic_allele_count <= 1 {
+                f64::NAN
+            } else {
+                best.likelihood
+            };
+        }
     }
 }

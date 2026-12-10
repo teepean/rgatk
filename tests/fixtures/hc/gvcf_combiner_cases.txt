@@ -1,0 +1,260 @@
+# Cases for GATK 4.6.2.0's GVCFWriter / GVCFBlockCombiner (scripts/oracle/hc-gvcf-combiner-fixtures.jsh
+# writes tests/golden/hc/gvcf/combiner/<case>.vcf; crates/rgatk-hc/tests/gvcf_combiner.rs replays
+# them through rgatk_hc::gvcf::GvcfBlockCombiner).
+#
+# One case per block of lines, blocks separated by blank lines; `#` starts a comment line.
+#   case <name>
+#   bands <b1,b2,...> | default | -        (- is the empty list; default is GATK's 1..60,70,80,90,99)
+#   floor true|false                        (--floor-blocks)
+#   then zero or more items, in submit order:
+#   site <contig> <pos> <refBase> <ploidy> <PLs> <GQ> <DP>
+#       a reference-confidence record as ReferenceConfidenceModel builds it: [ref, <NON_REF>],
+#       start = stop = pos, GT = ploidy x ref, PL, GQ (uncapped), DP
+#   run <contig> <start> <count> <refBase> <ploidy> <PLs> <GQ> <mul> <mod>
+#       count sites at start, start+1, ...; site i (from 0) has DP (i*mul) % mod (64-bit)
+#   vcf <VCF line, fields separated by whitespace>
+#       a record decoded by htsjdk's VCFCodec (header: the GVCF header, contigs chr1 and chr2,
+#       sample S)
+# Contigs: chr1 (length 20000000), chr2 (length 1000000).
+
+# --- Step 1: band lists ---
+
+case bands_wgse
+bands 10,20,30,60
+floor false
+
+case bands_default
+bands default
+floor false
+
+case bands_10_100
+bands 10,100
+floor false
+
+case bands_empty
+bands -
+floor false
+
+case bands_zero
+bands 0
+floor false
+
+case bands_order
+bands 20,10
+floor false
+
+case bands_dup
+bands 10,10
+floor false
+
+case bands_101
+bands 101
+floor false
+
+case bands_negative
+bands -1
+floor false
+
+# --- Step 2: the combiner ---
+
+# Band changes at 9/10, 19/20, 59/60 (wgsextract bands).
+case band_edges
+bands 10,20,30,60
+floor false
+site chr1 100 A 2 0,9,90 9 20
+site chr1 101 C 2 0,10,100 10 21
+site chr1 102 G 2 0,12,120 12 22
+site chr1 103 T 2 0,19,190 19 23
+site chr1 104 A 2 0,20,200 20 24
+site chr1 105 A 2 0,29,290 29 25
+site chr1 106 C 2 0,59,590 59 26
+site chr1 107 G 2 0,60,600 60 27
+site chr1 108 T 2 0,61,610 61 28
+
+# Default bands: a band per GQ below 60.
+case band_edges_default
+bands default
+floor false
+site chr1 100 A 2 0,9,90 9 20
+site chr1 101 C 2 0,9,95 9 21
+site chr1 102 G 2 0,10,100 10 22
+site chr1 103 T 2 0,59,590 59 23
+site chr1 104 A 2 0,60,600 60 24
+site chr1 105 A 2 0,65,650 65 25
+site chr1 106 C 2 0,99,990 99 26
+site chr1 107 G 2 0,140,1400 140 27
+
+# GQ 120 is banded as 99 and written as 99; the min-PL GQ above 99 is written as 99.
+case gq_cap
+bands 10,20,30,60
+floor false
+site chr1 200 A 2 0,120,1200 120 30
+site chr1 201 C 2 0,99,990 99 31
+site chr1 202 G 2 0,150,1500 150 32
+site chr1 203 T 2 0,9,90 9 33
+site chr1 300 A 2 0,130,1300 130 30
+site chr1 301 A 2 0,110,1100 110 31
+
+# The block GQ comes from the element-wise min of the PLs and falls below the band floor.
+case min_pl_gq
+bands 10,20,30,60
+floor false
+site chr1 400 A 2 0,45,25 45 12
+site chr1 401 C 2 0,20,400 35 13
+site chr1 402 G 2 0,40,30 40 14
+site chr1 403 T 1 0,40 40 14
+
+# Block DP is the commons (LEGACY) median rounded half up; MIN_DP is the minimum.
+case dp_median
+bands 10,20,30,60
+floor false
+site chr1 500 A 2 0,40,400 40 10
+site chr1 501 C 2 0,41,410 41 11
+site chr1 502 G 2 0,5,50 5 3
+site chr1 503 T 2 0,6,60 6 4
+site chr1 504 A 2 0,7,70 7 5
+site chr1 505 A 2 0,8,80 8 6
+site chr1 506 C 2 0,70,700 70 0
+site chr1 507 G 2 0,71,710 71 9
+site chr1 508 T 2 0,72,720 72 0
+site chr1 509 T 2 0,30,300 30 -3
+site chr1 510 T 2 0,61,610 61 -1
+
+# Contiguity: the next position merges; a missing position or two break the block.
+case gaps
+bands 10,20,30,60
+floor false
+site chr1 600 A 2 0,40,400 40 10
+site chr1 601 C 2 0,40,400 40 10
+site chr1 603 G 2 0,40,400 40 10
+site chr1 604 T 2 0,40,400 40 10
+site chr1 607 A 2 0,40,400 40 10
+site chr1 608 A 2 0,40,400 40 10
+
+# A contig change breaks the block; so does a ploidy change.
+case contig_and_ploidy
+bands 10,20,30,60
+floor false
+site chr1 700 A 2 0,40,400 40 10
+site chr1 701 C 2 0,40,400 40 11
+site chr2 702 G 2 0,40,400 40 12
+site chr2 703 T 2 0,40,400 40 13
+site chr2 704 A 1 0,40 40 14
+site chr2 705 A 1 0,41 41 15
+site chr2 706 C 2 0,42,420 42 16
+
+# A deletion record emits the open block; sites inside it are dropped; the first site after it
+# starts a new block.
+case deletion_drop
+bands 10,20,30,60
+floor false
+site chr1 800 A 2 0,40,400 40 10
+site chr1 801 C 2 0,40,400 40 11
+site chr1 802 G 2 0,40,400 40 12
+vcf chr1 803 . ACGT A,<NON_REF> 50.13 . DP=10;MLEAC=1,0;MLEAF=0.500,0.00 GT:AD:DP:GQ:PL 0/1:5,5,0:10:50:58,0,60,73,75,148
+site chr1 803 A 2 0,40,400 40 10
+site chr1 804 C 2 0,40,400 40 11
+site chr1 805 G 2 0,40,400 40 12
+site chr1 806 T 2 0,40,400 40 13
+site chr1 807 A 2 0,40,400 40 14
+site chr1 808 A 2 0,40,400 40 15
+
+# A SNP inside a deletion moves the marker back: the sites after the SNP but inside the deletion
+# start a new block.
+case snp_in_deletion
+bands 10,20,30,60
+floor false
+site chr1 900 A 2 0,40,400 40 10
+vcf chr1 901 . CGTAC C,<NON_REF> 40 . DP=9 GT:AD:DP:GQ:PL 0/1:4,5,0:9:40:48,0,40,60,62,120
+site chr1 902 G 2 0,40,400 40 12
+vcf chr1 903 . T G,<NON_REF> 30 . DP=8 GT:AD:DP:GQ:PL 0/1:4,4,0:8:30:38,0,30,50,52,100
+site chr1 904 A 2 0,40,400 40 14
+site chr1 905 C 2 0,40,400 40 15
+site chr1 906 G 2 0,40,400 40 16
+
+# The deletion marker drops sites inside the deletion on its contig only.
+case marker_other_contig
+bands 10,20,30,60
+floor false
+vcf chr1 1000 . ACGTACGT A,<NON_REF> 60 . DP=12 GT:AD:DP:GQ:PL 1/1:0,12,0:12:36:400,36,0,410,40,450
+site chr1 1005 C 2 0,40,400 40 10
+site chr1 1006 G 2 0,40,400 40 11
+site chr2 1003 A 2 0,40,400 40 13
+site chr2 1004 A 2 0,40,400 40 13
+
+# Records that pass the ref-site test become (or join) blocks; a 0/0 with a real ALT, a mixed or a
+# no-call with PL[0] > 0 are variants.
+case ref_records
+bands 10,20,30,60
+floor false
+vcf chr1 1100 . ACG <NON_REF> . . . GT:DP:GQ:PL 0/0:12:40:0,40,400
+site chr1 1101 C 2 0,40,400 40 14
+site chr1 1102 G 2 0,40,400 40 15
+site chr1 1103 T 2 0,40,400 40 16
+vcf chr1 1104 . A C,<NON_REF> 0 . DP=5 GT:AD:DP:GQ:PL 0/0:5,0,0:5:15:0,15,150,15,150,150
+site chr1 1105 C 2 0,40,400 40 14
+vcf chr1 1106 . G <NON_REF> 5.5 . DP=3 GT:DP:GQ:PL 0/0:7:20:0,20,200
+site chr1 1107 C 2 0,25,250 25 9
+vcf chr1 1108 . T <NON_REF> . . . GT:PL ./.:0,0,0
+site chr1 1109 C 2 0,5,50 5 9
+vcf chr1 1110 . T <NON_REF> . . . GT:PL ./.:3,0,0
+site chr1 1111 C 2 0,5,50 5 9
+vcf chr1 1112 . T <NON_REF> . . . GT:DP:PL ./.:4:0,0,0
+
+# A ref record that straddles the end of the deletion marker is not dropped (and resets it).
+case ref_record_straddles
+bands 10,20,30,60
+floor false
+vcf chr1 1200 . ACGT A,<NON_REF> 50 . DP=10 GT:AD:DP:GQ:PL 0/1:5,5,0:10:50:58,0,60,73,75,148
+vcf chr1 1202 . GTA <NON_REF> . . . GT:DP:GQ:PL 0/0:8:30:0,30,300
+site chr1 1203 C 2 0,40,400 40 14
+site chr1 1204 C 2 0,40,400 40 14
+vcf chr1 1205 . ACGT A,<NON_REF> 50 . DP=10 GT:AD:DP:GQ:PL 0/1:5,5,0:10:50:58,0,60,73,75,148
+vcf chr1 1206 . CG <NON_REF> . . . GT:DP:GQ:PL 0/0:8:30:0,30,300
+site chr1 1209 C 2 0,40,400 40 14
+
+# A ref record with END joins a block and moves its end.
+case ref_record_end
+bands 10,20,30,60
+floor false
+site chr1 1300 A 2 0,40,400 40 10
+vcf chr1 1301 . C <NON_REF> . . END=1305 GT:DP:GQ:MIN_DP:PL 0/0:20:45:18:0,45,450
+site chr1 1306 G 2 0,40,400 40 12
+
+# A site at the block's last position (not contiguous-adjacent): GATK's HomRefBlock.add error.
+case overlap_error
+bands 10,20,30,60
+floor false
+site chr1 1400 A 2 0,40,400 40 10
+site chr1 1401 C 2 0,40,400 40 11
+site chr1 1401 C 2 0,40,400 40 11
+
+# --floor-blocks: GQ is the band's lower bound, no PL and no MIN_DP; DP is still the median.
+case floor_blocks
+bands 10,20,30,60
+floor true
+site chr1 1500 A 2 0,40,400 40 10
+site chr1 1501 C 2 0,45,450 45 11
+site chr1 1502 G 2 0,5,50 5 12
+site chr1 1503 T 2 0,99,990 120 13
+site chr1 1504 A 1 0,99 99 14
+vcf chr1 1505 . T <NON_REF> . . . GT:PL ./.:0,0,0
+vcf chr1 1506 . A C,<NON_REF> 30 . DP=8 GT:AD:DP:GQ:PL 0/1:4,4,0:8:30:38,0,30,50,52,100
+
+# Haploid blocks.
+case haploid
+bands default
+floor false
+site chr1 1600 A 1 0,40 40 10
+site chr1 1601 C 1 0,41 40 11
+site chr1 1602 G 1 0,30 30 12
+vcf chr1 1603 . T C,<NON_REF> 30 . DP=8 GT:AD:DP:GQ:PL 1:0,8,0:8:30:330,0,360
+site chr1 1604 A 1 0,40 40 10
+
+# A 10,000,000-site block: DP i = (i * 7919) % 100, each of 0..99 exactly 100,000 times, so the
+# median is (49 + 50) / 2 = 49.5 and the block DP 50; then an odd-length run.
+case big_block
+bands 10,20,30,60
+floor false
+run chr1 1 10000000 A 2 0,60,600 60 7919 100
+run chr1 10000001 1001 C 2 0,40,400 40 3 7

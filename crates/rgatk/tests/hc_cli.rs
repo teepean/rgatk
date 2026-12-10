@@ -23,6 +23,15 @@ fn reference() -> PathBuf {
     root().join("tests/fixtures/hc/ref.fa")
 }
 
+/// The reference of the GVCF fixture without calls (`gvcf_allref`).
+fn gvcf_reference() -> PathBuf {
+    root().join("tests/fixtures/hc/ref_asm.fa")
+}
+
+fn gvcf_golden(case: &str) -> Vec<u8> {
+    std::fs::read(root().join(format!("tests/golden/hc/gvcf/{case}.g.vcf"))).unwrap()
+}
+
 fn hc_input(name: &str) -> PathBuf {
     root().join("tests/golden/hc/inputs").join(name)
 }
@@ -261,10 +270,33 @@ fn assert_usage_error(extra: &[&str], needle: &str) {
 
 #[test]
 fn options_rgatk_does_not_reproduce_are_usage_errors() {
-    assert_usage_error(&["-ERC", "GVCF"], "--emit-ref-confidence");
     assert_usage_error(
         &["--emit-ref-confidence", "BP_RESOLUTION"],
         "--emit-ref-confidence",
+    );
+    assert_usage_error(&["-ERC", "BP_RESOLUTION"], "BP_RESOLUTION");
+    // GVCF: ploidy 1 or 2 only; --dont-genotype and --flow-mode refused (any mode).
+    assert_usage_error(&["-ERC", "GVCF", "-ploidy", "3"], "--sample-ploidy 1 or 2");
+    assert_usage_error(&["-ERC", "GVCF", "--dont-genotype"], "--dont-genotype");
+    assert_usage_error(&["-ERC", "GVCF", "--flow-mode", "STANDARD"], "--flow-mode");
+    assert_usage_error(
+        &[
+            "-ERC",
+            "GVCF",
+            "--indel-size-to-eliminate-in-ref-model",
+            "5",
+        ],
+        "--indel-size-to-eliminate-in-ref-model",
+    );
+    assert_usage_error(
+        &["-ERC", "GVCF", "--reference-model-deletion-quality", "20"],
+        "--reference-model-deletion-quality",
+    );
+    // GATK's error for --floor-blocks without reference confidence mode.
+    assert_usage_error(
+        &["--floor-blocks"],
+        "floor-blocks refers to GVCF blocks, so reference confidence mode \
+         (emit-ref-confidence) must be specified.",
     );
     assert_usage_error(&["-AX", "FisherStrand"], "--annotations-to-exclude");
     assert_usage_error(&["-AX", "FisherStrand"], "FisherStrand");
@@ -608,7 +640,17 @@ fn expand(t: &str, dir: &Path) -> String {
         .replace("{CRAM}", &s(&hc_input("synthetic.cram")))
         .replace("{CRAI}", &s(&hc_input("synthetic.cram.crai")))
         .replace("{OUTGZ}", &format!("{d}/out.vcf.gz"))
+        .replace("{OUTGGZ}", &format!("{d}/out.g.vcf.gz"))
+        .replace("{OUTG}", &format!("{d}/out.g.vcf"))
         .replace("{OUT}", &format!("{d}/out.vcf"))
+        .replace("{GVCF_REF}", &s(&gvcf_reference()))
+        .replace("{GVCF_BAM}", &s(&hc_input("gvcf_allref.bam")))
+        .replace("{GVCF_CRAM}", &s(&hc_input("gvcf_allref.cram")))
+        .replace("{GVCF_CRAI}", &s(&hc_input("gvcf_allref.cram.crai")))
+        .replace(
+            "{GVCF_BED}",
+            &s(&root().join("tests/fixtures/hc/gvcf_allref.bed")),
+        )
         .replace("{TMP}", &format!("{d}/tmp"))
         .replace("{BED}", &s(&cli_fixture("wgse.bed")))
         .replace("{INTERVALS}", &s(&cli_fixture("wgse.intervals")))
@@ -619,9 +661,10 @@ fn expand(t: &str, dir: &Path) -> String {
         .replace("{DIR}", &d)
 }
 
-/// md5 of the VCF a case wrote (out.vcf or out.vcf.gz), without `##GATKCommandLine`.
+/// md5 of the VCF a case wrote (out.vcf, out.g.vcf or their `.gz`), without
+/// `##GATKCommandLine`.
 fn case_md5(dir: &Path) -> Option<String> {
-    let path = ["out.vcf.gz", "out.vcf"]
+    let path = ["out.vcf.gz", "out.g.vcf.gz", "out.vcf", "out.g.vcf"]
         .iter()
         .map(|n| dir.join(n))
         .find(|p| p.exists())?;
@@ -854,4 +897,218 @@ fn sigterm_removes_the_temporary_output() {
     assert_eq!(o.status.code(), Some(130), "stderr: {}", stderr(&o));
     assert!(stderr(&o).contains("interrupted"), "{}", stderr(&o));
     assert_eq!(names_in(dir.path()), inputs);
+}
+
+fn gvcf_args(out: &Path) -> Vec<String> {
+    strs(&[
+        "-R",
+        &s(&gvcf_reference()),
+        "-I",
+        &s(&hc_input("gvcf_allref.bam")),
+        "-O",
+        &s(out),
+    ])
+}
+
+/// `-ERC GVCF` with wgsextract-cli's bands through `rgatk HaplotypeCaller` and `gatk
+/// HaplotypeCaller`, every spelling of the GVCF options: GATK's GVCF (the `allref.wgse.p2`
+/// golden of gvcf_cases.tsv), BGZF with a `.tbi` for `.g.vcf.gz`, and a `##GATKCommandLine` line
+/// (between the FORMAT and GVCFBlock lines, as GATK places it) recording the command line as
+/// given, one `-GQB` per band value.
+#[test]
+fn gvcf_with_wgsextract_bands_equals_golden() {
+    let bins = tempfile::tempdir().unwrap();
+    let golden = gvcf_golden("allref.wgse.p2");
+    for (name, extra) in [
+        (
+            "rgatk",
+            &[
+                "-ERC", "GVCF", "-GQB", "10", "-GQB", "20", "-GQB", "30", "-GQB", "60",
+            ][..],
+        ),
+        (
+            "gatk",
+            &[
+                "--emit-ref-confidence",
+                "GVCF",
+                "--gvcf-gq-bands",
+                "10",
+                "--gvcf-gq-bands",
+                "20",
+                "--gvcf-gq-bands",
+                "30",
+                "--gvcf-gq-bands",
+                "60",
+                "--floor-blocks",
+                "false",
+            ],
+        ),
+    ] {
+        for file in ["x.g.vcf", "x.g.vcf.gz"] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(file);
+            let mut args = vec!["HaplotypeCaller".to_string()];
+            args.extend(gvcf_args(&out));
+            args.extend(strs(extra));
+            let o = run_in(dir.path(), &bin_as(bins.path(), name), &args);
+            assert_eq!(o.status.code(), Some(0), "{name}: {}", stderr(&o));
+            let text = vcf_text(&out);
+            assert_eq!(without_command_line(&text), golden, "{name} {file}");
+            let cl = command_lines(&text);
+            assert_eq!(cl.len(), 1);
+            assert!(
+                cl[0].contains(&format!(" {}\"", extra.join(" "))),
+                "{}",
+                cl[0]
+            );
+            let header: Vec<&str> = std::str::from_utf8(&text)
+                .unwrap()
+                .lines()
+                .take_while(|l| l.starts_with("##"))
+                .collect();
+            let at = header
+                .iter()
+                .position(|l| l.starts_with("##GATKCommandLine"))
+                .unwrap();
+            assert!(header[at - 1].starts_with("##FORMAT"), "{}", header[at - 1]);
+            assert!(
+                header[at + 1].starts_with("##GVCFBlock"),
+                "{}",
+                header[at + 1]
+            );
+            let mut want = vec![file.to_string()];
+            if file.ends_with(".gz") {
+                want.push(format!("{file}.tbi"));
+            }
+            assert_eq!(names_in(dir.path()), want, "{name} {file}");
+        }
+    }
+}
+
+/// Malformed bands fail as in GATK (exit 1, `Argument GQBands has a bad value: are
+/// malformed: ...`) before any output is created.
+#[test]
+fn gvcf_band_errors_leave_no_output() {
+    for (bands, message) in [
+        (
+            &["-GQB", "0"][..],
+            "Argument GQBands has a bad value: are malformed: The value 0 appears more than \
+             once in the list of GQ partitions.",
+        ),
+        (
+            &["-GQB", "30", "-GQB", "20"],
+            "Argument GQBands has a bad value: are malformed: The list of GQ partitions is out \
+             of order. Previous value is 30 but the next is 20.",
+        ),
+        // Barclay empties the list at `null`: given only as null, it is empty, not the default.
+        (
+            &["-GQB", "null"],
+            "Argument GQBands has a bad value: are malformed: The collection is empty: \
+             collection must not be null or empty.",
+        ),
+        (
+            &["-GQB", "10", "-GQB", "null"],
+            "Argument GQBands has a bad value: are malformed: The collection is empty: \
+             collection must not be null or empty.",
+        ),
+        (
+            &["-GQB", "101"],
+            "Argument GQBands has a bad value: are malformed: The value 101 in the list of GQ \
+             partitions is greater than VCFConstants.MAX_GENOTYPE_QUAL + 1 = 100.",
+        ),
+    ] {
+        for file in ["x.g.vcf", "x.g.vcf.gz"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut args = gvcf_args(&dir.path().join(file));
+            args.extend(strs(&["-ERC", "GVCF"]));
+            args.extend(strs(bands));
+            let o = rgatk_hc(dir.path(), &args);
+            assert_eq!(o.status.code(), Some(1), "{bands:?}: {}", stderr(&o));
+            assert_eq!(
+                stderr(&o),
+                format!("rgatk HaplotypeCaller: error: {message}\n"),
+                "{bands:?}"
+            );
+            assert!(names_in(dir.path()).is_empty(), "{bands:?}");
+        }
+    }
+    // Bands are not checked without -ERC GVCF, as in GATK: the VCF is unchanged.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("x.vcf");
+    let mut args = base_args(&out);
+    args.extend(strs(&["-GQB", "0", "-GQB", "200"]));
+    let o = rgatk_hc(dir.path(), &args);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    assert_eq!(
+        without_command_line(&std::fs::read(&out).unwrap()),
+        vcf_golden("synthetic.p2")
+    );
+}
+
+/// A GVCF run reaching a region whose events carry a `*` allele (`spandel`; the ordered stage
+/// finishes such regions against the run-wide upstream-deletion queue) writes GATK's GVCF (the
+/// `spandel.p2` golden), plain and BGZF, at one thread and at several.
+#[test]
+fn gvcf_run_with_span_deletion_equals_golden() {
+    let golden = gvcf_golden("spandel.p2");
+    for threads in ["1", "4"] {
+        for file in ["x.g.vcf", "x.g.vcf.gz"] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join(file);
+            let args = strs(&[
+                "-R",
+                &s(&gvcf_reference()),
+                "-I",
+                &s(&hc_input("spandel.bam")),
+                "-O",
+                &s(&out),
+                "-ERC",
+                "GVCF",
+                "--RGATK_THREADS",
+                threads,
+            ]);
+            let o = rgatk_hc(dir.path(), &args);
+            assert_eq!(o.status.code(), Some(0), "{file} {threads}: {}", stderr(&o));
+            assert!(
+                without_command_line(&vcf_text(&out)) == golden,
+                "{file} {threads}"
+            );
+            let mut want = vec![file.to_string()];
+            if file.ends_with(".gz") {
+                want.push(format!("{file}.tbi"));
+            }
+            assert_eq!(names_in(dir.path()), want, "{file} {threads}");
+        }
+    }
+}
+
+/// `-GQB` from an arguments file that can be read only once (bash process substitution, a pipe):
+/// the bands given are used (the arguments are parsed in one pass; a second read of the pipe
+/// would find it empty and fall back to the default bands).
+#[cfg(unix)]
+#[test]
+fn gvcf_bands_from_a_one_shot_arguments_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("x.g.vcf");
+    let o = Command::new("bash")
+        .arg("-c")
+        .arg(
+            "exec \"$0\" HaplotypeCaller -R \"$1\" -I \"$2\" -O \"$3\" \
+             --arguments_file <(printf '%s\\n' '-ERC GVCF' '-GQB 10 -GQB 20' '-GQB 30 -GQB 60')",
+        )
+        .arg(bin_as(dir.path(), "rgatk"))
+        .arg(gvcf_reference())
+        .arg(hc_input("gvcf_allref.bam"))
+        .arg(&out)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = without_command_line(&vcf_text(&out));
+    let blocks = String::from_utf8_lossy(&text)
+        .lines()
+        .filter(|l| l.starts_with("##GVCFBlock"))
+        .count();
+    assert_eq!(blocks, 5, "##GVCFBlock lines (65: the default bands)");
+    assert!(text == gvcf_golden("allref.wgse.p2"));
 }

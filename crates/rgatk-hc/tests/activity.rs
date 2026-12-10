@@ -170,7 +170,15 @@ fn state_str(
     }
     // GATK's result value is the HQ soft-clip mean even for state NONE.
     let mut hq = RunningAverage::new();
-    calc_genotype_likelihoods_of_ref_vs_any(ploidy.max(2), elements, reads, ref_base, mbq, &mut hq);
+    calc_genotype_likelihoods_of_ref_vs_any(
+        ploidy.max(2),
+        elements,
+        reads,
+        ref_base,
+        mbq,
+        Some(&mut hq),
+        false,
+    );
     match state.kind {
         ActivityKind::Normal => format!("{}/NONE/{}", hex(state.prob), hex(hq.mean())),
         ActivityKind::HighQualitySoftClips(m) => {

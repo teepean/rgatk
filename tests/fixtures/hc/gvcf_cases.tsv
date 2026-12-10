@@ -1,0 +1,114 @@
+# HaplotypeCaller -ERC GVCF cases: scripts/oracle/make-hc-gvcf-cases.sh runs GATK on each row and
+# writes tests/golden/hc/gvcf/<case>.{exit,g.vcf}; crates/rgatk-hc/tests/gvcf_golden.rs checks rgatk.
+# case	fixture	ref	input	ploidy	expect	args
+# Columns as in vcf_cases.tsv. fixture: tests/fixtures/hc/<fixture>.sam or
+#   tests/fixtures/hc/refmodel/<fixture>.sam; ref: relative to tests/fixtures/hc/. input: bam or cram
+#   (tests/golden/hc/inputs/<fixture>.{bam,cram}). expect: ok, or fail:<text> (GATK exits non-zero;
+#   rgatk returns an error containing <text> and leaves no output file; GATK's own message is in
+#   gvcf/<case>.error). args: -ERC GVCF, then -GQB values, --floor-blocks true, -L tokens (files
+#   relative to the repository root) and -AX QualByDepth.
+# The first section gives no calls: each region is inactive, has no reads, or its trimming or
+# read filters leave nothing to genotype.
+refm_bq6_7.p1	refm_bq6_7	refmodel/refm_bq6_7.fa	bam	1	ok	-ERC GVCF
+refm_bq6_7.p2	refm_bq6_7	refmodel/refm_bq6_7.fa	bam	2	ok	-ERC GVCF
+refm_deletion_in_pileup.p1	refm_deletion_in_pileup	refmodel/refm_deletion_in_pileup.fa	bam	1	ok	-ERC GVCF
+refm_deletion_in_pileup.p2	refm_deletion_in_pileup	refmodel/refm_deletion_in_pileup.fa	bam	2	ok	-ERC GVCF
+refm_depth_steps.p1	refm_depth_steps	refmodel/refm_depth_steps.fa	bam	1	ok	-ERC GVCF
+refm_depth_steps.p2	refm_depth_steps	refmodel/refm_depth_steps.fa	bam	2	ok	-ERC GVCF
+refm_empty.p1	refm_empty	refmodel/refm_empty.fa	bam	1	ok	-ERC GVCF
+refm_empty.p2	refm_empty	refmodel/refm_empty.fa	bam	2	ok	-ERC GVCF
+refm_gq_over_99.p1	refm_gq_over_99	refmodel/refm_gq_over_99.fa	bam	1	ok	-ERC GVCF
+refm_gq_over_99.p2	refm_gq_over_99	refmodel/refm_gq_over_99.fa	bam	2	ok	-ERC GVCF
+refm_haploid.p1	refm_haploid	refmodel/refm_haploid.fa	bam	1	ok	-ERC GVCF
+refm_haploid.p2	refm_haploid	refmodel/refm_haploid.fa	bam	2	ok	-ERC GVCF
+refm_ins_softclip_adjacent.p1	refm_ins_softclip_adjacent	refmodel/refm_ins_softclip_adjacent.fa	bam	1	ok	-ERC GVCF
+refm_ins_softclip_adjacent.p2	refm_ins_softclip_adjacent	refmodel/refm_ins_softclip_adjacent.fa	bam	2	ok	-ERC GVCF
+refm_overlap_mates.p1	refm_overlap_mates	refmodel/refm_overlap_mates.fa	bam	1	ok	-ERC GVCF
+refm_overlap_mates.p2	refm_overlap_mates	refmodel/refm_overlap_mates.fa	bam	2	ok	-ERC GVCF
+adaptor.p1	adaptor	ref.fa	bam	1	ok	-ERC GVCF
+adaptor.p2	adaptor	ref.fa	bam	2	ok	-ERC GVCF
+allref.p1	gvcf_allref	ref_asm.fa	bam	1	ok	-ERC GVCF
+allref.p2	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF
+allref.cram	gvcf_allref	ref_asm.fa	cram	2	ok	-ERC GVCF
+allref.wgse.p1	gvcf_allref	ref_asm.fa	bam	1	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+allref.wgse.p2	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+allref.bands_to_100	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -GQB 20 -GQB 100
+allref.floor	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 --floor-blocks true
+allref.floor_default	gvcf_allref	ref_asm.fa	bam	1	ok	-ERC GVCF --floor-blocks true
+allref.noqd	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -AX QualByDepth
+allref.gap	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -L chrA:1-500 -L chrA:800-1200
+allref.abutting	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -L chrA:1-150 -L chrA:151-300
+allref.contig_end	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -L nref:1250-1500 -L edge2
+allref.bed	gvcf_allref	ref_asm.fa	bam	2	ok	-ERC GVCF -L tests/fixtures/hc/gvcf_allref.bed
+allref.nstretch	gvcf_allref	ref_asm.fa	bam	1	ok	-ERC GVCF -L nref:700-1000
+allref.gqb_zero	gvcf_allref	ref_asm.fa	bam	2	fail:Argument GQBands has a bad value: are malformed: The value 0 appears more than once in the list of GQ partitions.	-ERC GVCF -GQB 0
+allref.gqb_order	gvcf_allref	ref_asm.fa	bam	2	fail:Argument GQBands has a bad value: are malformed: The list of GQ partitions is out of order. Previous value is 10 but the next is 5.	-ERC GVCF -GQB 10 -GQB 5
+allref.gqb_dup	gvcf_allref	ref_asm.fa	bam	2	fail:Argument GQBands has a bad value: are malformed: The value 10 appears more than once in the list of GQ partitions.	-ERC GVCF -GQB 10 -GQB 10
+allref.gqb_101	gvcf_allref	ref_asm.fa	bam	2	fail:Argument GQBands has a bad value: are malformed: The value 101 in the list of GQ partitions is greater than VCFConstants.MAX_GENOTYPE_QUAL + 1 = 100.	-ERC GVCF -GQB 101
+allref.gqb_negative	gvcf_allref	ref_asm.fa	bam	2	fail:Argument GQBands has a bad value: are malformed: The list of GQ partitions contains a non-positive integer.	-ERC GVCF -GQB -1
+# Regions with calls: the calling fixtures of vcf_cases.tsv in GVCF mode, at both ploidies (spandel
+# is with the span-deletion cases below). The ploidy-2 runs
+# of iupac, lookahead, pileup, snv_indel and synthetic hold physically phased calls.
+deep_qd.p1	deep_qd	ref_asm.fa	bam	1	ok	-ERC GVCF
+deep_qd.p2	deep_qd	ref_asm.fa	bam	2	ok	-ERC GVCF
+multiallelic.p1	multiallelic	ref_asm.fa	bam	1	ok	-ERC GVCF
+multiallelic.p2	multiallelic	ref_asm.fa	bam	2	ok	-ERC GVCF
+haploid.p1	haploid	ref_asm.fa	bam	1	ok	-ERC GVCF
+haploid.p2	haploid	ref_asm.fa	bam	2	ok	-ERC GVCF
+mq.p1	mq	ref_asm.fa	bam	1	ok	-ERC GVCF
+mq.p2	mq	ref_asm.fa	bam	2	ok	-ERC GVCF
+ties.p1	ties	ref_asm.fa	bam	1	ok	-ERC GVCF
+ties.p2	ties	ref_asm.fa	bam	2	ok	-ERC GVCF
+snv_indel.p1	snv_indel	ref_asm.fa	bam	1	ok	-ERC GVCF
+snv_indel.p2	snv_indel	ref_asm.fa	bam	2	ok	-ERC GVCF
+str.p1	str	ref_asm.fa	bam	1	ok	-ERC GVCF
+str.p2	str	ref_asm.fa	bam	2	ok	-ERC GVCF
+softclip.p1	softclip	ref_asm.fa	bam	1	ok	-ERC GVCF
+softclip.p2	softclip	ref_asm.fa	bam	2	ok	-ERC GVCF
+pairs.p1	pairs	ref_asm.fa	bam	1	ok	-ERC GVCF
+pairs.p2	pairs	ref_asm.fa	bam	2	ok	-ERC GVCF
+edge.p1	edge	ref_asm.fa	bam	1	ok	-ERC GVCF
+edge.p2	edge	ref_asm.fa	bam	2	ok	-ERC GVCF
+ns.p1	ns	ref_asm.fa	bam	1	ok	-ERC GVCF
+ns.p2	ns	ref_asm.fa	bam	2	ok	-ERC GVCF
+dense_haps.p1	dense_haps	ref_asm.fa	bam	1	ok	-ERC GVCF
+dense_haps.p2	dense_haps	ref_asm.fa	bam	2	ok	-ERC GVCF
+synthetic.p1	synthetic	ref.fa	bam	1	ok	-ERC GVCF
+synthetic.p2	synthetic	ref.fa	bam	2	ok	-ERC GVCF
+pileup.p1	pileup	ref.fa	bam	1	ok	-ERC GVCF
+pileup.p2	pileup	ref.fa	bam	2	ok	-ERC GVCF
+iupac.p1	iupac	ref_iupac.fa	bam	1	ok	-ERC GVCF
+iupac.p2	iupac	ref_iupac.fa	bam	2	ok	-ERC GVCF
+handoff.p1	handoff	ref_asm.fa	bam	1	ok	-ERC GVCF
+handoff.p2	handoff	ref_asm.fa	bam	2	ok	-ERC GVCF
+lookahead.p1	lookahead	ref_asm.fa	bam	1	ok	-ERC GVCF
+lookahead.p2	lookahead	ref_asm.fa	bam	2	ok	-ERC GVCF
+# Regions with calls, GVCF fixtures (scripts/gen-hc-gvcf-fixtures.py).
+flanks.p1	gvcf_flanks	ref_asm.fa	bam	1	ok	-ERC GVCF
+flanks.p2	gvcf_flanks	ref_asm.fa	bam	2	ok	-ERC GVCF
+adaptor_realign.p1	gvcf_adaptor_realign	ref_asm.fa	bam	1	ok	-ERC GVCF
+adaptor_realign.p2	gvcf_adaptor_realign	ref_asm.fa	bam	2	ok	-ERC GVCF
+nocall_region.p1	gvcf_nocall_region	ref_asm.fa	bam	1	ok	-ERC GVCF
+nocall_region.p2	gvcf_nocall_region	ref_asm.fa	bam	2	ok	-ERC GVCF
+deletion_cross_region.p1	gvcf_deletion_cross_region	ref_asm.fa	bam	1	ok	-ERC GVCF
+deletion_cross_region.p2	gvcf_deletion_cross_region	ref_asm.fa	bam	2	ok	-ERC GVCF
+deletion_cross_region.split.p1	gvcf_deletion_cross_region	ref_asm.fa	bam	1	ok	-ERC GVCF -L chrA:1700-2005 -L chrA:2009-2400
+deletion_cross_region.split.p2	gvcf_deletion_cross_region	ref_asm.fa	bam	2	ok	-ERC GVCF -L chrA:1700-2005 -L chrA:2009-2400
+# Physical phasing (scripts/gen-hc-gvcf-fixtures.py phasing(); ploidy 2 phases, ploidy 1 never):
+# a hom-var with hets in one group, the unphasable triple, two groups in one region. A group whose
+# first call's ALT0 is `*` is in spandel_queue.split.p2 (PID 1100_G_*). A call whose extended alleles match no
+# event cannot arise here (every allele is kept, so the longer-ref event stays a second
+# site-specific alt): it is covered by scripts/oracle/hc-phasing-fixtures.jsh only.
+phasing.p1	gvcf_phasing	ref_asm.fa	bam	1	ok	-ERC GVCF
+phasing.p2	gvcf_phasing	ref_asm.fa	bam	2	ok	-ERC GVCF
+# Span deletions: regions whose events carry a `*` allele, finished in the ordered stage against
+# the run-wide upstream-deletion queue. spandel: the deletion and the `*` in one region.
+# gvcf_spandel_queue (scripts/gen-hc-gvcf-fixtures.py spandel_queue()): split, a deletion called at
+# the end of one region keeps the next region's `*` alleles (phased, PID ending `_*`); a `*` kept
+# only by the previous call's <NON_REF> pseudo-deletion (2101 split; 1101 and 2101 at ploidy 1).
+spandel.p1	spandel	ref_asm.fa	bam	1	ok	-ERC GVCF
+spandel.p2	spandel	ref_asm.fa	bam	2	ok	-ERC GVCF
+spandel_queue.p1	gvcf_spandel_queue	ref_asm.fa	bam	1	ok	-ERC GVCF
+spandel_queue.p2	gvcf_spandel_queue	ref_asm.fa	bam	2	ok	-ERC GVCF
+spandel_queue.split.p1	gvcf_spandel_queue	ref_asm.fa	bam	1	ok	-ERC GVCF -L chrA:900-1050 -L chrA:1052-1400 -L chrA:2050-2400 -L chrA:2900-3005 -L chrA:3010-3500
+spandel_queue.split.p2	gvcf_spandel_queue	ref_asm.fa	bam	2	ok	-ERC GVCF -L chrA:900-1050 -L chrA:1052-1400 -L chrA:2050-2400 -L chrA:2900-3005 -L chrA:3010-3500

@@ -33,6 +33,17 @@
 //     hc-calling-fixtures.jsh (copied verbatim), with the real annotation engine in
 //     makeAnnotatedCall; one engine per ploidy, the run's Random reset once before the first region.
 //
+//  8. GVCF (annotation_gvcf_values.tsv explicit, annotation_gvcf_digests.tsv; annotation_gvcf_regions.tsv
+//     and annotation_gvcf_region_digests.tsv): the annotation set of -ERC GVCF. The engine is built as
+//     HaplotypeCaller builds it with -ERC GVCF: the default set through
+//     HaplotypeCallerEngine.filterReferenceConfidenceAnnotations (StrandBiasBySample added;
+//     ChromosomeCounts, FisherStrand, StrandOddsRatio and QualByDepth removed) and useRaw = true
+//     (RMSMappingQuality.annotateRawData: RAW_MQandDP). Over the first N_GVCF_SYN synthetic cases of
+//     part 1 with <NON_REF> appended to the call and to the likelihoods
+//     (AlleleLikelihoods.addNonReferenceAllele), and over the first N_GVCF_GENOTYPED generated regions
+//     of part 7 genotyped in GVCF mode (emitReferenceConfidence, as hc-genotyping-fixtures.jsh's
+//     GvcfEngine). The text is the ANNOTATED TEXT plus " SB <I-values or ->" (the genotype's SB).
+//
 // Run from the repo root:
 //   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
@@ -96,6 +107,10 @@ int N_TAB_EXPLICIT = 300;
 int N_EXPLICIT = 200;
 int N_GENOTYPED = 2000;
 int REGION_CHUNK = 100;
+int N_GVCF_SYN = 6000;
+int N_GVCF_SYN_EXPLICIT = 300;
+int N_GVCF_GENOTYPED = 1000;
+int N_GVCF_EXPLICIT = 150;
 /open scripts/oracle/hc-assembly-gen.jsh
 
 IndexedSampleList SAMPLES = new IndexedSampleList("S");
@@ -116,6 +131,13 @@ List<Annotation> STANDARD = new ArrayList<>();
     for (Class<?> c : found.values()) STANDARD.add((Annotation) c.getDeclaredConstructor().newInstance());
 }
 VariantAnnotatorEngine ANNOT = new VariantAnnotatorEngine(STANDARD, null, Collections.emptyList(), false, false);
+// -ERC GVCF: HaplotypeCaller.makeVariantAnnotations -> filterReferenceConfidenceAnnotations, engine with useRaw
+VariantAnnotatorEngine GVCF_ANNOT;
+{
+    List<Annotation> gvcf = new ArrayList<>(HaplotypeCallerEngine.filterReferenceConfidenceAnnotations(new ArrayList<>(STANDARD)));
+    System.out.println("GVCF annotations: " + gvcf.stream().map(a -> a.getClass().getSimpleName()).sorted().collect(Collectors.toList()));
+    GVCF_ANNOT = new VariantAnnotatorEngine(gvcf, null, Collections.emptyList(), true, false);
+}
 
 String typed(Object v) {
     if (v instanceof String) return "s" + v;
@@ -143,6 +165,12 @@ String annText(VariantContext vc) {
     String gq = g.hasGQ() ? String.valueOf(g.getGQ()) : "-";
     String pl = g.hasPL() ? Arrays.stream(g.getPL()).mapToObj(String::valueOf).collect(Collectors.joining(",")) : "-";
     return info + " | " + gt + " " + ad + " " + dp + " " + gq + " " + pl;
+}
+
+String gvcfAnnText(VariantContext vc) {
+    Genotype g = vc.getGenotype(0);
+    Object sb = g.getExtendedAttribute("SB");
+    return annText(vc) + " SB " + (sb == null ? "-" : typed(sb));
 }
 
 // ---- 1. synthetic cases --------------------------------------------------------------------------
@@ -323,6 +351,55 @@ String synText(int i) {
             + fs0 + " FS=0.000, " + rankNeg0 + " rank sums -0.000, " + rankAbsent + " without ReadPosRankSum, " + eh
             + " ExcessHet=3.0103, " + noCall + " no-calls; " + digests.get(digests.size() - 2) + "; seconds "
             + (System.currentTimeMillis() - t0) / 1000.0);
+}
+
+// ---- 8a. GVCF synthetic cases ---------------------------------------------------------------------
+String gvcfSynText(int i) {
+    Syn s = genSyn(i);
+    try {
+        s.lk.addNonReferenceAllele(Allele.NON_REF_ALLELE);
+        List<Allele> al = new ArrayList<>(s.vc.getAlleles());
+        al.add(Allele.NON_REF_ALLELE);
+        // the PLs gain the genotypes with <NON_REF> (the last allele: appended in genotype order)
+        Genotype g0 = s.vc.getGenotype(0);
+        int[] pl0 = g0.getPL();
+        int[] pl = Arrays.copyOf(pl0, GenotypeIndexCalculator.genotypeCount(g0.getPloidy(), al.size()));
+        for (int k = pl0.length; k < pl.length; k++) pl[k] = 100 + 7 * k;
+        Genotype g1 = new GenotypeBuilder(g0).PL(pl).make();
+        VariantContext vc = new VariantContextBuilder(s.vc).alleles(al).genotypes(g1).make();
+        return gvcfAnnText(GVCF_ANNOT.annotateContext(vc, new FeatureContext(), null, s.lk, a -> true));
+    } catch (RuntimeException ex) {
+        if (EXC_PRINTED++ < 5) System.out.println("gvcf syn " + i + ": " + ex);
+        return "EXC " + ex.getClass().getSimpleName();
+    }
+}
+int EXC_PRINTED = 0;
+
+{
+    List<String> explicitRows = new ArrayList<>();
+    List<String> digests = new ArrayList<>();
+    Fnv64 total = new Fnv64();
+    Fnv64 chunk = new Fnv64();
+    int exc = 0, raw = 0, sbs = 0;
+    for (int i = 0; i < N_GVCF_SYN; i++) {
+        String text = gvcfSynText(i);
+        if (text.startsWith("EXC")) exc++;
+        if (text.contains("RAW_MQandDP=")) raw++;
+        if (!text.endsWith(" SB -")) sbs++;
+        if (i < N_GVCF_SYN_EXPLICIT) explicitRows.add("gvcf\t" + i + "\t" + text);
+        byte[] b = (text + "\n").getBytes();
+        chunk.bytes(b);
+        total.bytes(b);
+        if ((i + 1) % SYN_CHUNK == 0) {
+            digests.add("chunk\t" + (i + 1 - SYN_CHUNK) + "\t" + hex(chunk.finish()));
+            chunk = new Fnv64();
+        }
+    }
+    digests.add("total\t" + N_GVCF_SYN + "\t" + hex(total.finish()));
+    Files.write(Paths.get(OUT_DIR + "annotation_gvcf_values.tsv"), explicitRows);
+    Files.write(Paths.get(OUT_DIR + "annotation_gvcf_digests.tsv"), digests);
+    System.out.println("gvcf synthetic: " + N_GVCF_SYN + " cases, " + exc + " exceptions, " + raw + " with RAW_MQandDP, " + sbs + " with SB; "
+            + digests.get(digests.size() - 1));
 }
 
 // ---- 2. MannWhitneyU ------------------------------------------------------------------------------
@@ -560,13 +637,30 @@ HaplotypeCallerArgumentCollection argsWith(int ploidy) {
 AnnotatingEngine DIPLOID = new AnnotatingEngine(argsWith(2));
 AnnotatingEngine HAPLOID = new AnnotatingEngine(argsWith(1));
 
-String finalText(VariantContext vc) {
+// the arguments HaplotypeCallerEngine.validateAndInitializeArgs leaves for -ERC GVCF (as hc-genotyping-fixtures.jsh)
+class GvcfAnnotatingEngine extends HaplotypeCallerGenotypingEngine {
+    GvcfAnnotatingEngine(HaplotypeCallerArgumentCollection args) {
+        super(args, SAMPLES, false, false);
+        setAnnotationEngine(GVCF_ANNOT);
+    }
+}
+HaplotypeCallerArgumentCollection gvcfArgsWith(int ploidy) {
+    HaplotypeCallerArgumentCollection a = argsWith(ploidy);
+    a.emitReferenceConfidence = ReferenceConfidenceMode.GVCF;
+    a.standardArgs.genotypeArgs.standardConfidenceForCalling = -0.0;
+    a.standardArgs.annotateAllSitesWithPLs = true;
+    return a;
+}
+GvcfAnnotatingEngine GVCF_DIPLOID = new GvcfAnnotatingEngine(gvcfArgsWith(2));
+GvcfAnnotatingEngine GVCF_HAPLOID = new GvcfAnnotatingEngine(gvcfArgsWith(1));
+
+String finalText(VariantContext vc, boolean gvcf) {
     return vc.getStart() + " " + vc.getEnd() + " " + vc.getAlleles().stream().map(Allele::toString).collect(Collectors.joining(","))
-            + " " + bits(vc.getPhredScaledQual()) + " " + annText(vc);
+            + " " + bits(vc.getPhredScaledQual()) + " " + (gvcf ? gvcfAnnText(vc) : annText(vc));
 }
 
 // the pipeline of hc-calling-fixtures.jsh caseText, verbatim up to assignGenotypeLikelihoods
-String caseText(int i, Case c) throws Exception {
+String caseText(int i, Case c, boolean gvcf) throws Exception {
     AssemblyRegion region = new AssemblyRegion(new SimpleInterval("t" + i, c.s, c.e), true, 100, HEADER);
     for (int j = 0; j < c.reads.size(); j++) {
         GATKRead r = build(c.reads.get(j), i);
@@ -621,20 +715,20 @@ String caseText(int i, Case c) throws Exception {
         return "REXC";
     }
     int ploidy = i % 4 == 3 ? 1 : 2;
-    AnnotatingEngine eng = ploidy == 1 ? HAPLOID : DIPLOID;
+    HaplotypeCallerGenotypingEngine eng = gvcf ? (ploidy == 1 ? GVCF_HAPLOID : GVCF_DIPLOID) : (ploidy == 1 ? HAPLOID : DIPLOID);
     List<VariantContext> finals;
     try {
         Map<String, List<GATKRead>> filt = new HashMap<>();
         filt.put("S", new ArrayList<>(filtered));
         CalledHaplotypes ch = eng.assignGenotypeLikelihoods(lk.alleles(), lk, filt, trimmed.getFullReferenceWithPadding(),
-                trimmed.getPaddedReferenceLoc(), rg.getSpan(), new FeatureContext(), Collections.emptyList(), false, 0, HEADER,
+                trimmed.getPaddedReferenceLoc(), rg.getSpan(), new FeatureContext(), Collections.emptyList(), gvcf, 0, HEADER,
                 false, new HashSet<>(), lk);
         finals = ch.getCalls();
     } catch (RuntimeException ex) {
         return "GEXC " + ex.getClass().getSimpleName();
     }
     StringBuilder sb = new StringBuilder("G " + ploidy + " F " + finals.size());
-    for (VariantContext v : finals) sb.append(" ; ").append(finalText(v));
+    for (VariantContext v : finals) sb.append(" ; ").append(finalText(v, gvcf));
     return sb.toString();
 }
 
@@ -647,7 +741,7 @@ String caseText(int i, Case c) throws Exception {
     int regions = 0, records = 0, qdFixed = 0;
     long t0 = System.currentTimeMillis();
     for (int i = 0; i < N_GENOTYPED; i++) {
-        String text = caseText(i, CASES.get(i));
+        String text = caseText(i, CASES.get(i), false);
         if (text.startsWith("G ")) {
             regions++;
             records += Integer.parseInt(text.split(" ")[3]);
@@ -667,6 +761,34 @@ String caseText(int i, Case c) throws Exception {
     Files.write(Paths.get(OUT_DIR + "annotation_region_digests.tsv"), digests);
     System.out.println("end to end: " + regions + " regions genotyped, " + records + " records; "
             + digests.get(digests.size() - 2) + "; seconds " + (System.currentTimeMillis() - t0) / 1000.0);
+}
+
+// ---- 8b. GVCF end to end ---------------------------------------------------------------------------
+{
+    List<String> explicitRows = new ArrayList<>();
+    List<String> digests = new ArrayList<>();
+    Fnv64 total = new Fnv64();
+    Fnv64 chunk = new Fnv64();
+    int regions = 0, records = 0;
+    for (int i = 0; i < N_GVCF_GENOTYPED; i++) {
+        String text = caseText(i, CASES.get(i), true);
+        if (text.startsWith("G ")) {
+            regions++;
+            records += Integer.parseInt(text.split(" ")[3]);
+        }
+        if (i < N_GVCF_EXPLICIT) explicitRows.add("case\t" + i + "\t" + text);
+        byte[] b = (text + "\n").getBytes();
+        chunk.bytes(b);
+        total.bytes(b);
+        if ((i + 1) % REGION_CHUNK == 0) {
+            digests.add("chunk\t" + (i + 1 - REGION_CHUNK) + "\t" + hex(chunk.finish()));
+            chunk = new Fnv64();
+        }
+    }
+    digests.add("total\t" + N_GVCF_GENOTYPED + "\t" + hex(total.finish()));
+    Files.write(Paths.get(OUT_DIR + "annotation_gvcf_regions.tsv"), explicitRows);
+    Files.write(Paths.get(OUT_DIR + "annotation_gvcf_region_digests.tsv"), digests);
+    System.out.println("gvcf end to end: " + regions + " regions genotyped, " + records + " records; " + digests.get(digests.size() - 1));
 }
 
 REF.close();

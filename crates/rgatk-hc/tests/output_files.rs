@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::vcfcases::{case, config, golden, root};
+use common::vcfcases::{case, config, golden, gvcf_case, gvcf_golden, root};
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::reference;
 use rgatk_hc::call_region::{call_region, RegionCalls};
@@ -109,6 +109,80 @@ fn each_extension_writes_its_file_type() {
     assert!(!dir.path().join("o.vcf.idx").exists());
     assert!(!dir.path().join("o.vcf.tbi").exists());
     assert!(names(dir.path()).iter().all(|n| !n.starts_with('.')));
+}
+
+/// GVCF output (`allref.p2`): `.g.vcf` is plain text, `.g.vcf.gz` BGZF with a `.tbi` that is
+/// keyed by each block's END, so a query inside a long block finds that block.
+#[test]
+fn gvcf_extensions_and_the_index_inside_a_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let golden = gvcf_golden("allref.p2", "g.vcf");
+    let text = String::from_utf8(golden.clone()).unwrap();
+    // the long GQ-99 block on chrA, over several assembly regions
+    let long = text
+        .lines()
+        .filter(|l| l.starts_with("chrA\t"))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let end: i32 = f[7].strip_prefix("END=").unwrap().parse().unwrap();
+            (f[1].parse::<i32>().unwrap(), end)
+        })
+        .max_by_key(|(s, e)| if *s > 1 { e - s } else { 0 })
+        .unwrap();
+    assert!(long.1 - long.0 > 600, "{long:?}");
+    let inside = (long.0 + long.1) / 2;
+    for threads in [1, 3] {
+        let mut c = config(&gvcf_case("allref.p2"), dir.path(), threads);
+        c.output = dir.path().join("o.g.vcf");
+        run_haplotype_caller(&c).unwrap();
+        assert_eq!(fs::read(&c.output).unwrap(), golden);
+        c.output = dir.path().join("o.g.vcf.gz");
+        run_haplotype_caller(&c).unwrap();
+        let bytes = fs::read(&c.output).unwrap();
+        assert_eq!(&bytes[..4], &[0x1f, 0x8b, 8, 4], "BGZF magic");
+        assert_eq!(bgzf_text(&c.output).as_bytes(), golden);
+        assert!(dir.path().join("o.g.vcf.gz.tbi").exists());
+        let mut reader = noodles::vcf::io::indexed_reader::Builder::default()
+            .build_from_path(&c.output)
+            .unwrap();
+        let h = reader.read_header().unwrap();
+        let region: noodles::core::Region = format!("chrA:{inside}-{inside}").parse().unwrap();
+        let starts: Vec<usize> = reader
+            .query(&h, &region)
+            .unwrap()
+            .records()
+            .map(|r| usize::from(r.unwrap().variant_start().unwrap().unwrap()))
+            .collect();
+        assert_eq!(starts, [long.0 as usize], "query inside {long:?}");
+    }
+    assert_eq!(
+        names(dir.path()),
+        ["o.g.vcf", "o.g.vcf.gz", "o.g.vcf.gz.tbi"]
+    );
+}
+
+/// GVCF settings refused before any output: malformed bands (GATK's `GQBands` error) and a
+/// ploidy other than 1 or 2 (rgatk's limit).
+#[test]
+fn gvcf_bad_bands_and_ploidy_create_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for threads in [1, 3] {
+        let mut c = config(&gvcf_case("allref.p2"), dir.path(), threads);
+        c.output = dir.path().join("o.g.vcf.gz");
+        c.gvcf.as_mut().unwrap().bands = vec![10, 5];
+        let e = run_haplotype_caller(&c).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "Argument GQBands has a bad value: are malformed: The list of GQ partitions is out \
+             of order. Previous value is 10 but the next is 5."
+        );
+        c.gvcf.as_mut().unwrap().bands = vec![10, 20];
+        c.ploidy = 3;
+        let e = run_haplotype_caller(&c).unwrap_err();
+        assert!(matches!(e, HcError::Usage(_)), "{e}");
+        assert!(e.to_string().contains("--sample-ploidy 1 or 2"), "{e}");
+        assert!(names(dir.path()).is_empty());
+    }
 }
 
 #[test]

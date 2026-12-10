@@ -7,6 +7,10 @@
 //! call draws a QD fix-up (QD >= 35), so a downsampler draw taken before the ordered stage has
 //! finished the regions already handed out, or after it has gone past a later one, changes a
 //! record. `spandel` has a `*` allele whose call reads the deletion queue in the ordered stage.
+//!
+//! In GVCF mode the ordered stage also finishes every region whose events carry a `*` allele (its
+//! calls, `containsCalls`, phasing and variant-span reference model depend on the queue), and
+//! runs the block combiner, whose open block and deletion marker cross regions.
 
 mod common;
 
@@ -17,11 +21,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use common::vcfcases::{case, cases, check_cases, config, golden, Case};
+use common::vcfcases::{case, cases, check_cases, config, golden, gvcf_case, gvcf_golden, Case};
 use common::XorShift64;
 use rgatk_common::reference;
-use rgatk_hc::call_region::{call_region, RegionCalls};
-use rgatk_hc::run::{run_with_active_region_stage, run_with_region_stage};
+use rgatk_hc::call_region::{call_region, AnnotationOptions, RegionCalls};
+use rgatk_hc::gvcf::region::{call_region_gvcf, GvcfPending, GvcfRegionOutput};
+use rgatk_hc::run::{
+    run_gvcf_with_region_stage, run_gvcf_with_region_stage_for_reads, run_with_active_region_stage,
+    run_with_region_stage,
+};
 use rgatk_hc::{run_haplotype_caller, AssemblyRegion, HcError, HcRunConfig, ReadSource};
 
 #[test]
@@ -95,6 +103,58 @@ fn delayed_workers_keep_gatk_order() {
                     vcf == golden,
                     "{name} bypass {bypass} seed {seed}: {}",
                     common::vcfcases::first_difference(&golden, &vcf)
+                );
+            }
+        }
+    }
+}
+
+/// GVCF mode with workers finishing in any order (every region stage sleeps a pseudo-random 0-3
+/// ms first; once with every region on the workers, once with the regions without reads
+/// bypassing them): GATK's GVCF every time. `spandel.p2` and `spandel_queue.*` hold regions
+/// finished in the ordered stage (`*` kept by a deletion of the same region, of an earlier region,
+/// or by a call's `<NON_REF>` pseudo-deletion), `deletion_cross_region.split.p2` a deletion whose
+/// marker drops the next region's sites, `allref.p2` and `deep_qd.p2` downsampled starts (the
+/// reader's draws) and blocks across many regions.
+#[test]
+fn delayed_gvcf_workers_keep_gatk_order() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "spandel.p2",
+        "spandel_queue.split.p2",
+        "spandel_queue.split.p1",
+        "spandel_queue.p2",
+        "deletion_cross_region.split.p2",
+        "allref.p2",
+        "deep_qd.p2",
+    ] {
+        let case = gvcf_case(name);
+        let header = reads_header(&case);
+        let golden = gvcf_golden(name, "g.vcf");
+        for bypass in [false, true] {
+            for seed in 1..=10u64 {
+                let config = config(&case, dir.path(), 8);
+                let options = AnnotationOptions {
+                    gvcf: true,
+                    ..config.annotations
+                };
+                let rng = Mutex::new(XorShift64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+                let stage = |region: &AssemblyRegion| {
+                    let ms = rng.lock().unwrap().next_u64() % 4;
+                    std::thread::sleep(Duration::from_millis(ms));
+                    call_region_gvcf(region, &header, config.ploidy, options)
+                };
+                if bypass {
+                    run_gvcf_with_region_stage_for_reads(&config, stage)
+                } else {
+                    run_gvcf_with_region_stage(&config, stage)
+                }
+                .unwrap_or_else(|e| panic!("{name} bypass {bypass} seed {seed}: {e}"));
+                let gvcf = fs::read(&config.output).unwrap();
+                assert!(
+                    gvcf == golden,
+                    "{name} bypass {bypass} seed {seed}: {}",
+                    common::vcfcases::first_difference(&golden, &gvcf)
                 );
             }
         }
@@ -254,4 +314,196 @@ fn cancel_stops_the_run() {
     .unwrap_err();
     assert!(matches!(err, HcError::Interrupted), "{err}");
     calls.assert_all_stopped();
+}
+
+// ------------------------------------------------------------------ GVCF failure paths
+
+/// The regions of a GVCF run in traversal order, by (contig, start): a one-thread run whose
+/// region stage records them.
+fn gvcf_region_order(config: &HcRunConfig) -> HashMap<(usize, i32), usize> {
+    let mut one = config.clone();
+    one.threads = rgatk_common::threads::Threads::ONE;
+    let seen = Mutex::new(Vec::new());
+    run_gvcf_with_region_stage(&one, |r| {
+        seen.lock().unwrap().push((r.span.contig, r.span.start));
+        Ok(GvcfRegionOutput::default())
+    })
+    .unwrap();
+    let seen = seen.into_inner().unwrap();
+    let order: HashMap<_, _> = seen.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+    assert_eq!(order.len(), seen.len(), "region starts are unique");
+    order
+}
+
+/// The file names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// A region order (see [`gvcf_region_order`]).
+type RegionOrder = HashMap<(usize, i32), usize>;
+
+/// The real GVCF region stage of a case.
+type RealGvcfStage = Box<dyn Fn(&AssemblyRegion) -> Result<GvcfRegionOutput, HcError> + Sync>;
+
+/// The region whose stage fails (GVCF failure tests): late enough that earlier regions' items
+/// went through the ordered stage and the block combiner.
+const GVCF_FAILING_REGION: usize = 5;
+
+/// `allref.p2` in GVCF mode at `threads`, writing `file` into the empty directory `out`, with its
+/// region order and the real region stage.
+fn gvcf_failure_case(
+    out: &Path,
+    file: &str,
+    threads: usize,
+) -> (HcRunConfig, RegionOrder, RealGvcfStage) {
+    let case = gvcf_case("allref.p2");
+    let header = reads_header(&case);
+    let mut config = config(&case, out, threads);
+    config.output = out.join(file);
+    let order = gvcf_region_order(&config);
+    assert!(
+        order.len() > GVCF_FAILING_REGION + 3,
+        "{} regions",
+        order.len()
+    );
+    for f in names_in(out) {
+        fs::remove_file(out.join(f)).unwrap();
+    }
+    let (ploidy, options) = (
+        config.ploidy,
+        AnnotationOptions {
+            gvcf: true,
+            ..config.annotations
+        },
+    );
+    let real: RealGvcfStage =
+        Box::new(move |r: &AssemblyRegion| call_region_gvcf(r, &header, ploidy, options));
+    (config, order, real)
+}
+
+/// GVCF mode, at 1 and 4 threads, plain and BGZF: region 5 fails slowly (as an error of the
+/// region stage, or as a `Failed` item of its output) while every later region fails at once;
+/// region 5's error is returned, every thread has stopped, and neither the output, its index nor
+/// a temporary file is left.
+#[test]
+fn gvcf_the_first_error_in_region_order_wins_and_leaves_nothing() {
+    for threads in [1, 4] {
+        for file in ["o.g.vcf", "o.g.vcf.gz"] {
+            for as_item in [false, true] {
+                let out = tempfile::tempdir().unwrap();
+                let (config, order, real) = gvcf_failure_case(out.path(), file, threads);
+                let calls = Calls::default();
+                let err = run_gvcf_with_region_stage(&config, |r| {
+                    calls.enter();
+                    let i = order[&(r.span.contig, r.span.start)];
+                    let injected = || HcError::Variant(format!("injected in region {i}"));
+                    let result = match i {
+                        GVCF_FAILING_REGION => {
+                            std::thread::sleep(Duration::from_millis(40));
+                            if as_item {
+                                let mut o = real(r);
+                                if let Ok(o) = &mut o {
+                                    o.items.push(GvcfPending::Failed(Box::new(injected())));
+                                }
+                                o
+                            } else {
+                                Err(injected())
+                            }
+                        }
+                        i if i > GVCF_FAILING_REGION => Err(injected()),
+                        _ => real(r),
+                    };
+                    calls.leave();
+                    result
+                })
+                .unwrap_err();
+                let what = format!("threads {threads} {file} as item {as_item}");
+                assert_eq!(
+                    err.to_string(),
+                    format!("injected in region {GVCF_FAILING_REGION}"),
+                    "{what}"
+                );
+                calls.assert_all_stopped();
+                assert!(names_in(out.path()).is_empty(), "{what}");
+            }
+        }
+    }
+}
+
+/// GVCF mode, at 1 and 4 threads: a region stage's panic reaches the caller with its message
+/// ahead of later regions' errors, every thread has stopped, and no file is left.
+#[test]
+fn gvcf_a_worker_panic_is_raised_and_leaves_nothing() {
+    for threads in [1, 4] {
+        for file in ["o.g.vcf", "o.g.vcf.gz"] {
+            let out = tempfile::tempdir().unwrap();
+            let (config, order, real) = gvcf_failure_case(out.path(), file, threads);
+            let calls = Calls::default();
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_gvcf_with_region_stage(&config, |r| {
+                    calls.enter();
+                    let i = order[&(r.span.contig, r.span.start)];
+                    if i == GVCF_FAILING_REGION {
+                        std::thread::sleep(Duration::from_millis(20));
+                        calls.leave();
+                        panic!("boom in region {i}");
+                    }
+                    let result = if i > GVCF_FAILING_REGION {
+                        Err(HcError::Variant(format!("injected in region {i}")))
+                    } else {
+                        real(r)
+                    };
+                    calls.leave();
+                    result
+                })
+            }));
+            let payload = ran.expect_err("the panic reaches the caller");
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()));
+            assert_eq!(
+                message,
+                Some(format!("boom in region {GVCF_FAILING_REGION}")),
+                "threads {threads} {file}"
+            );
+            calls.assert_all_stopped();
+            assert!(names_in(out.path()).is_empty(), "threads {threads} {file}");
+        }
+    }
+}
+
+/// GVCF mode, at 1 and 4 threads: cancelling during the run gives `Interrupted`, every thread
+/// stopped, and no file left.
+#[test]
+fn gvcf_cancel_stops_the_run_and_leaves_nothing() {
+    for threads in [1, 4] {
+        for file in ["o.g.vcf", "o.g.vcf.gz"] {
+            let out = tempfile::tempdir().unwrap();
+            let (config, order, real) = gvcf_failure_case(out.path(), file, threads);
+            let calls = Calls::default();
+            let err = run_gvcf_with_region_stage(&config, |r| {
+                calls.enter();
+                if order[&(r.span.contig, r.span.start)] == GVCF_FAILING_REGION {
+                    config.cancel.cancel();
+                }
+                let result = real(r);
+                calls.leave();
+                result
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, HcError::Interrupted),
+                "threads {threads} {file}: {err}"
+            );
+            calls.assert_all_stopped();
+            assert!(names_in(out.path()).is_empty(), "threads {threads} {file}");
+        }
+    }
 }

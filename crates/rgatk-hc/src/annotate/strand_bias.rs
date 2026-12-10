@@ -1,18 +1,20 @@
-// Ported from GATK 4.6.2.0 StrandBiasTest.java, FisherStrand.java, StrandOddsRatio.java, FisherExactTest.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
-//! Strand bias: INFO FS (`FisherStrand`) and SOR (`StrandOddsRatio`) from the 2x2 table of
+// Ported from GATK 4.6.2.0 StrandBiasBySample.java, StrandBiasTest.java, FisherStrand.java, StrandOddsRatio.java, FisherExactTest.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+//! Strand bias: FORMAT SB (`StrandBiasBySample`, `-ERC GVCF`), INFO FS (`FisherStrand`) and SOR (`StrandOddsRatio`) from the 2x2 table of
 //! reference/alternate reads by strand (`StrandBiasTest.getContingencyTable`).
 
 use rgatk_java::commons_math::distribution::HypergeometricDistribution;
 use rgatk_java::jformat::format_fixed;
 use rgatk_java::jmath;
 
-use super::{err, is_variant};
+use super::{err, is_called, is_variant};
 use crate::af_calculator::log10_sum_log10;
 use crate::error::HcError;
 use crate::likelihoods::AlleleLikelihoods;
 use crate::read_order::is_reverse;
-use crate::variant::{Allele, InfoValue, VariantContext};
+use crate::variant::{Allele, Genotype, InfoValue, VariantContext};
 
+/// FORMAT `SB`.
+pub const STRAND_BIAS_BY_SAMPLE_KEY: &str = "SB";
 pub const FISHER_STRAND_KEY: &str = "FS";
 pub const STRAND_ODDS_RATIO_KEY: &str = "SOR";
 /// `FisherStrand.MIN_PVALUE`.
@@ -188,4 +190,19 @@ pub fn strand_odds_ratio(
     }
     let table = contingency_table(likelihoods, vc, SOR_MIN_COUNT);
     Some(InfoValue::Str(sor_value(calculate_sor(&table))))
+}
+
+/// `StrandBiasBySample.annotate`: for a called genotype, `getContingencyTable(likelihoods, vc, 0,
+/// [sample])` flattened `[0][0], [0][1], [1][0], [1][1]`; nothing for a genotype that is not
+/// called. A `<NON_REF>` alternate allele never matches a read's best allele.
+pub fn strand_bias_by_sample(
+    vc: &VariantContext,
+    g: &Genotype,
+    likelihoods: &AlleleLikelihoods<Allele>,
+) -> Option<Vec<i32>> {
+    if !is_called(g) {
+        return None;
+    }
+    let t = contingency_table(likelihoods, vc, 0);
+    Some(vec![t[0][0], t[0][1], t[1][0], t[1][1]])
 }

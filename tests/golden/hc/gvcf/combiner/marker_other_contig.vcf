@@ -1,0 +1,7 @@
+#partition 0 10
+#partition 10 20
+#partition 20 30
+#partition 30 60
+#partition 60 100
+chr1	1000	.	ACGTACGT	A,<NON_REF>	60	.	DP=12	GT:AD:DP:GQ:PL	1/1:0,12,0:12:36:400,36,0,410,40,450
+chr2	1003	.	A	<NON_REF>	.	.	END=1004	GT:DP:GQ:MIN_DP:PL	0/0:13:40:13:0,40,400

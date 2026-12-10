@@ -13,9 +13,11 @@
 //!   deletions recorded (`recordDeletions`, which GATK runs inside `calculateGenotypes` for every
 //!   call), then its QD resolved, drawing the fix-up for a QD ≥ 35;
 //! - a [`PendingRecord::Deferred`] event (merged alleles with `*`): plan 4's path, per event
-//!   `calculateGenotypes` with the live queue, then for a call its deletions recorded, the
-//!   annotations (`makeAnnotatedCall`: the caller's `annotate`, QD drawn) and the reverse trim
-//!   when the call has fewer alleles than the merged site had before the genotype-count cut;
+//!   `calculateGenotypes` with the live queue, then for a call the annotations
+//!   (`makeAnnotatedCall`: the caller's `annotate`) and the reverse trim when the call has fewer
+//!   alleles than the merged site had before the genotype-count cut (both in `finish_event`),
+//!   then its deletions recorded from the untrimmed call (the annotations read no queue, so this
+//!   is GATK's order), then its QD resolved, drawing the fix-up for a QD ≥ 35;
 //! - a [`PendingRecord::Failed`] event: its error, raised here so that it comes after the
 //!   errors of the `Deferred` events before it, in event order as in GATK.
 //!
@@ -28,10 +30,10 @@
 use rgatk_java::priority_queue::JavaPriorityQueue;
 use rgatk_java::random::JavaRandom;
 
-use crate::annotate::annotate_except_qd;
 use crate::annotate::qual_by_depth::{QdValue, QUAL_BY_DEPTH_KEY};
-use crate::call_region::{AnnotationOptions, PendingRecord, RegionCalls};
-use crate::calling::{calculate_genotypes, reverse_trim_alleles};
+use crate::annotate::{annotate_except_qd, annotate_gvcf};
+use crate::call_region::{finish_event, AnnotationOptions, PendingRecord, RegionCalls};
+use crate::calling::reverse_trim_alleles;
 use crate::error::HcError;
 use crate::genotyping::EventCall;
 use crate::variant::{Allele, VariantContext};
@@ -125,7 +127,8 @@ impl UpstreamDeletions {
 
 /// The deletions `recordDeletions(vc, emittedAlleles)` adds: per emitted allele shorter than the
 /// reference, in order, `refLength - alleleLength`. A `*` (length 1) at a longer reference counts
-/// too, as GATK does.
+/// too, as GATK does, and so does `<NON_REF>` (symbolic, length 0): every GVCF call records a
+/// pseudo-deletion `[start, start + refLength]`.
 pub fn deletion_sizes(vc: &VariantContext, emitted_alleles: &[Allele]) -> Vec<i32> {
     let ref_length = vc.reference().length() as i32;
     emitted_alleles
@@ -141,14 +144,18 @@ pub fn deletion_sizes(vc: &VariantContext, emitted_alleles: &[Allele]) -> Vec<i3
 pub type Annotator<'a> =
     dyn FnMut(VariantContext, &EventCall) -> Result<(VariantContext, QdValue), HcError> + 'a;
 
-/// The default annotations ([`annotate_except_qd`] on the event's annotation likelihoods, built
-/// once per call); with `-AX QualByDepth` the QD is [`QdValue::None`].
+/// The default annotations ([`annotate_except_qd`] on the event's annotation likelihoods for the
+/// call's alleles, built once per call); with `-AX QualByDepth` the QD is [`QdValue::None`].
 pub fn default_annotator(
     ploidy: usize,
     options: AnnotationOptions,
 ) -> impl FnMut(VariantContext, &EventCall) -> Result<(VariantContext, QdValue), HcError> {
     move |vc, event| {
-        let (vc, qd) = annotate_except_qd(vc, &event.annotation_likelihoods(), ploidy)?;
+        let likelihoods = event.annotation_likelihoods_for(&vc.alleles);
+        if options.gvcf {
+            return Ok((annotate_gvcf(vc, &likelihoods, ploidy)?, QdValue::None));
+        }
+        let (vc, qd) = annotate_except_qd(vc, &likelihoods, ploidy)?;
         let qd = if options.exclude_qual_by_depth {
             QdValue::None
         } else {
@@ -220,13 +227,14 @@ impl OutputStage {
                     (f.vc, f.qd)
                 }
                 PendingRecord::Deferred(event) => {
-                    let Some(call) = calculate_genotypes(&event, ploidy, &self.deletions)? else {
+                    let Some(f) = finish_event(&event, ploidy, &self.deletions, annotate)? else {
                         continue;
                     };
-                    // recordDeletions(vc, outputAlleles): the call has vc's contig, start and
-                    // reference, and the output alleles
-                    self.deletions.record_deletions(&call, &call.alleles);
-                    make_annotated_call(call, &event, annotate)?
+                    // recordDeletions(vc, outputAlleles): the untrimmed call's contig, start and
+                    // deletions
+                    self.deletions
+                        .record(f.call_contig, f.call_start, &f.deletion_sizes);
+                    (f.vc, f.qd)
                 }
                 PendingRecord::Failed(e) => return Err(e),
             };

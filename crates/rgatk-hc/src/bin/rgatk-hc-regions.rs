@@ -195,11 +195,13 @@ fn run(args: Args) -> Result<(), HcError> {
                 create_index: true,
                 annotations: AnnotationOptions {
                     exclude_qual_by_depth: args.exclude_qd,
+                    ..Default::default()
                 },
                 command_line: String::new(),
                 add_output_vcf_command_line: true,
                 threads: Threads::new(args.threads).expect("checked"),
                 cancel: CancelFlag::new(),
+                gvcf: None,
             };
             let summary = if debug_outputs {
                 run_with_observer(&config, &mut observe)?

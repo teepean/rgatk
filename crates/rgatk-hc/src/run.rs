@@ -1,15 +1,29 @@
-// Ported from GATK 4.6.2.0 HaplotypeCaller.java and AssemblyRegionWalker.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
-//! A HaplotypeCaller run in normal VCF mode: the inputs opened, `onTraversalStart`'s VCF header,
-//! the traversal (`AssemblyRegionWalker.traverse`), every region through `callRegion` and its
-//! records written as it is applied (`HaplotypeCaller.apply`), with the run's one random
-//! generator (`Utils.getRandomGenerator()`, seeded `GATK_RANDOM_SEED`).
+// Ported from GATK 4.6.2.0 HaplotypeCaller.java, AssemblyRegionWalker.java and HaplotypeCallerEngine.java (makeVCFWriter: the GQ bands checked before any output) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+//! A HaplotypeCaller run in normal VCF mode or `-ERC GVCF` mode: the inputs opened,
+//! `onTraversalStart`'s header, the traversal (`AssemblyRegionWalker.traverse`), every region
+//! through `callRegion` and its records written as it is applied (`HaplotypeCaller.apply`), with
+//! the run's one random generator (`Utils.getRandomGenerator()`, seeded `GATK_RANDOM_SEED`).
 //!
 //! With one thread everything runs on the calling thread, region by region as GATK does. With
 //! more, the region stage runs on worker threads ([`crate::par::run_ordered`]); the records,
 //! and every draw from the generator, are the same for any thread count.
+//!
+//! In GVCF mode ([`HcRunConfig::gvcf`]) the region stage is
+//! [`crate::gvcf::region::call_region_gvcf`] for every region, inactive ones included (only a
+//! region without reads bypasses the workers: its output is the constant no-read sites); the
+//! ordered stage is the GVCF block combiner, which never draws, so the reader owns the generator
+//! ([`par::RngMode::ReaderOnly`]). The ordered stage also finishes the regions whose events carry
+//! a `*` allele against the run-wide upstream-deletion queue
+//! ([`crate::gvcf::region::DeferredGvcfRegion`]), so the GVCF is the same for any thread count.
+//!
+//! With `RGATK_HC_STATS=1` in the environment a GVCF run prints, on stderr when it ends, the
+//! ordered stage's busy time (the combiner and the writer, the final flush included) and its share
+//! of the run's wall time ([`OrderedStats`]): the measure that decides whether the block combiner
+//! needs moving off the ordered stage (the spec's approach B).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use noodles::sam;
 
@@ -21,7 +35,10 @@ use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 use crate::call_region::{
     call_region, region_stage_is_empty, AnnotationOptions, RegionCalls, VcfCaller,
 };
-use crate::regions::{AssemblyRegion, CellRandom, RegionRunStats};
+use crate::gvcf::output::GvcfCaller;
+use crate::gvcf::region::{call_region_gvcf, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY};
+use crate::gvcf::{parse_partitions, GvcfOptions};
+use crate::regions::{AssemblyRegion, CellRandom, RegionRunStats, RunRandom};
 use crate::{
     find_regions, par, parse_intervals, whole_contigs_in_reads_order, DownsampleEvent, HcError,
     ReadSource,
@@ -56,6 +73,8 @@ pub struct HcRunConfig {
     pub threads: Threads,
     /// Polled between regions (`HcError::Interrupted`).
     pub cancel: CancelFlag,
+    /// `-ERC GVCF` with its bands and `--floor-blocks`; `None` is `-ERC NONE` (a VCF).
+    pub gvcf: Option<GvcfOptions>,
 }
 
 /// What a run did.
@@ -64,7 +83,7 @@ pub struct HcRunSummary {
     /// Assembly regions traversed, and how many of them active.
     pub regions: usize,
     pub active: usize,
-    /// VCF records written.
+    /// VCF (or GVCF) records written.
     pub records: usize,
     /// Alignment starts at which the downsampler drew (`downsample_events.len()`).
     pub downsampled_starts: usize,
@@ -74,6 +93,10 @@ pub struct HcRunSummary {
 
 /// A replacement for the region stage ([`run_with_region_stage`]).
 pub type RegionStage<'a> = dyn Fn(&AssemblyRegion) -> Result<RegionCalls, HcError> + Sync + 'a;
+
+/// A replacement for the GVCF region stage ([`run_gvcf_with_region_stage`]).
+pub type GvcfRegionStage<'a> =
+    dyn Fn(&AssemblyRegion) -> Result<GvcfRegionOutput, HcError> + Sync + 'a;
 
 /// Called with every region and the reads header before the region's region stage
 /// ([`run_with_observer`]).
@@ -101,6 +124,46 @@ pub fn run_with_active_region_stage(
     stage: impl Fn(&AssemblyRegion) -> Result<RegionCalls, HcError> + Sync,
 ) -> Result<HcRunSummary, HcError> {
     run(config, Stage::Active(&stage), None)
+}
+
+/// [`run_haplotype_caller`] in GVCF mode (`config.gvcf` must be set) with `stage` in place of
+/// `call_region_gvcf` for every region, those without reads included (tests: delays on the
+/// worker threads).
+pub fn run_gvcf_with_region_stage(
+    config: &HcRunConfig,
+    stage: impl Fn(&AssemblyRegion) -> Result<GvcfRegionOutput, HcError> + Sync,
+) -> Result<HcRunSummary, HcError> {
+    run_gvcf_with(config, GvcfStage::Every(&stage))
+}
+
+/// [`run_gvcf_with_region_stage`] for the regions with reads only: a region without reads gets
+/// its constant sites without `stage`, and with threads bypasses the workers, as in
+/// [`run_haplotype_caller`].
+pub fn run_gvcf_with_region_stage_for_reads(
+    config: &HcRunConfig,
+    stage: impl Fn(&AssemblyRegion) -> Result<GvcfRegionOutput, HcError> + Sync,
+) -> Result<HcRunSummary, HcError> {
+    run_gvcf_with(config, GvcfStage::WithReads(&stage))
+}
+
+fn run_gvcf_with(config: &HcRunConfig, stage: GvcfStage<'_>) -> Result<HcRunSummary, HcError> {
+    let Some(gvcf) = &config.gvcf else {
+        return Err(HcError::Usage(
+            "a replacement GVCF region stage runs in GVCF mode only".to_owned(),
+        ));
+    };
+    run_gvcf(config, gvcf, None, stage)
+}
+
+/// The region stage of a GVCF run.
+#[derive(Clone, Copy)]
+enum GvcfStage<'a> {
+    /// `call_region_gvcf`, regions without reads bypassing it.
+    Default,
+    /// A replacement called for every region.
+    Every(&'a GvcfRegionStage<'a>),
+    /// A replacement called for the regions with reads.
+    WithReads(&'a GvcfRegionStage<'a>),
 }
 
 /// The region stage of a run.
@@ -141,16 +204,21 @@ fn run(
     custom_stage: Stage<'_>,
     observer: Option<&mut RegionObserver<'_>>,
 ) -> Result<HcRunSummary, HcError> {
-    crate::vcf_out::output_kind(&config.output)?;
-    let reference = reference::open(&config.reference)?;
-    let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
-    let intervals = if config.intervals.is_empty() {
-        whole_contigs_in_reads_order(&source, &reference)?
-    } else {
-        parse_intervals(&config.intervals, &reference.dictionary())?
-    };
-    let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
-    let header = source.header().clone();
+    if let Some(gvcf) = &config.gvcf {
+        if !matches!(custom_stage, Stage::Default) {
+            return Err(HcError::Usage(
+                "a replacement region stage runs in VCF mode only".to_owned(),
+            ));
+        }
+        return run_gvcf(config, gvcf, observer, GvcfStage::Default);
+    }
+    let RunInputs {
+        reference,
+        mut source,
+        intervals,
+        names,
+        header,
+    } = open_inputs(config)?;
     let (ploidy, options) = (config.ploidy, config.annotations);
     let mut vcf = VcfCaller::create(
         &config.output,
@@ -174,21 +242,28 @@ fn run(
     };
     let rng = JavaRandom::new(GATK_RANDOM_SEED);
     let stats: RegionRunStats = if observer.is_some() || config.threads.is_single() {
+        // The downsampler and the QD draws share the generator.
+        let rng = RefCell::new(rng);
         serial(
             config,
             &mut source,
             &reference,
             &intervals,
-            rng,
-            &mut vcf,
-            &stage,
+            &header,
+            &mut CellRandom(&rng),
             observer,
+            &stage,
+            &mut |calls| {
+                let records = vcf.emit(calls, &mut rng.borrow_mut())?;
+                vcf.write(records)
+            },
         )?
     } else {
         let (stats, _) = par::run_ordered(
             config.threads,
             &config.cancel,
             rng,
+            par::RngMode::Barrier,
             |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
             |region: &AssemblyRegion| custom_stage.bypass(region),
             stage,
@@ -200,46 +275,239 @@ fn run(
         stats
     };
     let records = vcf.finish()?;
-    Ok(HcRunSummary {
+    Ok(summary(stats, records))
+}
+
+/// What a run reads: the reference, the reads, the intervals to traverse, the reference
+/// dictionary's contig names and the reads header.
+struct RunInputs {
+    reference: reference::Reference,
+    source: ReadSource,
+    intervals: Vec<crate::Interval>,
+    names: Vec<String>,
+    header: sam::Header,
+}
+
+/// Opens `config`'s inputs, after checking that its output type is supported: the reference,
+/// the reads, and the intervals (`-L`, or every contig of the reads).
+fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
+    crate::vcf_out::output_kind(&config.output)?;
+    let reference = reference::open(&config.reference)?;
+    let source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
+    let intervals = if config.intervals.is_empty() {
+        whole_contigs_in_reads_order(&source, &reference)?
+    } else {
+        parse_intervals(&config.intervals, &reference.dictionary())?
+    };
+    let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
+    let header = source.header().clone();
+    Ok(RunInputs {
+        reference,
+        source,
+        intervals,
+        names,
+        header,
+    })
+}
+
+fn summary(stats: RegionRunStats, records: usize) -> HcRunSummary {
+    HcRunSummary {
         regions: stats.regions,
         active: stats.active,
         records,
         downsampled_starts: stats.downsample_events.len(),
         downsample_events: stats.downsample_events,
-    })
+    }
 }
 
-/// One thread: each region through `observer`, the region stage and the ordered stage as the
-/// traversal hands it out, the generator shared by the downsampler and the QD draws.
+/// One thread: each region through `observer`, the region stage `stage` and the ordered stage
+/// `ordered` as the traversal hands it out, `rng` being the downsampler's generator.
 #[allow(clippy::too_many_arguments)]
-fn serial(
+fn serial<R>(
     config: &HcRunConfig,
     source: &mut ReadSource,
     reference: &reference::Reference,
     intervals: &[crate::Interval],
-    rng: JavaRandom,
-    vcf: &mut VcfCaller,
-    stage: &dyn Fn(&AssemblyRegion) -> Result<RegionCalls, HcError>,
+    header: &sam::Header,
+    rng: &mut dyn RunRandom,
     mut observer: Option<&mut RegionObserver<'_>>,
+    stage: &dyn Fn(&AssemblyRegion) -> Result<R, HcError>,
+    ordered: &mut dyn FnMut(R) -> Result<(), HcError>,
 ) -> Result<RegionRunStats, HcError> {
-    let rng = RefCell::new(rng);
-    let header = source.header().clone();
     find_regions(
         source,
         reference,
         intervals,
         config.ploidy,
-        &mut CellRandom(&rng),
+        rng,
         &mut |region, _index| {
             if config.cancel.is_cancelled() {
                 return Err(HcError::Interrupted);
             }
             if let Some(observer) = observer.as_mut() {
-                observer(&region, &header)?;
+                observer(&region, header)?;
             }
-            let calls = stage(&region)?;
-            let records = vcf.emit(calls, &mut rng.borrow_mut())?;
-            vcf.write(records)
+            ordered(stage(&region)?)
         },
     )
+}
+
+/// The GVCF output of a region without reads ([`no_read_output`]); `None` for any other region.
+fn gvcf_bypass(region: &AssemblyRegion, ploidy: usize) -> Option<GvcfRegionOutput> {
+    region
+        .reads
+        .is_empty()
+        .then(|| no_read_output(region, ploidy))
+}
+
+/// A run in `-ERC GVCF` mode. The ploidy is limited to 1 or 2 (rgatk's limit) first; the bands
+/// are checked once the inputs are open, as GATK's `makeVCFWriter` checks them in
+/// `onTraversalStart` (the `GQBands` error), before any output is created.
+fn run_gvcf(
+    config: &HcRunConfig,
+    gvcf: &GvcfOptions,
+    observer: Option<&mut RegionObserver<'_>>,
+    custom_stage: GvcfStage<'_>,
+) -> Result<HcRunSummary, HcError> {
+    let mut timer = OrderedStats::start();
+    let ploidy = config.ploidy;
+    if !(1..=MAX_GVCF_PLOIDY).contains(&ploidy) {
+        return Err(HcError::Usage(format!(
+            "rgatk HaplotypeCaller supports -ERC GVCF at --sample-ploidy 1 or 2 only (got {ploidy})"
+        )));
+    }
+    let RunInputs {
+        reference,
+        mut source,
+        intervals,
+        names,
+        header,
+    } = open_inputs(config)?;
+    let options = AnnotationOptions {
+        gvcf: true,
+        ..config.annotations
+    };
+    let partitions = parse_partitions(&gvcf.bands)?;
+    let mut out = GvcfCaller::create(
+        &config.output,
+        &header,
+        &names,
+        ploidy,
+        partitions,
+        gvcf.floor_blocks,
+        config
+            .add_output_vcf_command_line
+            .then_some(config.command_line.as_str()),
+        config.create_index,
+    )?;
+    let bypass = |region: &AssemblyRegion| match custom_stage {
+        GvcfStage::Every(_) => None,
+        GvcfStage::Default | GvcfStage::WithReads(_) => gvcf_bypass(region, ploidy),
+    };
+    let stage = |region: &AssemblyRegion| {
+        if let Some(o) = bypass(region) {
+            return Ok(o);
+        }
+        match custom_stage {
+            GvcfStage::Default => call_region_gvcf(region, &header, ploidy, options),
+            GvcfStage::Every(stage) | GvcfStage::WithReads(stage) => stage(region),
+        }
+    };
+    let rng = JavaRandom::new(GATK_RANDOM_SEED);
+    let stats: RegionRunStats = if observer.is_some() || config.threads.is_single() {
+        // Only the downsampler draws: the traversal owns the generator.
+        let mut rng = rng;
+        serial(
+            config,
+            &mut source,
+            &reference,
+            &intervals,
+            &header,
+            &mut rng,
+            observer,
+            &stage,
+            &mut |items| {
+                let records = timer.combine(|| out.emit(items))?;
+                timer.write(|| out.write(records))
+            },
+        )?
+    } else {
+        let (stats, _) = par::run_ordered(
+            config.threads,
+            &config.cancel,
+            rng,
+            par::RngMode::ReaderOnly,
+            |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
+            bypass,
+            stage,
+            |items, turn| {
+                drop(turn);
+                let records = timer.combine(|| out.emit(items))?;
+                timer.write(|| out.write(records))
+            },
+        )?;
+        stats
+    };
+    let records = timer.write(|| out.finish())?;
+    timer.report();
+    Ok(summary(stats, records))
+}
+
+/// The ordered stage's busy time in a GVCF run, against the run's wall time; kept only under
+/// `RGATK_HC_STATS=1` and printed by [`OrderedStats::report`]. The time is split into the
+/// combiner (the deletion queue, deferred regions and the block combiner: what the spec's approach
+/// B would move) and the writer (VCF text, BGZF compression and the index).
+struct OrderedStats {
+    /// When the run started; `None` when `RGATK_HC_STATS` is not `1`.
+    start: Option<Instant>,
+    combine: Duration,
+    write: Duration,
+}
+
+impl OrderedStats {
+    fn start() -> Self {
+        let on = std::env::var("RGATK_HC_STATS").is_ok_and(|v| v == "1");
+        OrderedStats {
+            start: on.then(Instant::now),
+            combine: Duration::ZERO,
+            write: Duration::ZERO,
+        }
+    }
+
+    /// `f()`, its time added to the combiner's.
+    fn combine<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let on = self.start.is_some();
+        timed(on, &mut self.combine, f)
+    }
+
+    /// `f()`, its time added to the writer's.
+    fn write<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let on = self.start.is_some();
+        timed(on, &mut self.write, f)
+    }
+
+    /// One stderr line: `RGATK_HC_STATS ordered stage busy <s>s of <s>s run (<pct>%; combiner
+    /// <s>s, writer <s>s)`.
+    fn report(&self) {
+        let Some(start) = self.start else { return };
+        let run = start.elapsed().as_secs_f64();
+        let (combine, write) = (self.combine.as_secs_f64(), self.write.as_secs_f64());
+        let busy = combine + write;
+        let share = if run > 0.0 { 100.0 * busy / run } else { 0.0 };
+        eprintln!(
+            "RGATK_HC_STATS ordered stage busy {busy:.3}s of {run:.3}s run ({share:.2}%; \
+             combiner {combine:.3}s, writer {write:.3}s)"
+        );
+    }
+}
+
+/// `f()`, its time added to `total` when `on`.
+fn timed<T>(on: bool, total: &mut Duration, f: impl FnOnce() -> T) -> T {
+    if !on {
+        return f();
+    }
+    let t = Instant::now();
+    let r = f();
+    *total += t.elapsed();
+    r
 }

@@ -1,4 +1,5 @@
-// Ported from GATK 4.6.2.0 IntervalUtils.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java and Event.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java and Event.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// The BadArgument message reproduces Barclay 5.0.0 CommandLineException.BadArgumentValue (Copyright Broad Institute; BSD 3-Clause, see NOTICE).
 //! Error type shared by the rgatk-hc modules; later tasks add variants.
 
 use std::path::PathBuf;
@@ -123,4 +124,15 @@ pub enum HcError {
     /// An option or value rgatk does not support (rgatk's own message; GATK has none).
     #[error("{0}")]
     Usage(String),
+    /// Barclay's `CommandLineException.BadArgumentValue(arg, value)`, rendered as its message:
+    /// `Argument <name> has a bad value: <message>` (e.g. `HaplotypeCallerEngine.makeVCFWriter`
+    /// wrapping a malformed `--gvcf-gq-bands` list as `GQBands`, `are malformed: ...`).
+    #[error("Argument {name} has a bad value: {message}")]
+    BadArgument { name: String, message: String },
+    /// A GATK `IllegalArgumentException` / `GATKException` from the GVCF block writer
+    /// (`GVCFBlockCombiner.submit`, `HomRefBlock.add`, `calculateGQFromPLs`) or the
+    /// reference-confidence model (`calculateRefConfidence`'s argument checks), message
+    /// reproduced.
+    #[error("{0}")]
+    Gvcf(String),
 }

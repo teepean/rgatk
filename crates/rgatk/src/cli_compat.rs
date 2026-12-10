@@ -417,22 +417,61 @@ pub fn normalize(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<OsString
 
 /// [`normalize`] for a GATK tool (`tool`, for messages): Barclay syntax only (a `NAME=value`
 /// token is a positional argument), and the `List` options named in `no_file_expansion` keep
-/// `.list`/`.args` values as they are (Barclay's `suppressFileExpansion`).
+/// `.list`/`.args` values as they are (Barclay's `suppressFileExpansion`). Besides the pairs, the
+/// `List` options given, seen in the same single pass (every arguments file is read once).
 pub fn normalize_gatk_tool(
     args: &[OsString],
     table: &[OptionSpec],
     tool: &str,
     no_file_expansion: &[&str],
-) -> Result<Vec<OsString>, CliError> {
-    normalize_with(
-        args,
-        &Rules {
-            table,
-            tool,
-            legacy: false,
-            no_file_expansion,
-        },
-    )
+) -> Result<GatkArgs, CliError> {
+    let rules = Rules {
+        table,
+        tool,
+        legacy: false,
+        no_file_expansion,
+    };
+    let tokens = barclay_expanded(args.to_vec(), &rules)?;
+    let mut lists_given: Vec<&'static str> = Vec::new();
+    for e in &tokens {
+        let o = &table[e.spec];
+        if o.kind == OptionKind::List && !lists_given.contains(&o.long) {
+            lists_given.push(o.long);
+        }
+    }
+    Ok(GatkArgs {
+        pairs: pairs_of(barclay_values(tokens, &rules)?, table),
+        lists_given: ListsGiven(lists_given),
+    })
+}
+
+/// A GATK tool's arguments as [`normalize_gatk_tool`] gives them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatkArgs {
+    /// The `--LONG value` pairs, in effective order (as [`normalize`]'s).
+    pub pairs: Vec<OsString>,
+    /// The `List` options given.
+    pub lists_given: ListsGiven,
+}
+
+/// The `List` options of a GATK tool's arguments given at least once, in any spelling and in
+/// arguments files, `null` included: Barclay empties a list's default at its first value, so a
+/// list given only as `null` is empty, while one not given keeps its default
+/// (`B/NamedArgumentDefinition.java:293-339`). The pairs drop cleared values, so this tells the
+/// two apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListsGiven(Vec<&'static str>);
+
+impl ListsGiven {
+    /// The long names, in the order first given.
+    pub fn names(&self) -> &[&'static str] {
+        &self.0
+    }
+
+    /// True if the list option `long` was given.
+    pub fn contains(&self, long: &str) -> bool {
+        self.0.contains(&long)
+    }
 }
 
 /// How one tool's arguments are parsed.
@@ -473,12 +512,17 @@ fn normalize_with(args: &[OsString], rules: &Rules<'_>) -> Result<Vec<OsString>,
     } else {
         barclay(args.to_vec(), rules)?
     };
+    Ok(pairs_of(entries, table))
+}
+
+/// Entries as `--LONG value` pairs, null as `null`.
+fn pairs_of(entries: Vec<Entry>, table: &[OptionSpec]) -> Vec<OsString> {
     let mut out = Vec::with_capacity(entries.len() * 2);
     for e in entries {
         out.push(OsString::from(format!("--{}", table[e.spec].long)));
         out.push(e.value.unwrap_or_else(|| OsString::from(NULL)));
     }
-    Ok(out)
+    out
 }
 
 /// The value that means null to both parsers (`B/NamedArgumentDefinition.java:27`).
@@ -549,7 +593,12 @@ fn strict_bool(v: &OsStr) -> Option<&'static str> {
 
 /// Port of barclay/.../CommandLineArgumentParser.java:139-170 (parseArguments): parse, stop for
 /// help/version, put newly named arguments files' tokens in front and parse again.
-fn barclay(mut args: Vec<OsString>, rules: &Rules<'_>) -> Result<Vec<Entry>, CliError> {
+fn barclay(args: Vec<OsString>, rules: &Rules<'_>) -> Result<Vec<Entry>, CliError> {
+    barclay_values(barclay_expanded(args, rules)?, rules)
+}
+
+/// Barclay's tokens with every arguments file expanded, before the value rules.
+fn barclay_expanded(mut args: Vec<OsString>, rules: &Rules<'_>) -> Result<Vec<Entry>, CliError> {
     let table = rules.table;
     let mut loaded: Vec<OsString> = Vec::new();
     let tokens = loop {
@@ -588,7 +637,7 @@ fn barclay(mut args: Vec<OsString>, rules: &Rules<'_>) -> Result<Vec<Entry>, Cli
         new_args.append(&mut args);
         args = new_args;
     };
-    barclay_values(tokens, rules)
+    Ok(tokens)
 }
 
 /// Port of barclay/.../CommandLineArgumentParser.java:695-708 (loadArgumentsFile).
@@ -914,6 +963,32 @@ mod tests {
         }
     }
 
+    /// A list given only as `null` is still given (Barclay empties its default); a list not
+    /// given is not; an arguments file is looked into.
+    #[test]
+    fn gatk_lists_given_sees_null_and_argument_files() {
+        let t = crate::hc_options::HC_OPTIONS;
+        let given = |v: &[&str]| {
+            normalize_gatk_tool(&os(v), t, "HaplotypeCaller", &["intervals"])
+                .unwrap()
+                .lists_given
+                .names()
+                .to_vec()
+        };
+        let base = ["-R", "r.fa", "-I", "i.bam", "-O", "o.vcf"];
+        assert_eq!(given(&base), ["input"]);
+        let mut v = base.to_vec();
+        v.extend(["-GQB", "null", "-L", "chr1"]);
+        assert_eq!(given(&v), ["input", "gvcf-gq-bands", "intervals"]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("args.txt");
+        std::fs::write(&file, "--gvcf-gq-bands null\n").unwrap();
+        let mut v = base.to_vec();
+        let f = file.to_str().unwrap();
+        v.extend(["--arguments_file", f]);
+        assert!(given(&v).contains(&"gvcf-gq-bands"));
+    }
+
     #[test]
     fn invocation_from_argv0() {
         for (a, i) in [
@@ -1149,7 +1224,8 @@ mod tests {
         let t = crate::hc_options::HC_OPTIONS;
         let norm = |v: &[&str]| {
             normalize_gatk_tool(&os(v), t, "HaplotypeCaller", &["intervals"]).map(|r| {
-                r.into_iter()
+                r.pairs
+                    .into_iter()
                     .map(|s| s.into_string().unwrap())
                     .collect::<Vec<_>>()
             })

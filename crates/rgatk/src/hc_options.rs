@@ -4,8 +4,9 @@
 //!
 //! Classes (what rgatk does with each value is in `hc_cmd.rs`):
 //! - `Implemented`: reproduced. `--input` and `--read-index` take one value; `-AX` only
-//!   `QualByDepth`. Barclay's `help`, `version` and `arguments_file` are implemented by the
-//!   normaliser itself (`cli_compat::normalize_gatk_tool`).
+//!   `QualByDepth`; `-ERC` only `NONE` and `GVCF`. Barclay's `help`, `version` and
+//!   `arguments_file` are implemented by the normaliser itself
+//!   (`cli_compat::normalize_gatk_tool`).
 //! - `NoEffect`: checked (numbers, enum values; `--tmp-dir` must be a directory, as GATK checks),
 //!   then ignored: they change nothing in the VCF.
 //! - `RejectedUnlessDefault`: its default value is accepted (and dropped), anything else is a usage
@@ -256,10 +257,10 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("dont-increase-kmer-sizes-for-cycles", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("dont-use-dragstr-priors", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("dragen-378-concordance-mode", &[], Flag, RejectedUnlessDefault, Is("false")),
-    opt("emit-ref-confidence", &["ERC"], Value, RejectedUnlessDefault, Is("NONE")),
+    opt("emit-ref-confidence", &["ERC"], Value, Implemented, Is("NONE")),
     opt("enable-all-annotations", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("expected-mismatch-rate-for-read-disqualification", &[], Value, RejectedUnlessDefault, Is("0.02")),
-    opt("floor-blocks", &[], Flag, RejectedUnlessDefault, Is("false")),
+    opt("floor-blocks", &[], Flag, Implemented, Is("false")),
     opt("flow-assembly-collapse-partial-mode", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("flow-disallow-probs-larger-than-call", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("flow-fill-empty-bins-value", &[], Value, RejectedUnlessDefault, Is("0.001")),
@@ -280,7 +281,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("flow-use-t0-tag", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("force-active", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("force-call-filtered-alleles", &["genotype-filtered-alleles"], Flag, RejectedUnlessDefault, Is("false")),
-    opt("gvcf-gq-bands", &["GQB"], List, RejectedUnlessDefault, Is("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 70, 80, 90, 99]")),
+    opt("gvcf-gq-bands", &["GQB"], List, Implemented, Is("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 70, 80, 90, 99]")),
     opt("indel-size-to-eliminate-in-ref-model", &[], Value, RejectedUnlessDefault, Is("10")),
     opt("keep-boundary-flows", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("kmer-size", &[], List, RejectedUnlessDefault, Is("[10, 25]")),
@@ -474,6 +475,9 @@ mod tests {
                 "add-output-vcf-command-line",
                 "annotations-to-exclude",
                 "create-output-variant-index",
+                "emit-ref-confidence",
+                "floor-blocks",
+                "gvcf-gq-bands",
                 "input",
                 "intervals",
                 "output",
@@ -502,7 +506,8 @@ mod tests {
         );
         assert_eq!(class("RGATK_THREADS"), Rgatk);
         for long in [
-            "emit-ref-confidence",
+            "indel-size-to-eliminate-in-ref-model",
+            "reference-model-deletion-quality",
             "flow-mode",
             "bam-output",
             "dbsnp",

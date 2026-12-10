@@ -1,5 +1,6 @@
 // Ported from GATK 4.6.2.0 QualityUtils.java, MathUtils.java, AlleleFrequencyCalculator.java, GenotypeCalculationArgumentCollection.java and HomoSapiensConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `pls_from_log10` and `gls_from_pls` port htsjdk 4.2.0 GenotypeLikelihoods.java (MIT).
+// `commons_median` ports Apache Commons Math 3.5 Percentile.java (EstimationType.LEGACY, quantile 50) (Copyright The Apache Software Foundation; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE).
 //! The GATK numeric helpers HaplotypeCaller's activity step uses, bit-identical to GATK 4.6.2.0
 //! on Java 17 (checked against the JVM by `tests/gatk_math.rs`).
 //!
@@ -252,4 +253,37 @@ pub fn pls_from_log10(gls: &[f64]) -> Vec<i32> {
 /// htsjdk `GenotypeLikelihoods.fromPLs(pls).getAsVector()`: `pl / -10.0`.
 pub fn gls_from_pls(pls: &[i32]) -> Vec<f64> {
     pls.iter().map(|&pl| pl as f64 / -10.0).collect()
+}
+
+/// Commons Math 3.5 `Median` (`Percentile(50)`, `EstimationType.LEGACY`) of `sorted` (ascending,
+/// no NaN): NaN for none, the value for one; otherwise `pos = 0.5 * (n + 1)` and, for
+/// `1 <= pos < n`, `lower + (pos - floor(pos)) * (upper - lower)` with `lower`/`upper` the
+/// values at 1-based ranks `floor(pos)` and `floor(pos) + 1` (`EstimationType.estimate`).
+pub fn commons_median(sorted: &[f64]) -> f64 {
+    commons_median_select(sorted.len() as u64, |k| sorted[k as usize])
+}
+
+/// [`commons_median`] of `n` values given by `select(k)`, the value of 0-based rank `k` in
+/// ascending order (Commons Math's `KthSelector.select`).
+pub(crate) fn commons_median_select(n: u64, mut select: impl FnMut(u64) -> f64) -> f64 {
+    if n == 0 {
+        return f64::NAN;
+    }
+    if n == 1 {
+        return select(0);
+    }
+    // LEGACY index(p, length): p * (length + 1) with p = 50 / 100d.
+    let pos = 0.5 * (n as f64 + 1.0);
+    let fpos = pos.floor();
+    let int_pos = fpos as u64;
+    let dif = pos - fpos;
+    if pos < 1.0 {
+        return select(0);
+    }
+    if pos >= n as f64 {
+        return select(n - 1);
+    }
+    let lower = select(int_pos - 1);
+    let upper = select(int_pos);
+    lower + dif * (upper - lower)
 }

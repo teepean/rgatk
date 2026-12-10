@@ -1,0 +1,1 @@
+#error Argument GQBands has a bad value: are malformed: The value 101 in the list of GQ partitions is greater than VCFConstants.MAX_GENOTYPE_QUAL + 1 = 100.

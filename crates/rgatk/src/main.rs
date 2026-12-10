@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use rgatk::cli_compat::{self, CliError, Invocation, OptionSpec};
+use rgatk::cli_compat::{self, CliError, Invocation, ListsGiven, OptionSpec};
 use rgatk::{hc_options, markdup_options};
 
 #[derive(Parser, Debug)]
@@ -124,16 +124,19 @@ fn main() -> ExitCode {
     }
     let prefix = format!("rgatk {}", call.tool);
     let rules = tool_rules(&call.tool);
+    // GATK tools: the list options given come from the same single pass over the arguments
+    // (an arguments file may be readable only once: a FIFO, process substitution).
     let normalized = match &rules.gatk {
         Some(g) => cli_compat::normalize_gatk_tool(
             &call.args,
             rules.table,
             &call.tool,
             g.no_file_expansion,
-        ),
-        None => cli_compat::normalize(&call.args, rules.table),
+        )
+        .map(|a| (a.pairs, a.lists_given)),
+        None => cli_compat::normalize(&call.args, rules.table).map(|p| (p, ListsGiven::default())),
     };
-    let pairs = match normalized {
+    let (pairs, lists_given) = match normalized {
         Ok(p) => p,
         Err(CliError::Help) => {
             let mut cmd = Cli::command();
@@ -200,6 +203,7 @@ fn main() -> ExitCode {
     };
     match cli.command {
         Command::MarkDuplicates(args) => markdup_cmd::main(*args, command_line),
-        Command::HaplotypeCaller(args) => hc_cmd::main(*args, command_line),
+        // `-GQB null` alone empties the band list, which the normalised pairs cannot show.
+        Command::HaplotypeCaller(args) => hc_cmd::main(*args, command_line, &lists_given),
     }
 }

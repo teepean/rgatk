@@ -1,6 +1,6 @@
 // Ported from GATK 4.6.2.0 AlleleFrequencyCalculator.java, AFCalculationResult.java, Dirichlet.java, MathUtils.java, QualityUtils.java and GenotypeCalculationArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's allele-frequency calculator (`AlleleFrequencyCalculator.calculate`) for the one sample
-//! of normal-mode HaplotypeCaller, with the default `GenotypeCalculationArgumentCollection`
+//! of HaplotypeCaller (normal and GVCF mode), with the default `GenotypeCalculationArgumentCollection`
 //! pseudocounts, and the parts of `AFCalculationResult` `calculateGenotypes` reads.
 //!
 //! The genotype likelihoods are the sample genotype's `getLikelihoods().getAsVector()`, i.e.
@@ -9,7 +9,8 @@
 //! The calculation, in GATK's operation order:
 //! 1. prior pseudocounts per allele: the reference `0.001 / 0.01^2`, an alternate as long as the
 //!    reference (a `*` too when the reference has one base) `0.001 *` that, any other alternate
-//!    `1.25e-4 *` that;
+//!    `1.25e-4 *` that — `<NON_REF>` included (symbolic, `length()` 0), whatever the site
+//!    (AlleleFrequencyCalculator.java:175);
 //! 2. starting from flat log10 frequencies `-log10(n)`, the expectation-maximisation loop: the
 //!    effective allele counts (`sum_g posterior(g) * count_a(g)`, summed in log space with the
 //!    exact two-term `log10SumLog10`), then the frequencies as the Dirichlet mean weights of
