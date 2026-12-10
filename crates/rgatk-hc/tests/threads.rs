@@ -21,11 +21,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use common::vcfcases::{case, cases, check_cases, config, golden, gvcf_case, gvcf_golden, Case};
+use common::vcfcases::{
+    case, cases, check_cases, config, golden, gvcf_case, gvcf_cases, gvcf_golden, Case,
+};
 use common::XorShift64;
 use rgatk_common::reference;
 use rgatk_hc::call_region::{call_region, AnnotationOptions, RegionCalls};
 use rgatk_hc::gvcf::region::{call_region_gvcf, GvcfPending, GvcfRegionOutput};
+use rgatk_hc::read_likelihood_engine::LikelihoodSplit;
 use rgatk_hc::run::{
     run_gvcf_with_region_stage, run_gvcf_with_region_stage_for_reads, run_with_active_region_stage,
     run_with_region_stage,
@@ -43,6 +46,29 @@ fn every_case_matches_its_golden_at_2_3_and_8_threads() {
         });
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert_eq!(total_records, 213, "golden records");
+    }
+}
+
+/// Every VCF and GVCF case with every region's read likelihoods split into one read per unit
+/// (so idle workers compute most regions' likelihoods with their owner): GATK's bytes at 2, 3 and
+/// 8 threads.
+#[test]
+fn every_case_matches_its_golden_when_every_region_is_split() {
+    let dir = tempfile::tempdir().unwrap();
+    for (suite, cases, golden_records) in [("VCF", cases(), 213), ("GVCF", gvcf_cases(), 9911)] {
+        for threads in [2, 3, 8] {
+            let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
+                let mut config = config.clone();
+                config.tuning.split = LikelihoodSplit {
+                    min_work: 0,
+                    unit_work: 1,
+                };
+                run_haplotype_caller(&config)?;
+                Ok(fs::read(&config.output).unwrap())
+            });
+            assert!(failures.is_empty(), "{suite}: {}", failures.join("\n"));
+            assert_eq!(total_records, golden_records, "{suite} golden records");
+        }
     }
 }
 

@@ -11,7 +11,9 @@
 //! - `threads` **workers** run the region stage on the regions handed out, in any order; a
 //!   region whose region stage is known to be empty (inactive, or without reads: the `bypass`
 //!   of [`run_ordered`]) does not go to them, its empty result goes straight to the calling
-//!   thread;
+//!   thread. The workers take the regions from one queue ([`crate::help`]), which also holds the
+//!   units of heavy regions that their owners share: a worker without a region helps with those
+//!   first;
 //! - the **calling thread** puts the results back in region order and runs the ordered stage
 //!   ([`RngTurn`]: the QD draws), then writes.
 //!
@@ -28,26 +30,33 @@
 //! generator outright: its draws do not wait, and an [`RngTurn`] asked to draw panics.
 //!
 //! No wait can block forever. The ordered stage only waits for regions already handed out, which
-//! the workers finish without needing anything else. The reader waits only for the ordered stage
-//! to pass regions already handed out (for a draw: all of them; for room in the window: at most
-//! [`total_window`] handed out and not yet through it), or for a worker to be done with a
-//! region already handed out (at most [`pool_window`] with the workers); never for anything the
-//! reader itself has still to produce. When the run stops (the end, the first error in region
-//! order, a reached panic, cancellation) the generator is marked stopped, which wakes every
-//! waiting reader and lets it go on; the reader then stops at its next region, the workers at
-//! their next one, and every thread is joined before returning.
+//! the workers finish without needing anything else: a worker whose region shares its units
+//! ([`crate::help::run_chunks`]) runs every unclaimed unit itself and waits only for units a
+//! helper has claimed, and a helper running a unit waits for nothing (the argument is in
+//! [`crate::help`]). An idle worker waits on the queue only for a job, a help unit, or its end
+//! (the queue closed with no job left and no region running, or the run stopped). The reader
+//! waits only for the ordered stage to pass regions already handed out (for a draw: all of them;
+//! for room in the window: at most [`total_window`] handed out and not yet through it), or for a
+//! worker to be done with a region already handed out (at most [`pool_window`] with the workers);
+//! never for anything the reader itself has still to produce. When the run stops (the end, the
+//! first error in region order, a reached panic, cancellation) the generator is marked stopped,
+//! which wakes every waiting reader and lets it go on, and the queue is stopped, which drops the
+//! regions not yet taken, wakes every waiting worker and ends the claims of shared units; the
+//! reader then stops at its next region, every worker once its current region or unit is done,
+//! and every thread is joined before returning.
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::panic::{catch_quietly, Caught};
 use rgatk_common::threads::Threads;
 use rgatk_java::random::JavaRandom;
 
+use crate::help::{Helpers, Next, WorkQueue};
 use crate::regions::{AssemblyRegion, RegionRunStats, RegionSink, RunRandom};
 use crate::HcError;
 
@@ -72,6 +81,8 @@ struct RunState {
     finished: u64,
     /// The regions with the workers (queued or being worked on).
     pooled: usize,
+    /// How long the reader's draws waited for the ordered stage.
+    draw_wait: Duration,
 }
 
 /// The run's one generator, shared by the reader (the downsampler's draws) and the ordered
@@ -98,6 +109,7 @@ impl SharedRandom {
                 rng,
                 finished: 0,
                 pooled: 0,
+                draw_wait: Duration::ZERO,
             }),
             mode,
             cv: Condvar::new(),
@@ -136,6 +148,25 @@ impl SharedRandom {
             state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
         state
+    }
+
+    /// [`SharedRandom::wait_finished`] for a reader's draw: the time it waited, if it did, is
+    /// added to [`SharedRandom::reader_draw_wait`].
+    fn wait_for_draw(&self, at_least: u64) -> MutexGuard<'_, RunState> {
+        let mut state = self.lock();
+        if state.finished < at_least && !self.is_stopped() {
+            let start = Instant::now();
+            while state.finished < at_least && !self.is_stopped() {
+                state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+            state.draw_wait += start.elapsed();
+        }
+        state
+    }
+
+    /// How long the reader's draws have waited for the ordered stage ([`RngMode::Barrier`]).
+    pub fn reader_draw_wait(&self) -> Duration {
+        self.lock().draw_wait
     }
 
     /// Waits until fewer than `window` regions are with the workers, then counts one more; false
@@ -196,7 +227,7 @@ pub struct ReaderRandom<'a> {
 impl RunRandom for ReaderRandom<'_> {
     fn next_int_bounded(&mut self, bound: i32) -> i32 {
         let mut state = match self.shared.mode {
-            RngMode::Barrier => self.shared.wait_finished(self.handed_out.get()),
+            RngMode::Barrier => self.shared.wait_for_draw(self.handed_out.get()),
             RngMode::ReaderOnly => self.shared.lock(),
         };
         state.rng.next_int_bounded(bound)
@@ -237,14 +268,35 @@ impl Drop for RngTurn<'_> {
     }
 }
 
-/// Stops the shared generator when dropped, so a panic on the calling thread also wakes the
-/// reader before the scope joins it.
-struct StopOnDrop<'a>(&'a SharedRandom);
+/// The workers' queue: region jobs, numbered in region order.
+type Jobs = WorkQueue<(u64, AssemblyRegion)>;
+
+/// Stops the shared generator and the workers' queue when dropped, so a panic on the calling
+/// thread also wakes the reader and the workers before the scope joins them.
+struct StopOnDrop<'a> {
+    shared: &'a SharedRandom,
+    queue: &'a Jobs,
+}
 
 impl Drop for StopOnDrop<'_> {
     fn drop(&mut self) {
-        self.0.stop();
+        self.shared.stop();
+        self.queue.stop();
     }
+}
+
+/// What the threads of a [`run_ordered`] run did, beyond the traversal (`RGATK_HC_STATS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    /// Regions whose units were shared with the helpers ([`crate::help::run_chunks`]).
+    pub regions_shared: u64,
+    /// Their units.
+    pub units: u64,
+    /// The units run by a worker other than the region's.
+    pub units_by_helpers: u64,
+    /// How long the reader's downsampler draws waited for the ordered stage (always zero in
+    /// [`RngMode::ReaderOnly`]).
+    pub reader_wait: Duration,
 }
 
 /// Why [`run_ordered`] stopped early: an error, or the panic of the region whose turn came.
@@ -289,17 +341,20 @@ pub fn total_window(_threads: Threads) -> u64 {
 /// The traversal `read` on a reader thread, `work` (the region stage) on `threads` worker
 /// threads, and `ordered` (the ordered stage and the output) on the calling thread in region
 /// order, with `rng` as the run's one generator, drawn from as `mode` says (see the module
-/// documentation). Returns the traversal's statistics and the generator after the run.
+/// documentation). Returns the traversal's statistics, the generator after the run and what the
+/// threads did.
 ///
 /// `read` gets the reader's [`RunRandom`] and the sink to hand regions to (it is
 /// `find_regions`); `ordered` gets each region's result with its [`RngTurn`]. `bypass` is called
 /// on the reader for each region: `Some(result)` for a region whose `work` result is known
 /// without working (it must equal what `work` would return), which then goes to `ordered`
-/// without a worker. At most [`pool_window`] regions are with the workers and at most
-/// [`total_window`] are handed out but not yet through `ordered`. The first error in region
-/// order wins (an error of the traversal comes after every region handed out before it); a
-/// panic on the reader or a worker is raised again on the calling thread when its turn comes,
-/// and dropped if an earlier error ends the run first. `cancel` is polled (`Interrupted`).
+/// without a worker. `work` gets the region and the [`Helpers`] of the run's workers, with which
+/// it may share its units ([`crate::help::run_chunks`]). At most [`pool_window`] regions are
+/// with the workers and at most [`total_window`] are handed out but not yet through `ordered`.
+/// The first error in region order wins (an error of the traversal comes after every region
+/// handed out before it); a panic on the reader or a worker is raised again on the calling
+/// thread when its turn comes, and dropped if an earlier error ends the run first. `cancel` is
+/// polled (`Interrupted`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_ordered<R, Read, Bypass, Work, Ordered>(
     threads: Threads,
@@ -310,25 +365,26 @@ pub fn run_ordered<R, Read, Bypass, Work, Ordered>(
     bypass: Bypass,
     work: Work,
     mut ordered: Ordered,
-) -> Result<(RegionRunStats, JavaRandom), HcError>
+) -> Result<(RegionRunStats, JavaRandom, PoolStats), HcError>
 where
     R: Send,
     Read: FnOnce(&mut dyn RunRandom, &mut RegionSink<'_>) -> Result<RegionRunStats, HcError> + Send,
     Bypass: Fn(&AssemblyRegion) -> Option<R> + Send,
-    Work: Fn(&AssemblyRegion) -> Result<R, HcError> + Sync,
+    Work: Fn(&AssemblyRegion, &Helpers<'_>) -> Result<R, HcError> + Sync,
     Ordered: FnMut(R, RngTurn<'_>) -> Result<(), HcError>,
 {
     let window = pool_window(threads);
     let total = total_window(threads);
     let shared = SharedRandom::with_mode(rng, mode);
     let shared = &shared;
+    let queue = Jobs::new();
+    let queue = &queue;
     let work = &work;
     let result = std::thread::scope(|scope| {
-        let (job_tx, job_rx) = mpsc::sync_channel::<(u64, AssemblyRegion)>(window);
-        let job_rx = Arc::new(Mutex::new(job_rx));
         let (done_tx, done_rx) = mpsc::channel::<(u64, Slot<R>)>();
-        // Declared last, dropped first: stops the generator before anything else goes.
-        let stop_on_drop = StopOnDrop(shared);
+        // Declared last, dropped first: stops the generator and the queue before anything else
+        // goes.
+        let stop_on_drop = StopOnDrop { shared, queue };
 
         let reader_done = done_tx.clone();
         scope.spawn(move || {
@@ -355,21 +411,21 @@ where
                         handed_out.set(index + 1);
                         return Ok(());
                     }
-                    // Room with the workers: freed when a worker is done with a region. The job
-                    // channel holds at most that many, so the send does not block.
+                    // Room with the workers: freed when a worker is done with a region.
                     if !shared.enter_pool(window) {
                         return Err(HcError::Interrupted);
                     }
-                    job_tx
-                        .send((index, region))
-                        .map_err(|_| HcError::Interrupted)?;
+                    if !queue.push((index, region)) {
+                        shared.leave_pool();
+                        return Err(HcError::Interrupted);
+                    }
                     handed_out.set(index + 1);
                     Ok(())
                 };
                 catch_quietly(|| read(&mut handle, &mut sink))
             };
-            // No more regions: the workers end once they have taken the ones sent.
-            drop(job_tx);
+            // No more regions: the workers end once every region is done.
+            queue.close();
             let slot = match outcome {
                 Ok(end) => Slot::End(end),
                 Err(panic) => Slot::Panicked(panic),
@@ -378,25 +434,28 @@ where
         });
         for _ in 0..threads.get() {
             let done_tx = done_tx.clone();
-            let job_rx = Arc::clone(&job_rx);
-            scope.spawn(move || loop {
-                let job = job_rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                let Ok((index, region)) = job else {
-                    break;
-                };
-                if shared.is_stopped() {
-                    break;
-                }
-                // A panic is handed on as the region's outcome: raised if its turn comes,
-                // dropped if the run stops before.
-                let slot = match catch_quietly(|| work(&region)) {
-                    Ok(r) => Slot::Done(r),
-                    Err(panic) => Slot::Panicked(panic),
-                };
-                drop(region);
-                shared.leave_pool();
-                if done_tx.send((index, slot)).is_err() {
-                    break;
+            scope.spawn(move || {
+                let helpers = queue.helpers();
+                while let Some(next) = queue.next() {
+                    let (index, region) = match next {
+                        Next::Help(task) => {
+                            queue.help(&*task);
+                            continue;
+                        }
+                        Next::Job(job) => job,
+                    };
+                    // A panic is handed on as the region's outcome: raised if its turn comes,
+                    // dropped if the run stops before.
+                    let slot = match catch_quietly(|| work(&region, &helpers)) {
+                        Ok(r) => Slot::Done(r),
+                        Err(panic) => Slot::Panicked(panic),
+                    };
+                    drop(region);
+                    queue.job_done();
+                    shared.leave_pool();
+                    if done_tx.send((index, slot)).is_err() {
+                        break;
+                    }
                 }
             });
         }
@@ -441,16 +500,25 @@ where
                 }
             }
         };
-        // Stops the reader (no waits, no takers for its regions; it ends at its next region,
-        // which ends the workers) and the workers (nobody takes their results); the scope joins
-        // them. Results of regions worked on ahead, panics included, are dropped.
+        // Stops the reader (no waits, no takers for its regions; it ends at its next region) and
+        // the workers (the regions not taken are dropped, no more units are claimed, a waiting
+        // worker ends, a busy one once its region or unit is done; nobody takes their results);
+        // the scope joins them. Results of regions worked on ahead, panics included, are
+        // dropped.
         drop(stop_on_drop);
         drop(done_rx);
         drop(pending);
         result
     });
+    let counts = queue.counts();
+    let pool = PoolStats {
+        regions_shared: counts.regions_shared,
+        units: counts.units,
+        units_by_helpers: counts.units_by_helpers,
+        reader_wait: shared.reader_draw_wait(),
+    };
     match result {
-        Ok(stats) => Ok((stats, shared_into_rng(shared))),
+        Ok(stats) => Ok((stats, shared_into_rng(shared), pool)),
         Err(Stop::Error(e)) => Err(e),
         Err(Stop::Panic(panic)) => panic.resume(),
     }
@@ -538,6 +606,32 @@ mod tests {
         assert_eq!(shared.finished(), 1);
         let drew = catch_quietly(|| shared.turn(1).draw(|rng| rng.next_gaussian()));
         assert!(drew.is_err(), "a reader-only turn drew");
+    }
+
+    /// A reader's draw that waits for the ordered stage adds its wait to the reader's draw wait;
+    /// a draw that need not wait, or one in reader-only mode, adds nothing.
+    #[test]
+    fn the_reader_draw_wait_is_timed() {
+        let shared = SharedRandom::new(JavaRandom::new(7));
+        shared.reader(&Cell::new(0)).next_int_bounded(10);
+        assert_eq!(shared.reader_draw_wait(), Duration::ZERO);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(shared.turn(0));
+            });
+            // Region 0 is handed out: this draw waits for the ordered stage to finish it.
+            shared.reader(&Cell::new(1)).next_int_bounded(10);
+        });
+        let waited = shared.reader_draw_wait();
+        assert!(
+            waited > Duration::ZERO && waited <= start.elapsed(),
+            "{waited:?}"
+        );
+        let only = SharedRandom::with_mode(JavaRandom::new(7), RngMode::ReaderOnly);
+        only.reader(&Cell::new(5)).next_int_bounded(10);
+        assert_eq!(only.reader_draw_wait(), Duration::ZERO);
     }
 
     /// Stopping the run wakes a waiting draw.

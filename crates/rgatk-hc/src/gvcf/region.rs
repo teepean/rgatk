@@ -58,7 +58,7 @@ use noodles::sam;
 use super::{GvcfItem, PlVec, RefSite};
 use crate::call_region::{
     finish_event, finish_genotyped_events, genotype_trimmed_region, AnnotationOptions,
-    FinishedCall, GenotypedRegion, PendingRecord,
+    FinishedCall, GenotypedRegion, PendingRecord, RegionContext,
 };
 use crate::calling::CallingMode;
 use crate::error::HcError;
@@ -284,6 +284,17 @@ pub fn call_region_gvcf(
     ploidy: usize,
     options: AnnotationOptions,
 ) -> Result<GvcfRegionOutput, HcError> {
+    call_region_gvcf_with(region, header, ploidy, options, &RegionContext::serial())
+}
+
+/// [`call_region_gvcf`] in the context `ctx` (the run's helpers): the same output.
+pub fn call_region_gvcf_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ploidy: usize,
+    options: AnnotationOptions,
+    ctx: &RegionContext<'_>,
+) -> Result<GvcfRegionOutput, HcError> {
     if region.reads.is_empty() {
         // Not active, or no reads here: referenceModelForNoVariation(region, true) over no reads.
         return Ok(no_read_output(region, ploidy));
@@ -299,7 +310,7 @@ pub fn call_region_gvcf(
         ));
     };
     if let Some(t) = ra.trimmed.take_if(|t| t.reaches_genotyping) {
-        return call_genotyped_region(region, ra, t, ploidy, options);
+        return call_genotyped_region(region, ra, t, ploidy, options, ctx);
     }
     // Trimming found no variation; or no variation / no reads after the filters
     // (referenceModelForNoVariation(region, false): the region was finalised by assembleReads).
@@ -317,6 +328,7 @@ fn call_genotyped_region(
     t: TrimmedAssembly,
     ploidy: usize,
     options: AnnotationOptions,
+    ctx: &RegionContext<'_>,
 ) -> Result<GvcfRegionOutput, HcError> {
     // realigned: changeEvidence(realignReadsToTheirBestHaplotype(...)), the genotyping
     // likelihoods' reads (without the poorly modelled ones) realigned; the variant span's
@@ -327,7 +339,7 @@ fn call_genotyped_region(
         failed,
         event_maps,
         ..
-    } = genotype_trimmed_region(region, &ra, &t, ploidy, CallingMode::Gvcf)?;
+    } = genotype_trimmed_region(region, &ra, &t, ploidy, CallingMode::Gvcf, ctx)?;
     let records = finish_genotyped_events(events, failed, ploidy, options)?.records;
     let variant_span = VariantSpan {
         contig: region.span.contig,

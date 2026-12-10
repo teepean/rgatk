@@ -22,6 +22,7 @@ pub mod genotyping;
 pub mod graph;
 pub mod gvcf;
 pub mod haplotype;
+pub mod help;
 pub mod intervals;
 pub mod likelihoods;
 pub mod output_stage;

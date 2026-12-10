@@ -37,12 +37,13 @@ use crate::events::EventMap;
 use crate::genotyping::{
     genotype_region_events_with_maps, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
 };
+use crate::help::Helpers;
 use crate::likelihoods::AlleleLikelihoods;
 use crate::output_stage::{
     default_annotator, deletion_sizes, make_annotated_call, Annotator, OutputStage,
     UpstreamDeletions,
 };
-use crate::read_likelihood_engine::compute_read_likelihoods;
+use crate::read_likelihood_engine::{compute_read_likelihoods_with, LikelihoodSplit};
 use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
 use crate::region_assembly::{assemble_region, RegionAssembly, TrimmedAssembly};
@@ -102,6 +103,25 @@ pub fn region_stage_is_empty(region: &AssemblyRegion) -> bool {
     !region.span.active || region.reads.is_empty()
 }
 
+/// How a region stage computes, beyond its region: the run's idle workers that may help with
+/// the read likelihoods, and where those are split into units for them. Neither changes a
+/// result.
+#[derive(Clone, Copy, Debug)]
+pub struct RegionContext<'a> {
+    pub helpers: Helpers<'a>,
+    pub split: LikelihoodSplit,
+}
+
+impl RegionContext<'static> {
+    /// No helpers, the default split: everything on the calling thread.
+    pub fn serial() -> Self {
+        RegionContext {
+            helpers: Helpers::none(),
+            split: LikelihoodSplit::default(),
+        }
+    }
+}
+
 /// The region stage of `callRegion`. Empty when the region is inactive or has no reads, when
 /// trimming finds no variation, or when no reads reach genotyping (GATK returns its reference
 /// model there, which normal mode drops). `header` is the reads header (its read groups give the
@@ -112,6 +132,17 @@ pub fn call_region(
     header: &sam::Header,
     ploidy: usize,
     options: AnnotationOptions,
+) -> Result<RegionCalls, HcError> {
+    call_region_with(region, header, ploidy, options, &RegionContext::serial())
+}
+
+/// [`call_region`] in the context `ctx` (the run's helpers): the same result.
+pub fn call_region_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ploidy: usize,
+    options: AnnotationOptions,
+    ctx: &RegionContext<'_>,
 ) -> Result<RegionCalls, HcError> {
     if region_stage_is_empty(region) {
         return Ok(RegionCalls::default());
@@ -126,7 +157,7 @@ pub fn call_region(
         return Ok(RegionCalls::default());
     }
     let GenotypedRegion { events, failed, .. } =
-        genotype_trimmed_region(region, &ra, t, ploidy, CallingMode::Normal)?;
+        genotype_trimmed_region(region, &ra, t, ploidy, CallingMode::Normal, ctx)?;
     finish_genotyped_events(events, failed, ploidy, options)
 }
 
@@ -169,15 +200,18 @@ pub struct GenotypedRegion {
 /// `t` (of `ra`, the assembly of `region`) reaches genotyping, in either mode: the read
 /// likelihoods of the trimmed haplotypes, the reads realigned to their best haplotype, the
 /// per-event genotype likelihoods (`assignGenotypeLikelihoods` up to `calculateGenotypes`). An
-/// event off the region's contig is an error.
+/// event off the region's contig is an error. The read likelihoods are computed with `ctx`'s
+/// helpers.
 pub fn genotype_trimmed_region(
     region: &AssemblyRegion,
     ra: &RegionAssembly,
     t: &TrimmedAssembly,
     ploidy: usize,
     mode: CallingMode,
+    ctx: &RegionContext<'_>,
 ) -> Result<GenotypedRegion, HcError> {
-    let likelihoods = compute_read_likelihoods(&t.haplotypes, &t.reads)?;
+    let likelihoods =
+        compute_read_likelihoods_with(&t.haplotypes, &t.reads, &ctx.helpers, ctx.split)?;
     let realigned = realign_reads_to_best_haplotype(
         &likelihoods,
         &t.haplotypes,
