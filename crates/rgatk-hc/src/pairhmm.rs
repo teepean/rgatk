@@ -106,11 +106,24 @@ const INSERTION_TO_INSERTION: usize = 3;
 const MATCH_TO_DELETION: usize = 4;
 const DELETION_TO_DELETION: usize = 5;
 
-/// The `LoglessPairHMM`. Holds only scratch buffers; every result is a pure function of the
-/// arguments of the call.
+/// The PairHMM inputs of one read, the type [`compute_likelihoods`] takes.
+pub use crate::read_likelihood_engine::HmmRead;
+
+/// What the matrix pass needs from one read position: the transitions of `qualToTransProbs`, the
+/// read base, and the two priors of `initializePriors`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Row {
+    tr: [f64; 6],
+    base: u8,
+    /// `qualToProb(q)`.
+    match_prior: f64,
+    /// `qualToErrorProb(q) / TRISTATE_CORRECTION`.
+    mismatch_prior: f64,
+}
+
+/// The six rolling rows of the scalar matrix pass.
 #[derive(Default)]
-pub struct PairHmm {
-    transition: Vec<[f64; 6]>,
+struct ScalarBufs {
     m_prev: Vec<f64>,
     i_prev: Vec<f64>,
     d_prev: Vec<f64>,
@@ -119,54 +132,165 @@ pub struct PairHmm {
     d_cur: Vec<f64>,
 }
 
-/// The PairHMM inputs of one processed read (GATK's quality-modified read and the
-/// `StandardPairHMMInputScoreImputator`'s penalties).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HmmRead {
-    pub bases: Vec<u8>,
-    /// The HMM base qualities (GATK's `HMMQuals` transient attribute).
-    pub quals: Vec<u8>,
-    pub ins_gop: Vec<u8>,
-    pub del_gop: Vec<u8>,
-    /// `constantGCP` for every base.
-    pub gcp: Vec<u8>,
-}
-
-/// The likelihood of every read given every haplotype, `out[r * H + h]` with
-/// `H = haplotypes.len()`. Pairs run in (read, haplotype) order, so the error returned is the
-/// first in that order. Every value equals the pairwise call's bit for bit.
-///
-/// # Panics
-/// Unless `out.len() == reads.len() * haplotypes.len()`.
-pub fn compute_likelihoods(
-    scratch: &mut PairHmm,
-    haplotypes: &[&[u8]],
-    reads: &[HmmRead],
-    out: &mut [f64],
-) -> Result<(), HcError> {
-    let h = haplotypes.len();
-    assert_eq!(
-        out.len(),
-        reads.len() * h,
-        "out must hold reads x haplotypes values"
-    );
-    for (r, read) in reads.iter().enumerate() {
-        for (a, hap) in haplotypes.iter().enumerate() {
-            out[r * h + a] = scratch.compute_read_likelihood_given_haplotype_log10(
-                hap,
-                &read.bases,
-                &read.quals,
-                &read.ins_gop,
-                &read.del_gop,
-                &read.gcp,
-            )?;
-        }
-    }
-    Ok(())
+/// The `LoglessPairHMM`. Holds only scratch buffers; every result is a pure function of the
+/// arguments of the call.
+#[derive(Default)]
+pub struct PairHmm {
+    rows: Vec<Row>,
+    scalar: ScalarBufs,
+    lanes: lanes::LaneBufs,
 }
 
 fn err(msg: String) -> HcError {
     HcError::PairHmm(msg)
+}
+
+/// GATK's validation of one read's arrays (the lengths, then `qualToTransProbs`'s signed-byte
+/// checks per position), then the transitions and priors of every read position into `rows`.
+fn prepare_read(
+    read: &[u8],
+    quals: &[u8],
+    ins_gop: &[u8],
+    del_gop: &[u8],
+    gcp: &[u8],
+    rows: &mut Vec<Row>,
+) -> Result<(), HcError> {
+    let n = read.len();
+    for (what, len) in [
+        ("read quals", quals.len()),
+        ("read insertion quals", ins_gop.len()),
+        ("read deletion quals", del_gop.len()),
+        ("overall GCP", gcp.len()),
+    ] {
+        if len != n {
+            let msg = match what {
+                "read quals" => "Read bases and read quals aren't the same size",
+                "overall GCP" => "Read bases and overall GCP aren't the same size",
+                "read insertion quals" => {
+                    "Read bases and read insertion quals aren't the same size"
+                }
+                _ => "Read bases and read deletion quals aren't the same size",
+            };
+            return Err(err(format!("{msg}: {n} vs {len}")));
+        }
+    }
+    let t = tables();
+
+    // PairHMMModel.qualToTransProbs (signed-byte checks, in GATK's order per read position)
+    rows.clear();
+    for i in 0..n {
+        let (ins, del, g) = (ins_gop[i], del_gop[i], gcp[i]);
+        if (ins as i8) < 0 {
+            return Err(err(format!(
+                "insert quality cannot less than 0: {}",
+                ins as i8
+            )));
+        }
+        if (del as i8) < 0 {
+            return Err(err(format!(
+                "deletion quality cannot be less than 0: {}",
+                del as i8
+            )));
+        }
+        if (g as i8) < 0 {
+            return Err(err(format!("gcp cannot be less than 0: {}", g as i8)));
+        }
+        let mut tr = [0.0; 6];
+        tr[MATCH_TO_MATCH] = match_to_match_prob(ins as u32, del as u32);
+        tr[MATCH_TO_INSERTION] = t.err[ins as usize];
+        tr[MATCH_TO_DELETION] = t.err[del as usize];
+        tr[INDEL_TO_MATCH] = t.prob[g as usize];
+        tr[INSERTION_TO_INSERTION] = t.err[g as usize];
+        tr[DELETION_TO_DELETION] = tr[INSERTION_TO_INSERTION];
+        rows.push(Row {
+            tr,
+            base: read[i],
+            ..Row::default()
+        });
+    }
+    // initializePriors, after all the transitions (a quality of 255 panics only once the
+    // signed-byte checks have passed, as in GATK, where the priors come second)
+    for (row, &q) in rows.iter_mut().zip(quals) {
+        row.match_prior = t.prob[q as usize];
+        row.mismatch_prior = t.err[q as usize] / TRISTATE_CORRECTION;
+    }
+    Ok(())
+}
+
+/// `LoglessPairHMM.subComputeReadLikelihoodGivenHaplotypeLog10`'s matrix pass and
+/// `finalSumProbabilities` for one haplotype, on prepared rows.
+fn scalar_sum(rows: &[Row], hap: &[u8], b: &mut ScalarBufs) -> f64 {
+    let h = hap.len();
+    let w = h + 1;
+    for v in [
+        &mut b.m_prev,
+        &mut b.i_prev,
+        &mut b.d_prev,
+        &mut b.m_cur,
+        &mut b.i_cur,
+        &mut b.d_cur,
+    ] {
+        v.clear();
+        v.resize(w, 0.0);
+    }
+    // Row 0: deletionMatrix[0][j] = INITIAL_CONDITION / haplotypeBases.length for all j;
+    // matchMatrix[0] and insertionMatrix[0] stay zero.
+    let initial_value = INITIAL_CONDITION / h as f64;
+    b.d_prev.fill(initial_value);
+
+    for row in rows {
+        let tr = row.tr;
+        let x = row.base;
+        // column 0 of every matrix is never written: zero
+        b.m_cur[0] = 0.0;
+        b.i_cur[0] = 0.0;
+        b.d_cur[0] = 0.0;
+        for j in 1..w {
+            let y = hap[j - 1];
+            // initializePriors: x == y || x == 'N' || y == 'N' ? qualToProb : qualToErrorProb / 3.0
+            let prior = if x == y || x == b'N' || y == b'N' {
+                row.match_prior
+            } else {
+                row.mismatch_prior
+            };
+            let m = prior
+                * (b.m_prev[j - 1] * tr[MATCH_TO_MATCH]
+                    + b.i_prev[j - 1] * tr[INDEL_TO_MATCH]
+                    + b.d_prev[j - 1] * tr[INDEL_TO_MATCH]);
+            b.m_cur[j] = m;
+            b.i_cur[j] =
+                b.m_prev[j] * tr[MATCH_TO_INSERTION] + b.i_prev[j] * tr[INSERTION_TO_INSERTION];
+            b.d_cur[j] =
+                b.m_cur[j - 1] * tr[MATCH_TO_DELETION] + b.d_cur[j - 1] * tr[DELETION_TO_DELETION];
+        }
+        std::mem::swap(&mut b.m_prev, &mut b.m_cur);
+        std::mem::swap(&mut b.i_prev, &mut b.i_cur);
+        std::mem::swap(&mut b.d_prev, &mut b.d_cur);
+    }
+
+    // after the last swap the final row is in *_prev
+    let mut final_sum = 0.0;
+    for j in 1..w {
+        final_sum += b.m_prev[j] + b.i_prev[j];
+    }
+    final_sum
+}
+
+/// `Math.log10(finalSum) - INITIAL_CONDITION_LOG10` and GATK's check of the result (`<= 0`;
+/// `-Infinity` is valid).
+fn finish(sum: f64, hap: &[u8], read: &[u8]) -> Result<f64, HcError> {
+    let result = jmath::log10(sum) - INITIAL_CONDITION_LOG10;
+    // Utils.validate(result <= 0.0 ...), then isValidLog10Probability (result <= 0.0)
+    if result.is_nan() || result > 0.0 {
+        return Err(err(format!(
+            "PairHMM Log Probability cannot be greater than 0: haplotype: {}, read: {}, \
+             result: {}, PairHMM: LoglessPairHMM",
+            String::from_utf8_lossy(hap),
+            String::from_utf8_lossy(read),
+            jformat::format_fixed(result, 6)
+        )));
+    }
+    Ok(result)
 }
 
 impl PairHmm {
@@ -187,18 +311,7 @@ impl PairHmm {
         gcp: &[u8],
     ) -> Result<f64, HcError> {
         let sum = self.final_sum_probabilities(hap, read, quals, ins_gop, del_gop, gcp)?;
-        let result = jmath::log10(sum) - INITIAL_CONDITION_LOG10;
-        // Utils.validate(result <= 0.0 ...), then isValidLog10Probability (result <= 0.0)
-        if result.is_nan() || result > 0.0 {
-            return Err(err(format!(
-                "PairHMM Log Probability cannot be greater than 0: haplotype: {}, read: {}, \
-                 result: {}, PairHMM: LoglessPairHMM",
-                String::from_utf8_lossy(hap),
-                String::from_utf8_lossy(read),
-                jformat::format_fixed(result, 6)
-            )));
-        }
-        Ok(result)
+        finish(sum, hap, read)
     }
 
     /// The probability sum before `Math.log10` (`finalSumProbabilities`), after the same input
@@ -212,112 +325,124 @@ impl PairHmm {
         del_gop: &[u8],
         gcp: &[u8],
     ) -> Result<f64, HcError> {
-        let n = read.len();
-        for (what, len) in [
-            ("read quals", quals.len()),
-            ("read insertion quals", ins_gop.len()),
-            ("read deletion quals", del_gop.len()),
-            ("overall GCP", gcp.len()),
-        ] {
-            if len != n {
-                let msg = match what {
-                    "read quals" => "Read bases and read quals aren't the same size",
-                    "overall GCP" => "Read bases and overall GCP aren't the same size",
-                    "read insertion quals" => {
-                        "Read bases and read insertion quals aren't the same size"
-                    }
-                    _ => "Read bases and read deletion quals aren't the same size",
-                };
-                return Err(err(format!("{msg}: {n} vs {len}")));
-            }
-        }
-        let t = tables();
-
-        // PairHMMModel.qualToTransProbs (signed-byte checks, in GATK's order per read position)
-        self.transition.clear();
-        for i in 0..n {
-            let (ins, del, g) = (ins_gop[i], del_gop[i], gcp[i]);
-            if (ins as i8) < 0 {
-                return Err(err(format!(
-                    "insert quality cannot less than 0: {}",
-                    ins as i8
-                )));
-            }
-            if (del as i8) < 0 {
-                return Err(err(format!(
-                    "deletion quality cannot be less than 0: {}",
-                    del as i8
-                )));
-            }
-            if (g as i8) < 0 {
-                return Err(err(format!("gcp cannot be less than 0: {}", g as i8)));
-            }
-            let mut row = [0.0; 6];
-            row[MATCH_TO_MATCH] = match_to_match_prob(ins as u32, del as u32);
-            row[MATCH_TO_INSERTION] = t.err[ins as usize];
-            row[MATCH_TO_DELETION] = t.err[del as usize];
-            row[INDEL_TO_MATCH] = t.prob[g as usize];
-            row[INSERTION_TO_INSERTION] = t.err[g as usize];
-            row[DELETION_TO_DELETION] = row[INSERTION_TO_INSERTION];
-            self.transition.push(row);
-        }
-
-        let h = hap.len();
-        let w = h + 1;
-        for v in [
-            &mut self.m_prev,
-            &mut self.i_prev,
-            &mut self.d_prev,
-            &mut self.m_cur,
-            &mut self.i_cur,
-            &mut self.d_cur,
-        ] {
-            v.clear();
-            v.resize(w, 0.0);
-        }
-        // Row 0: deletionMatrix[0][j] = INITIAL_CONDITION / haplotypeBases.length for all j;
-        // matchMatrix[0] and insertionMatrix[0] stay zero.
-        let initial_value = INITIAL_CONDITION / h as f64;
-        self.d_prev.fill(initial_value);
-
-        for i in 1..=n {
-            let tr = self.transition[i - 1];
-            let x = read[i - 1];
-            let q = quals[i - 1] as usize;
-            // initializePriors: x == y || x == 'N' || y == 'N' ? qualToProb : qualToErrorProb / 3.0
-            let match_prior = t.prob[q];
-            let mismatch_prior = t.err[q] / TRISTATE_CORRECTION;
-            // column 0 of every matrix is never written: zero
-            self.m_cur[0] = 0.0;
-            self.i_cur[0] = 0.0;
-            self.d_cur[0] = 0.0;
-            for j in 1..w {
-                let y = hap[j - 1];
-                let prior = if x == y || x == b'N' || y == b'N' {
-                    match_prior
-                } else {
-                    mismatch_prior
-                };
-                let m = prior
-                    * (self.m_prev[j - 1] * tr[MATCH_TO_MATCH]
-                        + self.i_prev[j - 1] * tr[INDEL_TO_MATCH]
-                        + self.d_prev[j - 1] * tr[INDEL_TO_MATCH]);
-                self.m_cur[j] = m;
-                self.i_cur[j] = self.m_prev[j] * tr[MATCH_TO_INSERTION]
-                    + self.i_prev[j] * tr[INSERTION_TO_INSERTION];
-                self.d_cur[j] = self.m_cur[j - 1] * tr[MATCH_TO_DELETION]
-                    + self.d_cur[j - 1] * tr[DELETION_TO_DELETION];
-            }
-            std::mem::swap(&mut self.m_prev, &mut self.m_cur);
-            std::mem::swap(&mut self.i_prev, &mut self.i_cur);
-            std::mem::swap(&mut self.d_prev, &mut self.d_cur);
-        }
-
-        // after the last swap the final row is in *_prev
-        let mut final_sum = 0.0;
-        for j in 1..w {
-            final_sum += self.m_prev[j] + self.i_prev[j];
-        }
-        Ok(final_sum)
+        prepare_read(read, quals, ins_gop, del_gop, gcp, &mut self.rows)?;
+        Ok(scalar_sum(&self.rows, hap, &mut self.scalar))
     }
 }
+
+/// A PairHMM kernel: the scalar loop, or the lanes kernel at one instruction-set level. Every
+/// level gives the same bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Scalar,
+    /// x86-64 baseline (SSE2).
+    Sse2,
+    Avx2,
+    Avx512,
+    /// aarch64 baseline (NEON).
+    Neon,
+}
+
+/// The levels this CPU can run, worst first (detected once); the last is the one
+/// [`compute_likelihoods`] uses.
+#[doc(hidden)]
+pub fn available_levels() -> &'static [Level] {
+    static V: OnceLock<Vec<Level>> = OnceLock::new();
+    V.get_or_init(|| {
+        #[allow(unused_mut)]
+        let mut v = vec![Level::Scalar];
+        #[cfg(target_arch = "x86_64")]
+        {
+            v.push(Level::Sse2);
+            if std::arch::is_x86_feature_detected!("avx2") {
+                v.push(Level::Avx2);
+            }
+            if std::arch::is_x86_feature_detected!("avx512f") {
+                v.push(Level::Avx512);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        v.push(Level::Neon);
+        v
+    })
+}
+
+/// The level [`compute_likelihoods`] uses: the best one this CPU has.
+#[doc(hidden)]
+pub fn default_level() -> Level {
+    *available_levels()
+        .last()
+        .expect("Scalar is always available")
+}
+
+/// `PairHMM.computeLog10Likelihoods`: the log10 likelihood of every read given every haplotype,
+/// into `out[r * haplotypes.len() + h]`. Reads are validated and results checked in (read,
+/// haplotype) order, so the error returned is the first one GATK's loop would throw; what `out`
+/// holds after an error is unspecified. With no haplotypes nothing is validated.
+///
+/// # Panics
+///
+/// If `out.len() != reads.len() * haplotypes.len()`, or for a base quality of 255.
+pub fn compute_likelihoods(
+    scratch: &mut PairHmm,
+    haplotypes: &[&[u8]],
+    reads: &[HmmRead],
+    out: &mut [f64],
+) -> Result<(), HcError> {
+    compute_likelihoods_at(default_level(), scratch, haplotypes, reads, out)
+}
+
+/// [`compute_likelihoods`] with a forced kernel level (tests and timing).
+///
+/// # Panics
+///
+/// As [`compute_likelihoods`], and if `level` is not in [`available_levels`].
+#[doc(hidden)]
+pub fn compute_likelihoods_at(
+    level: Level,
+    scratch: &mut PairHmm,
+    haplotypes: &[&[u8]],
+    reads: &[HmmRead],
+    out: &mut [f64],
+) -> Result<(), HcError> {
+    assert!(
+        available_levels().contains(&level),
+        "PairHMM level {level:?} is not available on this CPU"
+    );
+    let nh = haplotypes.len();
+    assert_eq!(
+        out.len(),
+        reads.len() * nh,
+        "compute_likelihoods: out must hold reads × haplotypes values"
+    );
+    if nh == 0 {
+        return Ok(());
+    }
+    match level {
+        Level::Scalar => {
+            for (read, row_out) in reads.iter().zip(out.chunks_exact_mut(nh)) {
+                prepare_read(
+                    &read.bases,
+                    &read.quals,
+                    &read.ins_gop,
+                    &read.del_gop,
+                    &read.gcp,
+                    &mut scratch.rows,
+                )?;
+                for (hap, o) in haplotypes.iter().zip(row_out.iter_mut()) {
+                    *o = finish(
+                        scalar_sum(&scratch.rows, hap, &mut scratch.scalar),
+                        hap,
+                        &read.bases,
+                    )?;
+                }
+            }
+            Ok(())
+        }
+        // SAFETY (all lanes levels): `level` is in `available_levels()` (asserted above), which
+        // lists a level only when this CPU has its instruction set.
+        _ => unsafe { lanes::compute(level, scratch, haplotypes, reads, out) },
+    }
+}
+
+mod lanes;
