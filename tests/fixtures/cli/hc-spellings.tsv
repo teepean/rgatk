@@ -56,7 +56,33 @@ hmm_threads_bad	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--native-pair-hmm-threads	x
 progress_bad	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--seconds-between-progress-updates	soon
 tmp_dir_missing	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--tmp-dir	{DIR}/missing
 defaults_accepted	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-ERC	NONE	--max-reads-per-alignment-start	50	-mbq	10	--min-pruning	2	--flow-mode	NONE	--dbsnp	null	--smith-waterman	FASTEST_AVAILABLE	--pcr-indel-model	CONSERVATIVE	-stand-call-conf	30	--indel-heterozygosity	1.25E-4	--minimum-mapping-quality	20	--output-mode	EMIT_VARIANTS_ONLY	--bam-output	null
-erc_gvcf	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-ERC	GVCF
+erc_gvcf	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF
+erc_long_gvcf	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	--emit-ref-confidence	GVCF
+erc_double_dash_short	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	--ERC	GVCF
+erc_equals	ext:erc_gvcf	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	--emit-ref-confidence=GVCF
+erc_lowercase	fail	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	gvcf
+gvcf_gz	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTGGZ}	-ERC	GVCF
+gvcf_plain_vcf_name	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUT}	-ERC	GVCF
+gqb_short	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	10	-GQB	20	-GQB	30	-GQB	60
+gqb_long	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--gvcf-gq-bands	10	--gvcf-gq-bands	20	--gvcf-gq-bands	30	--gvcf-gq-bands	60
+gqb_null_clears	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	5	-GQB	null	-GQB	10	-GQB	20	-GQB	30	-GQB	60
+gqb_before_erc	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-GQB	10	-GQB	20	-GQB	30	-GQB	60	-ERC	GVCF
+gqb_null_only	fail	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	null
+gqb_values_then_null	fail	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	10	-GQB	null
+gqb_malformed	fail	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	30	-GQB	20
+gqb_not_integer	fail	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	2.5
+gqb_without_erc	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	-GQB	0
+floor_blocks	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-GQB	10	-GQB	20	-GQB	30	-GQB	60	--floor-blocks
+floor_blocks_true	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--floor-blocks	true
+floor_without_erc	fail	-R	{REF}	-I	{BAM}	-O	{OUT}	--floor-blocks
+floor_false_without_erc	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--floor-blocks	false
+gvcf_ploidy1	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	-ploidy	1
+gvcf_ploidy3	usage	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--sample-ploidy	3
+gvcf_dont_genotype	fail	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--dont-genotype
+gvcf_flow_mode	usage	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--flow-mode	STANDARD
+gvcf_defaults_accepted	ok	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--indel-size-to-eliminate-in-ref-model	10	--reference-model-deletion-quality	30	--floor-blocks	false
+gvcf_indel_size	usage	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--indel-size-to-eliminate-in-ref-model	5
+gvcf_wgse	ok	-R	{GVCF_REF}	-I	{GVCF_CRAM}	--read-index	{GVCF_CRAI}	-O	{OUTGGZ}	--tmp-dir	{TMP}	--sample-ploidy	2	-L	{GVCF_BED}	-ERC	GVCF	-GQB	10	-GQB	20	-GQB	30	-GQB	60
 erc_long	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--emit-ref-confidence	BP_RESOLUTION
 flow_mode	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-mode	STANDARD
 bamout	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-bamout	{DIR}/haps.bam

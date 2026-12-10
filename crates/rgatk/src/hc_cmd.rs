@@ -1,9 +1,11 @@
-// Ported from GATK 4.6.2.0 GATKReadFilterPluginDescriptor.java, GATKAnnotationPluginDescriptor.java
-// and CommandLineProgram.java (plugin argument checks, BadTempDir) (Copyright Broad Institute,
-// Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by
-// rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GATKReadFilterPluginDescriptor.java, GATKAnnotationPluginDescriptor.java,
+// CommandLineProgram.java (plugin argument checks, BadTempDir) and HaplotypeCallerEngine.java
+// (validateAndInitializeArgs: the --floor-blocks error) (Copyright Broad Institute, Inc.; Apache
+// License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk
+// contributors, 2026.
 
-//! `rgatk HaplotypeCaller`: GATK's options for germline calling in normal (VCF) mode.
+//! `rgatk HaplotypeCaller`: GATK's options for germline calling in normal (VCF) mode and in
+//! `-ERC GVCF` mode.
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -11,8 +13,10 @@ use clap::ArgAction;
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
+use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
 use rgatk_hc::{run_haplotype_caller, HcError, HcRunConfig};
 
+use crate::cli_compat::ListsGiven;
 use crate::signals::{install_cancel_handler, EXIT_INTERRUPTED};
 
 const PREFIX: &str = "rgatk HaplotypeCaller";
@@ -93,6 +97,19 @@ fn stringency(s: &str) -> Result<String, String> {
     }
 }
 
+/// `--emit-ref-confidence`: GATK's `ReferenceConfidenceMode` values (case sensitive, as Barclay
+/// converts enums); `BP_RESOLUTION` is not reproduced. True for `GVCF`.
+fn parse_erc(s: &str) -> Result<bool, String> {
+    match s {
+        "NONE" => Ok(false),
+        "GVCF" => Ok(true),
+        "BP_RESOLUTION" => Err(format!(
+            "{SUPPORTS_ONLY} --emit-ref-confidence NONE or GVCF, not BP_RESOLUTION"
+        )),
+        _ => Err(format!("expected NONE, BP_RESOLUTION or GVCF, got {s:?}")),
+    }
+}
+
 /// `--RGATK_THREADS`: a positive number of threads.
 fn parse_threads(s: &str) -> Result<Threads, String> {
     s.parse::<usize>()
@@ -102,7 +119,7 @@ fn parse_threads(s: &str) -> Result<Threads, String> {
 }
 
 /// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.6.2.0
-/// HaplotypeCaller in normal mode: one sample, VCF output).
+/// HaplotypeCaller in normal mode: one sample, VCF or GVCF output).
 ///
 /// Every GATK HaplotypeCaller option is accepted with its GATK spelling (`--name value`, short
 /// names such as `-I`, `-ploidy`, `-AX`, `-OVI`, `-VS`) or from `--arguments_file`; options
@@ -140,6 +157,17 @@ pub struct HaplotypeCallerArgs {
     /// Write the ##GATKCommandLine and ##source header lines.
     #[arg(long = "add-output-vcf-command-line", action = ArgAction::Set, value_parser = parse_bool, default_value = "true")]
     add_output_vcf_command_line: bool,
+    /// NONE (a VCF of calls) or GVCF (calls and reference blocks banded by GQ; ploidy 1 or 2);
+    /// BP_RESOLUTION is refused. GATK short name -ERC.
+    #[arg(long = "emit-ref-confidence", action = ArgAction::Set, value_parser = parse_erc, default_value = "NONE")]
+    emit_ref_confidence: bool,
+    /// GVCF: an exclusive upper bound of a GQ band (repeatable, increasing, in [1, 100]); the
+    /// values given replace the default list 1..60, 70, 80, 90, 99. GATK short name -GQB.
+    #[arg(long = "gvcf-gq-bands", action = ArgAction::Append, value_parser = java_int)]
+    gvcf_gq_bands: Vec<i32>,
+    /// GVCF: write each block's band lower bound as its GQ (no PL or MIN_DP).
+    #[arg(long = "floor-blocks", action = ArgAction::Set, value_parser = parse_bool, default_value = "false")]
+    floor_blocks: bool,
 
     // No effect on the output: checked, then ignored.
     /// No effect; must be an existing directory with read/write access, as in GATK.
@@ -180,8 +208,9 @@ pub struct HaplotypeCallerArgs {
 const SUPPORTS_ONLY: &str = "rgatk HaplotypeCaller supports only";
 
 impl HaplotypeCallerArgs {
-    /// The run's configuration, or the usage message.
-    fn config(self, command_line: String) -> Result<HcRunConfig, String> {
+    /// The run's configuration, or the usage message. `lists_given`: the list options on the
+    /// command line (`-GQB` even only as `null`, which leaves the list empty).
+    fn config(self, command_line: String, lists_given: &ListsGiven) -> Result<HcRunConfig, String> {
         if self.input.len() != 1 {
             return Err(format!(
                 "{SUPPORTS_ONLY} one --input (got {})",
@@ -231,6 +260,30 @@ impl HaplotypeCallerArgs {
                 ));
             }
         }
+        // HaplotypeCallerEngine.validateAndInitializeArgs.
+        if self.floor_blocks && !self.emit_ref_confidence {
+            return Err(
+                "floor-blocks refers to GVCF blocks, so reference confidence mode \
+                 (emit-ref-confidence) must be specified."
+                    .to_string(),
+            );
+        }
+        if self.emit_ref_confidence && !(1..=2).contains(&self.sample_ploidy) {
+            return Err(format!(
+                "{SUPPORTS_ONLY} -ERC GVCF at --sample-ploidy 1 or 2 (got {})",
+                self.sample_ploidy
+            ));
+        }
+        // The bands are checked by the run, before any output (GATK's makeVCFWriter). A list
+        // given replaces the default, even when `null` left it empty (an error there).
+        let gvcf = self.emit_ref_confidence.then(|| GvcfOptions {
+            bands: if lists_given.contains("gvcf-gq-bands") {
+                self.gvcf_gq_bands
+            } else {
+                DEFAULT_GQ_BANDS.to_vec()
+            },
+            floor_blocks: self.floor_blocks,
+        });
         Ok(HcRunConfig {
             reference: self.reference,
             input: self.input[0].clone(),
@@ -241,18 +294,22 @@ impl HaplotypeCallerArgs {
             create_index: self.create_output_variant_index,
             annotations: AnnotationOptions {
                 exclude_qual_by_depth: !excluded.is_empty(),
+                ..Default::default()
             },
             command_line,
             add_output_vcf_command_line: self.add_output_vcf_command_line,
             threads: self.rgatk_threads.unwrap_or_else(Threads::available),
             cancel: CancelFlag::new(),
+            gvcf,
         })
     }
 }
 
 /// Runs the subcommand: usage problems exit 2, runtime errors exit 1, an interrupted run 130.
-pub fn main(args: HaplotypeCallerArgs, command_line: String) -> ExitCode {
-    let config = match args.config(command_line) {
+/// `lists_given`: the list options on the command line, from the same pass as `args`
+/// ([`crate::cli_compat::normalize_gatk_tool`]; see [`HaplotypeCallerArgs::config`]).
+pub fn main(args: HaplotypeCallerArgs, command_line: String, lists_given: &ListsGiven) -> ExitCode {
+    let config = match args.config(command_line, lists_given) {
         Ok(c) => c,
         Err(msg) => {
             eprintln!("{PREFIX}: error: {msg}");

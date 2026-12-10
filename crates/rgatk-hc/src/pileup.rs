@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 LocusIteratorByState.java, ReadStateManager.java, PerSampleReadStateManager.java, AlignmentStateMachine.java, IntervalAlignmentContextIterator.java, PileupElement.java, ReadUtils.java, SAMRecordToGATKReadAdapter.java and AssemblyRegionIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 LocusIteratorByState.java, ReadStateManager.java, PerSampleReadStateManager.java, AlignmentStateMachine.java, IntervalAlignmentContextIterator.java, PileupElement.java, ReadUtils.java, SAMRecordToGATKReadAdapter.java, AssemblyRegionIterator.java and AssemblyBasedCallerUtils.java (getPileupsOverReference) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Locus pileups as HaplotypeCaller's `AssemblyRegionIterator` builds them
 //! (AssemblyRegionIterator.java:93-97): `LocusIteratorByState(reads, DownsamplingMethod.NONE,
 //! samples, header, includeReadsWithDeletionAtLoci = true)` wrapped in an
@@ -312,6 +312,54 @@ pub fn is_base_inside_adaptor(read: &HcRead, pos: i32) -> bool {
     } else {
         pos >= boundary
     }
+}
+
+/// One position's pileup from [`pileups_over_span`]: the elements, and for each the read's CIGAR
+/// element index and offset into that element (`PileupElement.getCurrentCigarOffset` and
+/// `getOffsetInCurrentCigar`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpanPileup {
+    pub elements: Vec<PileupElement>,
+    pub cigar_positions: Vec<(usize, usize)>,
+}
+
+/// `AssemblyBasedCallerUtils.getPileupsOverReference` (AssemblyBasedCallerUtils.java:579-602)
+/// after its sort: a fresh `LocusIteratorByState(reads, NO_DOWNSAMPLING, samples, header,
+/// includeReadsWithDeletionAtLoci = true)` over `reads`, which must already be in
+/// `ReadCoordinateComparator` order, giving one pileup per position of `start..=end` (empty where
+/// nothing covers it). Element `read` fields index `reads`.
+///
+/// As in [`LocusIterator`]: deletions are included, `N` elements and bases inside the read's
+/// adaptor are not, and elements come in read order (LocusIteratorByState's per-sample state list
+/// keeps arrival order, so a position's elements are the covering reads in input order).
+///
+/// Every read is stepped to its end, so a read starting or ending with a deletion is the
+/// `MalformedRead` error wherever it lies (GATK raises it once its iterator reaches the read).
+pub fn pileups_over_span<R: std::borrow::Borrow<HcRead>>(
+    reads: &[R],
+    start: i32,
+    end: i32,
+) -> Result<Vec<SpanPileup>, HcError> {
+    let len = usize::try_from(i64::from(end) - i64::from(start) + 1).unwrap_or(0);
+    let mut out = vec![SpanPileup::default(); len];
+    for (i, read) in reads.iter().enumerate() {
+        let read = read.borrow();
+        let mut state = ReadState::new();
+        while state.step(read)?.is_some() {
+            let pos = state.genome_position(read);
+            if pos < i64::from(start) || pos > i64::from(end) {
+                continue;
+            }
+            if LocusIterator::excluded(&state, read, pos as i32) {
+                continue;
+            }
+            let p = &mut out[(pos - i64::from(start)) as usize];
+            p.elements.push(state.element(i, read));
+            p.cigar_positions
+                .push((state.cigar_index as usize, state.offset_in_element as usize));
+        }
+    }
+    Ok(out)
 }
 
 /// `LocusIteratorByState` + `IntervalAlignmentContextIterator` over one contig.

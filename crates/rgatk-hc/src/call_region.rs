@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java and HaplotypeCaller.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, HaplotypeCaller.java and HaplotypeCallerGenotypingEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! One assembly region through `HaplotypeCallerEngine.callRegion` (HaplotypeCallerEngine.java:
 //! 754-1035) in normal VCF mode, split into the two stages of the design:
 //!
@@ -24,25 +24,31 @@
 //! normal mode (no raw MQ key is ever set).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use noodles::sam;
 use rgatk_java::random::JavaRandom;
 
 use crate::annotate;
 pub use crate::annotate::qual_by_depth::QdValue;
-use crate::calling::calculate_genotypes;
+use crate::calling::{calculate_genotypes, CallingMode};
 use crate::error::HcError;
-use crate::genotyping::{genotype_region_events_in_order, EventCall, MAX_GENOTYPE_COUNT};
+use crate::events::EventMap;
+use crate::genotyping::{
+    genotype_region_events_with_maps, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
+};
+use crate::likelihoods::AlleleLikelihoods;
 use crate::output_stage::{
     default_annotator, deletion_sizes, make_annotated_call, Annotator, OutputStage,
     UpstreamDeletions,
 };
 use crate::read_likelihood_engine::compute_read_likelihoods;
+use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
-use crate::region_assembly::assemble_region;
-use crate::regions::{samples_from_header, AssemblyRegion};
+use crate::region_assembly::{assemble_region, RegionAssembly, TrimmedAssembly};
+use crate::regions::AssemblyRegion;
 use crate::variant::{Allele, VariantContext};
-use crate::vcf_out::{gatk_command_line_header_now, VcfHeader, VcfWriter};
+use crate::vcf_out::{RecordOutput, VcfHeader};
 
 /// A call the region stage finished: everything but what needs the run's order.
 #[derive(Clone, Debug)]
@@ -57,6 +63,16 @@ pub struct FinishedCall {
     pub call_start: i32,
     /// The QD the ordered stage writes, drawing the fix-up when needed.
     pub qd: QdValue,
+    /// The haplotypes the (untrimmed) call's alleles map to (`alleleMapper`), as indexes into the
+    /// genotyping likelihoods' haplotypes, in allele order: what the call adds to GATK's
+    /// `calledHaplotypes` (HaplotypeCallerGenotypingEngine.java:286), which physical phasing reads.
+    pub called_haplotypes: Vec<usize>,
+}
+
+impl AsRef<VariantContext> for FinishedCall {
+    fn as_ref(&self) -> &VariantContext {
+        &self.vc
+    }
 }
 
 /// One event's output of the region stage.
@@ -109,31 +125,22 @@ pub fn call_region(
     if !t.reaches_genotyping {
         return Ok(RegionCalls::default());
     }
-    let likelihoods = compute_read_likelihoods(&t.haplotypes, &t.reads)?;
-    let realigned = realign_reads_to_best_haplotype(
-        &likelihoods,
-        &t.haplotypes,
-        &t.haplotypes[t.ref_index],
-        ra.padded_reference_loc(),
-    )?;
-    let (calls, failed) = genotype_region_events_in_order(
-        t,
-        &likelihoods,
-        &realigned,
-        ra.full_reference_with_padding(),
-        ra.padded_reference_loc(),
-        ploidy,
-        MAX_GENOTYPE_COUNT,
-    )?;
-    // events.rs falls back to contig 0 for a haplotype without a location: a call off the
-    // region's contig would be written on the wrong contig, so it is an error.
-    if let Some(bad) = calls.iter().find(|c| c.merged.contig != region.span.contig) {
-        return Err(HcError::Variant(format!(
-            "a call at position {} is on contig index {}, not the region's contig index {}",
-            bad.loc, bad.merged.contig, region.span.contig
-        )));
-    }
-    let mut out = finish_events(calls, ploidy, options)?;
+    let GenotypedRegion { events, failed, .. } =
+        genotype_trimmed_region(region, &ra, t, ploidy, CallingMode::Normal)?;
+    finish_genotyped_events(events, failed, ploidy, options)
+}
+
+/// [`finish_events`] for the events of [`genotype_trimmed_region`], then the error of the event
+/// whose genotyping failed (`failed`, after the last event given) as a [`PendingRecord::Failed`]
+/// unless an earlier event already failed in `finish_events`: either way the first failure in
+/// event order is the last record.
+pub fn finish_genotyped_events(
+    events: Vec<EventCall>,
+    failed: Option<HcError>,
+    ploidy: usize,
+    options: AnnotationOptions,
+) -> Result<RegionCalls, HcError> {
+    let mut out = finish_events(events, ploidy, options)?;
     if let Some(e) = failed {
         // an event the region stage finished may have failed first
         if !matches!(out.records.last(), Some(PendingRecord::Failed(_))) {
@@ -141,6 +148,74 @@ pub fn call_region(
         }
     }
     Ok(out)
+}
+
+/// What [`genotype_trimmed_region`] gives.
+pub struct GenotypedRegion {
+    /// The genotyping read likelihoods (`computeReadLikelihoods(..., true)`: the poorly modelled
+    /// reads moved to the filtered evidence).
+    pub likelihoods: AlleleLikelihoods<usize>,
+    /// The likelihoods' reads realigned to their best haplotype (`changeEvidence`), in order.
+    pub realigned: Vec<Arc<HcRead>>,
+    /// The genotyped events in order, up to the first that failed.
+    pub events: Vec<EventCall>,
+    /// The error of the event that failed, if any.
+    pub failed: Option<HcError>,
+    /// The haplotypes' event maps, indexed as the likelihoods' haplotypes.
+    pub event_maps: Vec<EventMap>,
+}
+
+/// `callRegion` from the likelihoods to the genotyped events, for a region whose trimmed set
+/// `t` (of `ra`, the assembly of `region`) reaches genotyping, in either mode: the read
+/// likelihoods of the trimmed haplotypes, the reads realigned to their best haplotype, the
+/// per-event genotype likelihoods (`assignGenotypeLikelihoods` up to `calculateGenotypes`). An
+/// event off the region's contig is an error.
+pub fn genotype_trimmed_region(
+    region: &AssemblyRegion,
+    ra: &RegionAssembly,
+    t: &TrimmedAssembly,
+    ploidy: usize,
+    mode: CallingMode,
+) -> Result<GenotypedRegion, HcError> {
+    let likelihoods = compute_read_likelihoods(&t.haplotypes, &t.reads)?;
+    let realigned = realign_reads_to_best_haplotype(
+        &likelihoods,
+        &t.haplotypes,
+        &t.haplotypes[t.ref_index],
+        ra.padded_reference_loc(),
+    )?;
+    let GenotypedEvents {
+        events,
+        failed,
+        event_maps,
+    } = genotype_region_events_with_maps(
+        t,
+        &likelihoods,
+        &realigned,
+        ra.full_reference_with_padding(),
+        ra.padded_reference_loc(),
+        ploidy,
+        MAX_GENOTYPE_COUNT,
+        mode,
+    )?;
+    // events.rs falls back to contig 0 for a haplotype without a location: a call off the
+    // region's contig would be written on the wrong contig, so it is an error.
+    if let Some(bad) = events
+        .iter()
+        .find(|c| c.merged.contig != region.span.contig)
+    {
+        return Err(HcError::Variant(format!(
+            "a call at position {} is on contig index {}, not the region's contig index {}",
+            bad.loc, bad.merged.contig, region.span.contig
+        )));
+    }
+    Ok(GenotypedRegion {
+        likelihoods,
+        realigned,
+        events,
+        failed,
+        event_maps,
+    })
 }
 
 /// The end of the region stage: [`finish_events_with`] and the default annotations of
@@ -182,18 +257,28 @@ pub fn finish_events_with(
     Ok(RegionCalls { records })
 }
 
-/// One event without `*` of [`finish_events_with`]: its call finished, or None for no call.
-fn finish_event(
+/// One event through `calculateGenotypes` (reading `deletions` for a `*` allele only), and a call
+/// annotated and reverse-trimmed (`makeAnnotatedCall`): the finished call, or None for no call.
+/// The call's deletions are not recorded: the caller records them (`recordDeletions`) in event
+/// order. For an event without `*` (the region stage) `deletions` is an empty queue.
+pub(crate) fn finish_event(
     event: &EventCall,
     ploidy: usize,
-    no_deletions: &UpstreamDeletions,
+    deletions: &UpstreamDeletions,
     annotate: &mut Annotator<'_>,
 ) -> Result<Option<FinishedCall>, HcError> {
-    let Some(call) = calculate_genotypes(event, ploidy, no_deletions)? else {
+    let Some(call) = calculate_genotypes(event, ploidy, deletions)? else {
         return Ok(None);
     };
     let deletion_sizes = deletion_sizes(&call, &call.alleles);
     let (call_contig, call_start) = (call.contig, call.start);
+    // call.getAlleles().stream().map(alleleMapper::get).filter(Objects::nonNull)
+    let called_haplotypes: Vec<usize> = call
+        .alleles
+        .iter()
+        .filter_map(|a| event.allele_mapper.iter().find(|(m, _)| m == a))
+        .flat_map(|(_, hs)| hs.iter().copied())
+        .collect();
     let (vc, qd) = make_annotated_call(call, event, annotate)?;
     Ok(Some(FinishedCall {
         vc,
@@ -201,6 +286,7 @@ fn finish_event(
         call_contig,
         call_start,
         qd,
+        called_haplotypes,
     }))
 }
 
@@ -209,19 +295,20 @@ fn finish_event(
 pub struct AnnotationOptions {
     /// `-AX QualByDepth`: no QD key and no QD fix-up draws from the run's generator.
     pub exclude_qual_by_depth: bool,
+    /// `-ERC GVCF`: the GVCF annotation set ([`crate::annotate::annotate_gvcf`]: SB added,
+    /// ChromosomeCounts, FisherStrand, StrandOddsRatio and QualByDepth removed, RAW_MQandDP for
+    /// MQ), and no QD draws.
+    pub gvcf: bool,
 }
 
 /// HaplotypeCaller's VCF output for a run (`HaplotypeCaller.onTraversalStart` / `apply`): the
 /// header from the **reads** header's sequence dictionary (`getHeaderForReads()
 /// .getSequenceDictionary()`) and sample, then every region's records as it is applied.
 pub struct VcfCaller {
-    writer: VcfWriter,
+    out: RecordOutput,
     stage: OutputStage,
     ploidy: usize,
     options: AnnotationOptions,
-    /// Reference-dictionary contig index → the VCF header's (reads dictionary) index.
-    contig_map: Vec<Option<usize>>,
-    records: usize,
 }
 
 impl VcfCaller {
@@ -240,43 +327,26 @@ impl VcfCaller {
         command_line: Option<&str>,
         create_index: bool,
     ) -> Result<VcfCaller, HcError> {
-        let samples = samples_from_header(reads_header);
-        let sample = samples
-            .first()
-            .ok_or_else(|| HcError::Variant("the reads header names no sample".into()))?;
-        let dict: Vec<(String, u64)> = reads_header
-            .reference_sequences()
-            .iter()
-            .map(|(name, rs)| {
-                (
-                    String::from_utf8_lossy(name).into_owned(),
-                    usize::from(rs.length()) as u64,
-                )
-            })
-            .collect();
-        let contig_map = reference_names
-            .iter()
-            .map(|n| dict.iter().position(|(d, _)| d == n))
-            .collect();
-        let mut vcf_header = VcfHeader::haplotype_caller(
-            &dict,
-            sample,
-            "",
-            &gatk_command_line_header_now(command_line.unwrap_or("")),
-        );
-        if command_line.is_none() {
-            vcf_header = vcf_header.without_tool_lines();
-        }
-        if options.exclude_qual_by_depth {
-            vcf_header = vcf_header.without_info(annotate::qual_by_depth::QUAL_BY_DEPTH_KEY);
-        }
+        let out = RecordOutput::create(
+            path,
+            reads_header,
+            reference_names,
+            command_line,
+            create_index,
+            |dict, sample, command_line_line| {
+                let header = VcfHeader::haplotype_caller(dict, sample, "", command_line_line);
+                if options.exclude_qual_by_depth {
+                    header.without_info(annotate::qual_by_depth::QUAL_BY_DEPTH_KEY)
+                } else {
+                    header
+                }
+            },
+        )?;
         Ok(VcfCaller {
-            writer: VcfWriter::create_with(path, vcf_header, create_index)?,
+            out,
             stage: OutputStage::new(),
             ploidy,
             options,
-            contig_map,
-            records: 0,
         })
     }
 
@@ -293,27 +363,11 @@ impl VcfCaller {
 
     /// Writes one region's records ([`VcfCaller::emit`]), in order.
     pub fn write(&mut self, records: Vec<VariantContext>) -> Result<(), HcError> {
-        for mut vc in records {
-            vc.contig = self
-                .contig_map
-                .get(vc.contig)
-                .copied()
-                .flatten()
-                .ok_or_else(|| {
-                    HcError::Variant(format!(
-                        "contig index {} of a record is not in the reads dictionary",
-                        vc.contig
-                    ))
-                })?;
-            self.writer.write(&vc)?;
-            self.records += 1;
-        }
-        Ok(())
+        self.out.write(records)
     }
 
     /// Flushes the file (and writes the `.tbi` of a `.gz`).
     pub fn finish(self) -> Result<usize, HcError> {
-        self.writer.finish()?;
-        Ok(self.records)
+        self.out.finish()
     }
 }

@@ -10,7 +10,8 @@ no Java or C library dependency, using every core.
 | Tool | State |
 |---|---|
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
-| `HaplotypeCaller` (normal mode, VCF) | **In progress.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Still to come: the whole-genome gate at all thread counts (plan 5); then `-ERC GVCF` and `--flow-mode ADVANCED`. |
+| `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The whole-genome normal-mode gate passed (records identical to GATK's); its results, with timings and memory in MiB, go in the plan-5 results doc (to come). Not ported: `--flow-mode ADVANCED`. |
+| `HaplotypeCaller -ERC GVCF` (wgsextract-cli's gVCF) | **Done.** `rgatk HaplotypeCaller -ERC GVCF` (see Usage) gives GATK's GVCF: the same header (apart from `##GATKCommandLine`) and the same records, reference blocks included, at any thread count (plan 6). It covers the reference-confidence model, `<NON_REF>` genotyping and annotations, the block combiner with `-GQB` bands and `--floor-blocks`, physical phasing and the spanning-deletion queue. Checked on 89 synthetic goldens and 71.2 million real-data records, the whole genome included (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). Ploidy 1 and 2 only. |
 
 What "checked against GATK" means for HaplotypeCaller so far:
 
@@ -38,6 +39,14 @@ What "checked against GATK" means for HaplotypeCaller so far:
     including those at downsampled read starts, where GATK's downsampler and QD fix-up share
     one random generator.
   - See `docs/superpowers/results/2026-12-hc-vcf.md`.
+- **GVCF (`-ERC GVCF`)**: the GVCF gate compares GATK's `-ERC GVCF` output, header (apart from
+  `##GATKCommandLine`) and every record, blocks included. It **passed** on all 89 synthetic
+  goldens at 1, 2, 3 and 8 threads, and on 5 real-data runs (the private WGS CRAM's chr20 at
+  ploidy 2, X outside the PARs and MT at ploidy 1; Ultima HG002 chr20:1-10 Mb with
+  wgsextract-cli's bands and with GATK's default bands): 12,484,266 identical records, the same at
+  every thread count. The whole genome at ploidy 2 (10 threads) passed with 58,749,130 identical
+  records. See
+  `docs/superpowers/results/2026-12-hc-gvcf-gate.md`.
 - **Output files**: the type follows the `-O` name as htsjdk and GATK decide it: `.gz`, `.gzip`,
   `.bgz`, `.bgzf` give BGZF with a `.tbi`; `.bcf` is refused (rgatk writes no BCF); any other name
   is plain VCF text (as GATK, which defaults to VCF with a warning). Ruling: GATK also writes a
@@ -105,7 +114,21 @@ concurrently, which inflates GATK's times; rgatk ran one at a time on the idle m
 | Private WGS CRAM, X PARs (ploidy 2) | 2,784 | 19.2 s, 1,268 MiB | 11.9 s, 478 MiB |
 | Ultima HG002 chr20:1-10 Mb (~30–40x) | 23,586 | 441 s, 922 MiB | 375 s, 153 MiB |
 
-Multithreading comes with plan 5.
+These are one-thread runs from plan 4; since plan 5, `--RGATK_THREADS` runs the regions on all
+cores with the same records (the GVCF table below has 10-thread times).
+
+**HaplotypeCaller, GVCF** (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). `-ERC GVCF` with
+wgsextract-cli's bands (`-GQB 10 -GQB 20 -GQB 30 -GQB 60`); the output is identical. Provisional:
+measured while other jobs (a GATK JVM and a single-threaded rgatk run) shared the machine; wall
+time and peak memory footprint. The whole genome's 1-thread run will be done on Linux:
+
+| Run | Records | GATK HaplotypeCaller | rgatk, 1 thread | rgatk, 10 threads |
+|---|---:|---:|---:|---:|
+| Private WGS CRAM, chr20 | 1,341,415 | 417 s, 1,962 MiB | 190 s, 212 MiB | **43 s**, 942 MiB |
+| Private WGS CRAM, X outside the PARs (ploidy 1) | 9,463,757 | 568 s, 2,985 MiB | – | **49 s**, 1,272 MiB |
+| Private WGS CRAM, MT (ploidy 1) | 28 | 342 s, 559 MiB | 353 s, 37 MiB | **104 s**, 133 MiB |
+| Ultima HG002 chr20:1-10 Mb (~30–40x) | 309,193 | 519 s, 1,079 MiB | 599 s, 87 MiB | **97 s**, 267 MiB |
+| Private WGS CRAM, whole genome | 58,749,130 | 22,580 s, 5,581 MiB | – | **2,941 s** (7.7x), 2,535 MiB |
 
 ## Usage (MarkDuplicates)
 
@@ -195,22 +218,37 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   index (GATK writes a Tribble `.idx` there); `.bcf` is refused. The records and the header equal
   GATK's except the `##GATKCommandLine` line (`--add-output-vcf-command-line false` drops it and
   `##source`, as GATK does).
+- **GVCF mode** (`-ERC GVCF`): the command wgsextract-cli builds for its gVCF
+  (`--reference-evidence gvcf`) works unchanged:
+
+      gatk HaplotypeCaller -R hs37d5.fa -I sample.cram --read-index sample.cram.crai \
+        -O raw.g.vcf.gz --tmp-dir tmpdir --sample-ploidy 2 -L regions.bed \
+        -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+
+  `-GQB`/`--gvcf-gq-bands` (repeatable) replaces GATK's default bands (1..60, 70, 80, 90, 99)
+  and is checked with GATK's messages before any output is created; `--floor-blocks` writes each
+  block's band floor as its GQ (GATK's error without `-ERC GVCF`). Ploidy 1 and 2 only; `-ERC
+  BP_RESOLUTION` is refused. The records and the header equal GATK's (apart from
+  `##GATKCommandLine`), reference blocks and calls alike, at any `--RGATK_THREADS`.
 - **Options**: GATK syntax (`--name value`, short names such as `-I`, `-L`, `-ploidy`, `-AX`,
   `--arguments_file`; GATK tools have no Picard `NAME=value` syntax; rgatk also takes
   `--name=value`). Implemented: `-R`, `-I`, `--read-index`, `-O`, `-L` (repeatable; `contig`,
   `contig:start-end`, `.bed`, `.intervals`, `.list`, `.interval_list`), `--sample-ploidy`,
-  `-AX QualByDepth`, `--create-output-variant-index`, `--add-output-vcf-command-line`. Accepted
+  `-AX QualByDepth`, `--create-output-variant-index`, `--add-output-vcf-command-line`,
+  `-ERC NONE|GVCF`, `-GQB`, `--floor-blocks`. Accepted
   with no effect on the output: `--tmp-dir` (must exist, as in GATK), both
   `--native-pair-hmm-*` options, `--verbosity`, `--QUIET`, `--use-jdk-deflater`,
   `--use-jdk-inflater`, `--read-validation-stringency`, `--seconds-between-progress-updates`.
   Every other GATK HaplotypeCaller option is accepted at its default value and refused by name
-  otherwise (`-ERC`, `--flow-mode`, `-bamout`, `--dbsnp`, `--alleles`, `-A`, `-RF`, the
+  otherwise (`-ERC BP_RESOLUTION`, `--flow-mode`, `-bamout`, `--dbsnp`, `--alleles`, `-A`, `-RF`, the
   Smith-Waterman penalties, ...); a read-filter or annotation argument whose filter or annotation
   is not one of HaplotypeCaller's defaults is refused, as GATK refuses it. `rgatk
   HaplotypeCaller --help` lists the options.
 - **Threads**: `--RGATK_THREADS N` (default all cores) runs N region workers besides a reader
   thread and the writing thread; `1` runs everything on one thread. The VCF records are the same
-  for any count, and the option is left out of `##GATKCommandLine`.
+  for any count, and the option is left out of `##GATKCommandLine`. In GVCF mode,
+  `RGATK_HC_STATS=1` in the environment prints the ordered stage's busy time and share of the run
+  (combiner and writer) on stderr at the end.
 - **Errors and Ctrl-C**: the VCF is written to a hidden `.<name>.XXXXXX.tmp` beside `-O` and
   renamed into place on success; on an error or a signal nothing is left behind (except when `-O` is written directly, to a pipe
   or device, and after a second Ctrl-C, which ends the process at once and can leave the output

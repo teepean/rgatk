@@ -1,0 +1,8 @@
+#partition 0 10
+#partition 10 20
+#partition 20 30
+#partition 30 60
+#partition 60 100
+chr1	200	.	A	<NON_REF>	.	.	END=202	GT:DP:GQ:MIN_DP:PL	0/0:31:99:30:0,99,990
+chr1	203	.	T	<NON_REF>	.	.	END=203	GT:DP:GQ:MIN_DP:PL	0/0:33:9:33:0,9,90
+chr1	300	.	A	<NON_REF>	.	.	END=301	GT:DP:GQ:MIN_DP:PL	0/0:31:99:30:0,110,1100

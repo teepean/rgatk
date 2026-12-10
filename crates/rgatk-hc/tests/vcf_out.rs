@@ -94,7 +94,10 @@ fn parse_record(
         ad: Some(ints(g[1])),
         dp: Some(g[2].parse().unwrap()),
         gq: Some(g[3].parse().unwrap()),
+        min_dp: None,
+        sb: None,
         pl: Some(ints(g[4])),
+        ..Default::default()
     });
     vc
 }
@@ -167,6 +170,7 @@ fn snp() -> VariantContext {
         ad: Some(vec![3, 4]),
         dp: Some(7),
         gq: Some(30),
+        ..Default::default()
     });
     vc
 }
@@ -220,6 +224,7 @@ fn encoder_rules() {
         ad: None,
         dp: None,
         gq: None,
+        ..Default::default()
     });
     assert_eq!(tail(&encode_record(&vc, "c").unwrap()), "GT\t./.");
     let mut vc = snp();
@@ -229,6 +234,7 @@ fn encoder_rules() {
         ad: None,
         dp: Some(5),
         gq: None,
+        ..Default::default()
     });
     assert_eq!(tail(&encode_record(&vc, "c").unwrap()), "GT:DP:PL\t1:5:9,0");
     // A record without a genotype: GT with two no-calls (htsjdk's missing genotype).
@@ -381,4 +387,15 @@ fn record_with_unknown_info_key_or_contig_is_an_error() {
         .unwrap_err()
         .to_string()
         .contains("Key Nope found in VariantContext field FILTER"));
+}
+
+#[test]
+fn sb_is_written_after_pl() {
+    // GVCF FORMAT keys: GT then sorted, so SB follows PL (htsjdk `VCFEncoder.calcVCFGenotypeKeys`)
+    let mut vc = snp();
+    vc.genotype.as_mut().unwrap().sb = Some(vec![2, 1, 3, 0]);
+    assert_eq!(
+        encode_record(&vc, "c").unwrap(),
+        "c\t10\t.\tA\tC\t30\t.\t.\tGT:AD:DP:GQ:PL:SB\t0/1:3,4:7:30:30,0,40:2,1,3,0"
+    );
 }

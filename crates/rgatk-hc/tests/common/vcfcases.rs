@@ -1,6 +1,7 @@
 //! The HaplotypeCaller VCF cases of `tests/fixtures/hc/vcf_cases.tsv` (GATK goldens in
-//! `tests/golden/hc/vcf/`), as run configurations; used by `tests/vcf_golden.rs` and
-//! `tests/threads.rs`.
+//! `tests/golden/hc/vcf/`) and GVCF cases of `tests/fixtures/hc/gvcf_cases.tsv` (goldens in
+//! `tests/golden/hc/gvcf/`), as run configurations; used by `tests/vcf_golden.rs`,
+//! `tests/gvcf_golden.rs`, `tests/output_files.rs` and `tests/threads.rs`.
 #![allow(dead_code)]
 
 use std::fs;
@@ -9,13 +10,48 @@ use std::path::{Path, PathBuf};
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
+use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
 use rgatk_hc::HcRunConfig;
 
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Which case table a case comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suite {
+    /// `vcf_cases.tsv`, goldens `vcf/<case>.vcf`.
+    Vcf,
+    /// `gvcf_cases.tsv`, goldens `gvcf/<case>.g.vcf`.
+    Gvcf,
+}
+
+impl Suite {
+    fn table(self) -> &'static str {
+        match self {
+            Suite::Vcf => "vcf_cases.tsv",
+            Suite::Gvcf => "gvcf_cases.tsv",
+        }
+    }
+
+    fn golden_dir(self) -> &'static str {
+        match self {
+            Suite::Vcf => "vcf",
+            Suite::Gvcf => "gvcf",
+        }
+    }
+
+    /// The extension of the output and its golden.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Suite::Vcf => "vcf",
+            Suite::Gvcf => "g.vcf",
+        }
+    }
+}
+
 pub struct Case {
+    pub suite: Suite,
     pub name: String,
     pub fixture: String,
     pub reference: String,
@@ -26,14 +62,23 @@ pub struct Case {
 }
 
 pub fn cases() -> Vec<Case> {
-    let path = root().join("tests/fixtures/hc/vcf_cases.tsv");
+    cases_of(Suite::Vcf)
+}
+
+pub fn gvcf_cases() -> Vec<Case> {
+    cases_of(Suite::Gvcf)
+}
+
+fn cases_of(suite: Suite) -> Vec<Case> {
+    let path = root().join("tests/fixtures/hc").join(suite.table());
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     text.lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            assert_eq!(f.len(), 7, "vcf_cases.tsv row: {l}");
+            assert_eq!(f.len(), 7, "{} row: {l}", suite.table());
             Case {
+                suite,
                 name: f[0].to_string(),
                 fixture: f[1].to_string(),
                 reference: f[2].to_string(),
@@ -57,12 +102,21 @@ pub fn case(name: &str) -> Case {
         .unwrap_or_else(|| panic!("no case {name}"))
 }
 
-/// The `-L` values of `args` (a file value, relative to the repository root, made absolute) and
-/// the annotation options (`-AX QualByDepth`).
-fn parse_args(args: &[String]) -> (Vec<String>, AnnotationOptions) {
+pub fn gvcf_case(name: &str) -> Case {
+    gvcf_cases()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no GVCF case {name}"))
+}
+
+/// The `-L` values of `args` (a file value, relative to the repository root, made absolute), the
+/// annotation options (`-AX QualByDepth`) and the GVCF options (`-ERC GVCF`, `-GQB` values
+/// replacing the default list, `--floor-blocks true`).
+fn parse_args(args: &[String]) -> (Vec<String>, AnnotationOptions, Option<GvcfOptions>) {
     assert!(args.len().is_multiple_of(2), "args: {args:?}");
     let mut intervals = Vec::new();
     let mut options = AnnotationOptions::default();
+    let (mut gvcf, mut bands, mut floor_blocks) = (false, Vec::new(), false);
     for pair in args.chunks(2) {
         match (pair[0].as_str(), pair[1].as_str()) {
             ("-L", v) if v.starts_with("tests/") => {
@@ -70,10 +124,21 @@ fn parse_args(args: &[String]) -> (Vec<String>, AnnotationOptions) {
             }
             ("-L", v) => intervals.push(v.to_string()),
             ("-AX", "QualByDepth") => options.exclude_qual_by_depth = true,
+            ("-ERC", "GVCF") => gvcf = true,
+            ("-GQB", v) => bands.push(v.parse().unwrap()),
+            ("--floor-blocks", "true") => floor_blocks = true,
             _ => panic!("args: {args:?}"),
         }
     }
-    (intervals, options)
+    let gvcf = gvcf.then(|| GvcfOptions {
+        bands: if bands.is_empty() {
+            DEFAULT_GQ_BANDS.to_vec()
+        } else {
+            bands
+        },
+        floor_blocks,
+    });
+    (intervals, options, gvcf)
 }
 
 /// The reads file of `case`.
@@ -86,33 +151,46 @@ pub fn input(case: &Case) -> PathBuf {
     }
 }
 
-/// `case` as `rgatk-hc-regions -O <dir>/<case>.vcf` runs it, on `threads` threads.
+/// `case` as `rgatk-hc-regions -O <dir>/<case>.vcf` runs it (a GVCF case: `-O
+/// <dir>/<case>.g.vcf`), on `threads` threads.
 pub fn config(case: &Case, dir: &Path, threads: usize) -> HcRunConfig {
-    let (intervals, annotations) = parse_args(&case.args);
+    let (intervals, annotations, gvcf) = parse_args(&case.args);
     HcRunConfig {
         reference: root().join("tests/fixtures/hc").join(&case.reference),
         input: input(case),
         read_index: None,
         intervals,
         ploidy: case.ploidy,
-        output: dir.join(format!("{}.vcf", case.name)),
+        output: dir.join(format!("{}.{}", case.name, case.suite.ext())),
         create_index: true,
         annotations,
         command_line: String::new(),
         add_output_vcf_command_line: true,
         threads: Threads::new(threads).unwrap(),
         cancel: CancelFlag::new(),
+        gvcf,
     }
 }
 
 pub fn golden(name: &str, ext: &str) -> Vec<u8> {
-    let path = root().join(format!("tests/golden/hc/vcf/{name}.{ext}"));
+    suite_golden(Suite::Vcf, name, ext)
+}
+
+pub fn gvcf_golden(name: &str, ext: &str) -> Vec<u8> {
+    suite_golden(Suite::Gvcf, name, ext)
+}
+
+fn suite_golden(suite: Suite, name: &str, ext: &str) -> Vec<u8> {
+    let path = root().join(format!(
+        "tests/golden/hc/{}/{name}.{ext}",
+        suite.golden_dir()
+    ));
     fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// GATK's exit status for `case`.
 pub fn golden_exit(case: &Case) -> i32 {
-    String::from_utf8(golden(&case.name, "exit"))
+    String::from_utf8(suite_golden(case.suite, &case.name, "exit"))
         .unwrap()
         .trim()
         .parse()
@@ -155,7 +233,7 @@ pub fn check_cases(
         let name = format!("{} ({threads} threads)", case.name);
         match (exit, case.expect.strip_prefix("fail:"), outcome) {
             (0, None, Ok(vcf)) => {
-                let g = golden(&case.name, "vcf");
+                let g = suite_golden(case.suite, &case.name, case.suite.ext());
                 total_records += records(&g).len();
                 if vcf != g {
                     failures.push(format!(

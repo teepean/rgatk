@@ -13,6 +13,10 @@
 //!   stage (the pipeline of `tests/genotyping.rs`, then [`finish_events_with`]) and
 //!   [`OutputStage::emit_region_with`], one stage per ploidy for the run (`calling_regions.tsv`,
 //!   `calling_region_digests.tsv`).
+//! - GVCF mode (the GVCF section of `scripts/oracle/hc-genotyping-fixtures.jsh`): GATK's merged
+//!   alleles and PLs of the GVCF hand events through [`calculate_genotypes_vc`] with
+//!   [`CallingMode::Gvcf`] (call and queue), and the first 200 generated regions in GVCF mode
+//!   through both stages (finals with AD, queue).
 //!
 //! The hand streams and the end-to-end regions run both stages with an identity annotator: the
 //! calls it sees are `calculateGenotypes`' (an event without `*` in the region stage with no
@@ -26,16 +30,19 @@ use std::sync::Arc;
 use common::asmgen::{build_read, gen_cases, header, write_fasta, N_CASES};
 use common::{fixture, Fnv64, XorShift64};
 use rgatk_hc::af_calculator;
+use rgatk_hc::annotate::depth::annotate_genotype;
 use rgatk_hc::call_region::{finish_events_with, QdValue};
 use rgatk_hc::calling::{
     calculate_genotypes_vc, calculate_most_likely_alleles, gq_log10_from_likelihoods,
-    make_genotype_call, passes_call_threshold, reverse_trim_alleles, subset_alleles,
+    make_genotype_call, passes_call_threshold, reverse_trim_alleles, subset_alleles, CallingMode,
     GenotypeAssignmentMethod,
 };
 use rgatk_hc::clipping::{set_deletion_base_qualities, set_insertion_base_qualities};
 use rgatk_hc::gatk_math::gls_from_pls;
 use rgatk_hc::genotype_counts::{allele_counts_to_index, genotype_count, GenotypeAlleleCounts};
-use rgatk_hc::genotyping::{genotype_region_events, EventCall};
+use rgatk_hc::genotyping::{
+    genotype_region_events, genotype_region_events_in_order, EventCall, MAX_GENOTYPE_COUNT,
+};
 use rgatk_hc::likelihoods::AlleleLikelihoods;
 use rgatk_hc::output_stage::{DeletionLoc, OutputStage, UpstreamDeletions};
 use rgatk_hc::profile::RegionSpan;
@@ -166,6 +173,7 @@ fn event_call(
             Vec::<Arc<rgatk_hc::HcRead>>::new(),
         ),
         overlapping_filtered_reads: Vec::new(),
+        mode: CallingMode::Normal,
     }
 }
 
@@ -813,6 +821,7 @@ fn reverse_trim_rules() {
             ad: None,
             dp: None,
             gq: Some(90),
+            ..Default::default()
         });
         v
     };
@@ -849,7 +858,7 @@ fn seven_alternates_keep_six() {
         .collect();
     let mut vc = VariantContext::new(1, 500, 500, alleles).unwrap();
     vc.genotype = Some(Genotype::no_call(2, Some(pl)));
-    let call = calculate_genotypes_vc(&vc, 2, &UpstreamDeletions::new())
+    let call = calculate_genotypes_vc(&vc, 2, &UpstreamDeletions::new(), CallingMode::Normal)
         .unwrap()
         .unwrap();
     assert_eq!(alleles_text(&call), "A*,AG,ATT");
@@ -1043,4 +1052,277 @@ fn end_to_end_regions_match_gatk() {
         })
         .sum();
     assert_eq!(calls, 2046);
+}
+
+// ---- GVCF mode (-ERC GVCF), against the GVCF section of hc-genotyping-fixtures.jsh ------------
+
+/// One GVCF hand event of `genotyping_gvcf_hand.tsv`; events of one case are in order.
+struct GvcfHandEvent {
+    case: String,
+    ploidy: usize,
+    loc: i32,
+    end: i32,
+    alleles: Vec<Allele>,
+    pls: Vec<i32>,
+    /// GATK's call text and its queue text after the call.
+    call: String,
+    queue: String,
+}
+
+fn gvcf_hand_events() -> Vec<GvcfHandEvent> {
+    let mut ploidy = HashMap::new();
+    let mut out = Vec::new();
+    for line in fixture("genotyping_gvcf_hand.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[0] {
+            "case" => {
+                ploidy.insert(f[1].to_string(), f[2].parse::<usize>().unwrap());
+            }
+            "out" => {
+                let t = &f[2..];
+                assert_eq!(t[0], "E");
+                let pos = |k: &str| t.iter().position(|x| *x == k).unwrap();
+                let (p, c, q) = (pos("P"), pos("C"), pos("Q"));
+                let q_end = t.iter().position(|x| *x == "A").unwrap_or(t.len());
+                out.push(GvcfHandEvent {
+                    case: f[1].to_string(),
+                    ploidy: ploidy[f[1]],
+                    loc: t[1].parse().unwrap(),
+                    end: t[2].parse().unwrap(),
+                    alleles: t[3].split(',').map(parse_allele).collect(),
+                    pls: t[p + 1].split(',').map(|x| x.parse().unwrap()).collect(),
+                    call: t[c + 1..q].join(" "),
+                    queue: t[q + 1..q_end].join(" "),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn gvcf_hand_calls_match_gatk() {
+    // calculateGenotypes alone, from GATK's merged alleles and PLs, with one queue per case
+    let mut deletions = UpstreamDeletions::new();
+    let mut case = String::new();
+    let mut n = 0;
+    for e in gvcf_hand_events() {
+        let GvcfHandEvent {
+            case: id,
+            ploidy,
+            loc,
+            end,
+            alleles,
+            pls,
+            call: want_call,
+            queue: want_queue,
+        } = e;
+        if id != case {
+            deletions = UpstreamDeletions::new();
+            case = id.clone();
+        }
+        assert!(alleles.last().unwrap().is_non_ref());
+        let mut vc = VariantContext::new(0, loc, end, alleles).unwrap();
+        vc.genotype = Some(Genotype::no_call(ploidy, Some(pls)));
+        let call = calculate_genotypes_vc(&vc, ploidy, &deletions, CallingMode::Gvcf).unwrap();
+        if let Some(call) = &call {
+            deletions.record_deletions(call, &call.alleles);
+        }
+        first_difference(&id, &want_call, &vc_text(call.as_ref()), ' ');
+        assert_eq!(queue_text(&deletions), want_queue, "{id} {loc} queue");
+        n += 1;
+    }
+    assert_eq!(n, 32);
+}
+
+#[test]
+fn gvcf_calling_rules() {
+    let al = |v: &[&str]| -> Vec<Allele> { v.iter().map(|a| parse_allele(a)).collect() };
+    let site = |alleles: &[&str], pls: Vec<i32>, ploidy: usize| {
+        let mut vc = VariantContext::new(0, 100, 100, al(alleles)).unwrap();
+        vc.genotype = Some(Genotype::no_call(ploidy, Some(pls)));
+        vc
+    };
+    let none = UpstreamDeletions::new();
+
+    // the most likely genotype holds <NON_REF>: hom-ref, all-zero PLs, the GQ of that genotype
+    let alleles = al(&["A*", "C", "<NON_REF>"]);
+    let gls = [-3.0, -2.0, -4.0, -1.0, -5.0, -6.0]; // A/<NON_REF> (index 3) best
+    let mut gb = Genotype::no_call(2, None);
+    make_genotype_call(
+        2,
+        &mut gb,
+        GenotypeAssignmentMethod::UsePlsToAssign,
+        Some(&gls),
+        &alleles,
+        &Genotype::no_call(2, None),
+        &alleles,
+    )
+    .unwrap();
+    assert_eq!(gb.alleles, [Some(0), Some(0)]);
+    assert_eq!(gb.pl, Some(vec![0; 6]));
+    assert_eq!(gb.gq, Some(10));
+
+    // calculateMostLikelyAlleles does not count <NON_REF> and always keeps it
+    let n = 8; // 6 proper alternates + <NON_REF> at 7: nothing dropped
+    let pl = vec![500; genotype_count(2, n).unwrap()];
+    assert_eq!(
+        rgatk_hc::calling::calculate_most_likely_alleles_with_non_ref(n, Some(7), &pl, 2, 6)
+            .unwrap(),
+        (0..8).collect::<Vec<_>>()
+    );
+    let n = 9; // 7 proper alternates, <NON_REF> at 4: the 6 best and <NON_REF>
+    let mut pl = vec![500; genotype_count(2, n).unwrap()];
+    pl[allele_counts_to_index(&[1, 1, 8, 1]).unwrap()] = 0;
+    assert_eq!(
+        rgatk_hc::calling::calculate_most_likely_alleles_with_non_ref(n, Some(4), &pl, 2, 6)
+            .unwrap(),
+        [0, 1, 2, 3, 4, 5, 6, 8]
+    );
+
+    // a weak het: no call in VCF mode, a call without LowQual in GVCF mode
+    let weak = site(&["A*", "C"], vec![9, 0, 5], 2);
+    assert_eq!(
+        calculate_genotypes_vc(&weak, 2, &none, CallingMode::Normal).unwrap(),
+        None
+    );
+    let weak = site(&["A*", "C", "<NON_REF>"], vec![9, 0, 5, 19, 14, 33], 2);
+    let call = calculate_genotypes_vc(&weak, 2, &none, CallingMode::Gvcf)
+        .unwrap()
+        .unwrap();
+    assert!(call.qual.unwrap() < 30.0);
+    assert_eq!(call.filters, None);
+    assert_eq!(
+        call.info.get("MLEAC"),
+        Some(&InfoValue::IntList(vec![0, 0]))
+    );
+
+    // a spurious '*' leaves REF + <NON_REF>, which is emitted
+    let star = site(&["T*", "*", "<NON_REF>"], vec![0, 30, 300, 30, 300, 300], 2);
+    let call = calculate_genotypes_vc(&star, 2, &none, CallingMode::Gvcf)
+        .unwrap()
+        .unwrap();
+    assert_eq!(alleles_text(&call), "T*,<NON_REF>");
+
+    // <NON_REF> records a pseudo-deletion of the reference length
+    let mut d = UpstreamDeletions::new();
+    let vc = VariantContext::new(0, 50, 52, al(&["ACG*", "A", "<NON_REF>"])).unwrap();
+    d.record_deletions(&vc, &vc.alleles);
+    assert_eq!(queue_text(&d), "2 0:50-52 0:50-53");
+
+    // CallingMode settings
+    assert_eq!(CallingMode::Normal.standard_confidence_for_calling(), 30.0);
+    assert!(CallingMode::Gvcf
+        .standard_confidence_for_calling()
+        .is_sign_negative());
+    assert!(CallingMode::Normal.force_keep_allele(&Allele::non_ref()));
+    assert!(!CallingMode::Normal.force_keep_allele(&parse_allele("C")));
+    assert!(CallingMode::Gvcf.force_keep_allele(&parse_allele("C")));
+}
+
+/// GATK's finals ("F" tokens) and the queue after the region (the last "Q"), from a GVCF region
+/// text of `genotyping_gvcf_regions.tsv`.
+fn gvcf_region_finals(text: &str) -> (Vec<String>, Option<String>) {
+    let mut finals = Vec::new();
+    let mut queue = None;
+    for e in text.split(" E ").skip(1) {
+        let t: Vec<&str> = e.split(' ').collect();
+        let q = t.iter().position(|x| *x == "Q").unwrap();
+        let q_end = t[q + 1..]
+            .iter()
+            .position(|x| *x == "A")
+            .map_or(t.len(), |k| q + 1 + k);
+        queue = Some(t[q + 1..q_end].join(" "));
+        if let Some(f) = t.iter().position(|x| *x == "F") {
+            finals.push(t[f + 1..f + 7].join(" "));
+        }
+    }
+    (finals, queue)
+}
+
+#[test]
+fn gvcf_end_to_end_regions_match_gatk() {
+    // the region stage (finish_events_with) and the ordered stage (emit_region_with) in GVCF mode
+    // with an AD annotator, one stage per ploidy, against the jsh's sequential engine
+    let mut diploid = OutputStage::new();
+    let mut haploid = OutputStage::new();
+    let header = header();
+    let wants: Vec<String> = fixture("genotyping_gvcf_regions.tsv")
+        .lines()
+        .map(|l| l.splitn(3, '\t').nth(2).unwrap().to_string())
+        .collect();
+    assert_eq!(wants.len(), N_EXPLICIT);
+    let mut checked = 0;
+    for (i, region) in regions().iter().enumerate().take(N_EXPLICIT) {
+        let want = &wants[i];
+        if !want.starts_with("G ") {
+            continue;
+        }
+        let ploidy = if i % 4 == 3 { 1 } else { 2 };
+        let stage = if ploidy == 1 {
+            &mut haploid
+        } else {
+            &mut diploid
+        };
+        let ra = assemble_region(region, &header).unwrap().unwrap();
+        let t = ra.trimmed.as_ref().unwrap();
+        let lk = compute_read_likelihoods(&t.haplotypes, &t.reads).unwrap();
+        let realigned = realign_reads_to_best_haplotype(
+            &lk,
+            &t.haplotypes,
+            &t.haplotypes[t.ref_index],
+            ra.padded_reference_loc(),
+        )
+        .unwrap();
+        let (calls, failed) = genotype_region_events_in_order(
+            t,
+            &lk,
+            &realigned,
+            ra.full_reference_with_padding(),
+            ra.padded_reference_loc(),
+            ploidy,
+            MAX_GENOTYPE_COUNT,
+            CallingMode::Gvcf,
+        )
+        .unwrap();
+        assert!(failed.is_none());
+        let mut annotate = |mut vc: VariantContext,
+                            ev: &EventCall|
+         -> Result<(VariantContext, QdValue), HcError> {
+            let lk = ev.annotation_likelihoods_for(&vc.alleles);
+            let mut g = vc.genotype.take().unwrap();
+            annotate_genotype(&vc, &mut g, &lk)?;
+            vc.genotype = Some(g);
+            Ok((vc, QdValue::None))
+        };
+        let pending = finish_events_with(calls, ploidy, &mut annotate).unwrap();
+        let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
+        let finals = stage
+            .emit_region_with(pending, ploidy, &mut annotate, &mut rng)
+            .unwrap();
+        assert_eq!(rng, JavaRandom::new(GATK_RANDOM_SEED));
+        let got: Vec<String> = finals
+            .iter()
+            .map(|f| {
+                let g = f.genotype.as_ref().unwrap();
+                format!(
+                    "{} {} {} {} {} {}",
+                    f.contig,
+                    f.start,
+                    f.end,
+                    join(&f.alleles, ","),
+                    gt_text(g),
+                    g.ad.as_ref().map_or("-".to_string(), |a| join(a, ","))
+                )
+            })
+            .collect();
+        let (want_finals, want_queue) = gvcf_region_finals(want);
+        assert_eq!(got, want_finals, "case {i}");
+        if let Some(q) = want_queue {
+            assert_eq!(queue_text(&stage.deletions), q, "case {i} queue");
+        }
+        checked += 1;
+    }
+    assert!(checked > 100, "{checked}");
 }

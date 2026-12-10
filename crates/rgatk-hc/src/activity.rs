@@ -11,6 +11,8 @@
 //! probability is computed from integer PLs, by
 //! `GenotypingEngine.calculateSingleSampleRefVsAnyActiveStateProfileValue`.
 
+use std::borrow::Borrow;
+
 use rgatk_java::jmath;
 
 use crate::gatk_math::{
@@ -80,26 +82,72 @@ fn is_alt_before_assembly(p: &PileupElement, ref_base: u8) -> bool {
         || p.next_to_soft_clip
 }
 
+/// `ReferenceConfidenceModel.isAltAfterAssembly` (ReferenceConfidenceModel.java:507-509): a
+/// different base or a deletion (insertion and soft-clip adjacency do not count).
+fn is_alt_after_assembly(p: &PileupElement, ref_base: u8) -> bool {
+    p.base != ref_base || p.is_deletion
+}
+
+/// `RefVsAnyResult` (with `ReferenceConfidenceResult`'s depths): the log10 likelihoods of
+/// 0..=ploidy alt copies and the counts of the elements that were used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefVsAnyResult {
+    pub genotype_likelihoods: Vec<f64>,
+    pub ref_depth: i32,
+    pub non_ref_depth: i32,
+}
+
+impl RefVsAnyResult {
+    /// `getAD()`: `[refDepth, nonRefDepth]`.
+    pub fn ad(&self) -> [i32; 2] {
+        [self.ref_depth, self.non_ref_depth]
+    }
+
+    /// `getDP()`: `refDepth + nonRefDepth`.
+    pub fn dp(&self) -> i32 {
+        self.ref_depth + self.non_ref_depth
+    }
+
+    /// `getGenotypeLikelihoodsCappedByHomRefLikelihood()`: each likelihood capped by the hom-ref
+    /// one (`Math.min(gl[i], gl[0])`).
+    pub fn genotype_likelihoods_capped_by_hom_ref(&self) -> Vec<f64> {
+        let hom_ref = self.genotype_likelihoods[0];
+        self.genotype_likelihoods
+            .iter()
+            .map(|&gl| jmath::min(gl, hom_ref))
+            .collect()
+    }
+}
+
 /// `ReferenceConfidenceModel.calcGenotypeLikelihoodsOfRefVsAny(ploidy, pileup, refBase, mbq,
-/// hqSoftClips, readsWereRealigned = false)` with the non-flow model: the log10 likelihoods of
-/// 0..=ploidy alt copies, summed per element in pileup order. `reads` is what the elements'
-/// `read` indexes.
+/// hqSoftClips, readsWereRealigned)` with the non-flow model and `useSoftClippedBases = true`
+/// (ReferenceConfidenceModel.java:399-435, 473-510): the log10 likelihoods of 0..=ploidy alt
+/// copies, summed per element in pileup order, and the ref/non-ref depths. `reads` is what the
+/// elements' `read` indexes.
 ///
 /// An element is skipped when it is not a deletion and its quality, as a Java signed byte, is at
 /// most `mbq` (so qualities 128-255 are always skipped); deletions count at quality 30.
-pub fn calc_genotype_likelihoods_of_ref_vs_any(
+/// `reads_were_realigned` picks the alt test: `isAltAfterAssembly` (the reference model) or
+/// `isAltBeforeAssembly` (`isActive`). Alt elements next to a soft clip add their read's
+/// high-quality soft-clip count to `hq_soft_clips` when it is given.
+pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
     ploidy: usize,
     pileup: &[PileupElement],
-    reads: &[HcRead],
+    reads: &[R],
     ref_base: u8,
     mbq: u8,
-    hq_soft_clips: &mut RunningAverage,
-) -> Vec<f64> {
+    mut hq_soft_clips: Option<&mut RunningAverage>,
+    reads_were_realigned: bool,
+) -> RefVsAnyResult {
     let likelihood_count = ploidy + 1;
     let log10_ploidy = jmath::log10(ploidy as f64);
     let log10_one_third = log10_one_third();
     let min_base_qual = mbq as i8;
-    let mut gls = vec![0.0; likelihood_count];
+    let mut result = RefVsAnyResult {
+        genotype_likelihoods: vec![0.0; likelihood_count],
+        ref_depth: 0,
+        non_ref_depth: 0,
+    };
     let mut read_count: i32 = 0;
     for p in pileup {
         let qual: i8 = if p.is_deletion {
@@ -112,19 +160,26 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any(
         }
         read_count += 1;
         // applyPileupElementRefVsNonRefLikelihoodAndCount (ReferenceConfidenceModel.java:473-500).
-        let is_alt = is_alt_before_assembly(p, ref_base);
+        let is_alt = if reads_were_realigned {
+            is_alt_after_assembly(p, ref_base)
+        } else {
+            is_alt_before_assembly(p, ref_base)
+        };
         let q = qual as u8;
         let (reference_likelihood, non_ref_likelihood) = if is_alt {
+            result.non_ref_depth += 1;
             (
                 qual_to_error_prob_log10(q) + log10_one_third,
                 qual_to_prob_log10(q),
             )
         } else {
+            result.ref_depth += 1;
             (
                 qual_to_prob_log10(q),
                 qual_to_error_prob_log10(q) + log10_one_third,
             )
         };
+        let gls = &mut result.genotype_likelihoods;
         gls[0] += reference_likelihood + log10_ploidy;
         gls[likelihood_count - 1] += non_ref_likelihood + log10_ploidy;
         let mut j = likelihood_count as i64 - 2;
@@ -141,17 +196,19 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any(
             j -= 1;
         }
         if is_alt && p.next_to_soft_clip {
-            hq_soft_clips.add(f64::from(count_high_quality_soft_clips(
-                &reads[p.read],
-                HQ_BASE_QUALITY_SOFTCLIP_THRESHOLD,
-            )));
+            if let Some(hq) = hq_soft_clips.as_deref_mut() {
+                hq.add(f64::from(count_high_quality_soft_clips(
+                    reads[p.read].borrow(),
+                    HQ_BASE_QUALITY_SOFTCLIP_THRESHOLD,
+                )));
+            }
         }
     }
     let denominator = f64::from(read_count) * log10_ploidy;
-    for gl in &mut gls {
+    for gl in &mut result.genotype_likelihoods {
         *gl -= denominator;
     }
-    gls
+    result
 }
 
 /// `HaplotypeCallerEngine.isActive` for one sample at `pos`: `pileup` is the locus pileup,
@@ -182,8 +239,10 @@ pub fn is_active(
         reads,
         ref_base,
         mbq,
-        &mut hq_soft_clips,
-    );
+        Some(&mut hq_soft_clips),
+        false,
+    )
+    .genotype_likelihoods;
     // GenotypeBuilder.PL(double[]) then getLikelihoods().getAsVector().
     let quantised = gls_from_pls(&pls_from_log10(&gls));
     let prob = biallelic_non_ref_posterior(&quantised, ploidy);

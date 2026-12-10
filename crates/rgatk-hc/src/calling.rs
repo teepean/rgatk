@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypingEngine.java, HaplotypeCallerGenotypingEngine.java, AlleleSubsettingUtils.java, GATKVariantContextUtils.java and AlignmentUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypingEngine.java, HaplotypeCallerGenotypingEngine.java, HaplotypeCallerEngine.java, AlleleSubsettingUtils.java, GATKVariantContextUtils.java and AlignmentUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `gq_log10_from_likelihoods` ports htsjdk 4.2.0 GenotypeLikelihoods.java and GeneralUtils.java,
 // the GQ of `genotype_log10_p_error` htsjdk GenotypeBuilder.java (Copyright The Broad Institute;
 // MIT License).
@@ -25,11 +25,27 @@
 //!    when hom-ref is not better than the next genotype by more than 0.1, GQ from the GLs), and the
 //!    INFO `MLEAC` / `MLEAF` (`min(1, AC / AN)` with AN the called alleles of the genotype).
 //!
+//! In GVCF mode ([`CallingMode::Gvcf`]: `-ERC GVCF`, the site carries `<NON_REF>` last) the
+//! settings `HaplotypeCallerEngine.validateAndInitializeArgs` makes (HaplotypeCallerEngine.java:
+//! 387-393) and `forceKeepAllele` (HaplotypeCallerGenotypingEngine.java:90-93) change steps 2-6:
+//! - step 2 counts `<NON_REF>` among the alternates, but `calculateMostLikelyAlleles` does not
+//!   (it keeps `<NON_REF>` besides the 6 best proper alternates);
+//! - step 4: the threshold is -0.0 and every alternate that is not a spurious `*` is output,
+//!   plausible or not (so `<NON_REF>` always is);
+//! - step 5: the confidence is `log10ProbOnlyRefAlleleExists` at every site
+//!   (`annotateAllSitesWithPLs`); a site is dropped only when it is monomorphic and its first
+//!   output alternate is not `<NON_REF>` (a site whose only real alternates were spurious `*`
+//!   comes out as REF + `<NON_REF>`); a `*` never stands alone; never `LowQual`;
+//! - step 6: a most likely genotype containing `<NON_REF>` becomes hom-ref with all-zero PLs
+//!   (its GQ is still the margin of that genotype, `makeGenotypeCall`), and `MLEAC`/`MLEAF` cover
+//!   `<NON_REF>`.
+//!
 //! GATK records the call's deletions (`recordDeletions`) inside `calculateGenotypes`, after step 5;
-//! here the ordered stage does it ([`crate::output_stage::OutputStage::emit_region`]): for a `*`
-//! event right after the call is returned, before the annotations; for any other event (genotyped
-//! in the region stage, where the queue is never read) from the call's recorded deletion sizes,
-//! at the same place in event order.
+//! here the ordered stage does it ([`crate::output_stage::OutputStage::emit_region`]) from the
+//! call's deletion sizes (taken from the untrimmed call), in event order: for a `*` event once
+//! `finish_event` has returned the annotated and trimmed call (the annotations read no queue, so
+//! the order is GATK's), for any other event (genotyped and annotated in the region stage, where
+//! the queue is never read) when its finished record is reached.
 
 use rgatk_java::jcompare::double_compare;
 use rgatk_java::jmath;
@@ -55,11 +71,45 @@ pub const SUM_GL_THRESH_NOCALL: f64 = -0.1;
 pub const MLE_ALLELE_COUNT_KEY: &str = "MLEAC";
 /// `GATKVCFConstants.MLE_ALLELE_FREQUENCY_KEY`.
 pub const MLE_ALLELE_FREQUENCY_KEY: &str = "MLEAF";
+/// `GATKVCFConstants.LOW_QUAL_FILTER_NAME`.
+pub const LOW_QUAL_FILTER_NAME: &str = "LowQual";
 /// htsjdk `CommonInfo.NO_LOG10_PERROR`.
 const NO_LOG10_PERROR: f64 = 1.0;
 
 fn err(msg: impl Into<String>) -> HcError {
     HcError::Genotyping(msg.into())
+}
+
+/// The reference-confidence mode genotyping and calling run in (`--emit-ref-confidence`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CallingMode {
+    /// `-ERC NONE`: plain VCF calling.
+    #[default]
+    Normal,
+    /// `-ERC GVCF`: `<NON_REF>` on every event, threshold -0.0, every allele kept.
+    Gvcf,
+}
+
+impl CallingMode {
+    /// `--standard-min-confidence-threshold-for-calling`: 30, or -0.0 in GVCF mode (set by
+    /// `HaplotypeCallerEngine.validateAndInitializeArgs` whatever the user gave).
+    pub fn standard_confidence_for_calling(self) -> f64 {
+        match self {
+            CallingMode::Normal => STANDARD_CONFIDENCE_FOR_CALLING,
+            CallingMode::Gvcf => -0.0,
+        }
+    }
+
+    /// `annotateAllSitesWithPLs`: forced on in GVCF mode.
+    pub fn annotate_all_sites_with_pls(self) -> bool {
+        self == CallingMode::Gvcf
+    }
+
+    /// `HaplotypeCallerGenotypingEngine.forceKeepAllele(allele)`: `<NON_REF>`, or any allele
+    /// with a reference-confidence mode.
+    pub fn force_keep_allele(self, allele: &Allele) -> bool {
+        allele.is_non_ref() || self != CallingMode::Normal
+    }
 }
 
 /// `GenotypeAssignmentMethod`: the two methods normal-mode calling uses.
@@ -74,6 +124,11 @@ pub enum GenotypeAssignmentMethod {
 /// `GenotypingEngine.passesCallThreshold`: `conf >= 30`.
 pub fn passes_call_threshold(conf: f64) -> bool {
     conf >= STANDARD_CONFIDENCE_FOR_CALLING
+}
+
+/// `GATKVariantContextUtils.noAllelesOrFirstAlleleIsNotNonRef(altAlleles)`.
+fn no_alleles_or_first_allele_is_not_non_ref(alt_alleles: &[Allele]) -> bool {
+    alt_alleles.first().is_none_or(|a| !a.is_non_ref())
 }
 
 /// htsjdk `GenotypeBuilder.log10PError(v)` as a GQ: `None` for `NO_LOG10_PERROR` (1.0), else
@@ -203,9 +258,11 @@ fn is_no_call(g: &Genotype) -> bool {
     !g.alleles.is_empty() && g.alleles.iter().all(Option::is_none)
 }
 
-/// `GATKVariantContextUtils.makeGenotypeCall` for the two methods normal mode uses: sets the
+/// `GATKVariantContextUtils.makeGenotypeCall` for the two methods HaplotypeCaller uses: sets the
 /// alleles (indexes into `alleles_to_use`) and, for `USE_PLS_TO_ASSIGN` with alternates, the GQ
-/// of `gb`.
+/// of `gb`. With `USE_PLS_TO_ASSIGN`, a most likely genotype containing `<NON_REF>` becomes
+/// hom-ref with all-zero PLs (GVCF mode); the GQ that follows (`log10PError(gq)` after the
+/// `log10PError(0)`) is still that genotype's margin.
 pub fn make_genotype_call(
     ploidy: usize,
     gb: &mut Genotype,
@@ -234,14 +291,21 @@ pub fn make_genotype_call(
                 let max_likelihood_index = max_element_index(gls);
                 let allele_counts = GenotypeAlleleCounts::from_index(ploidy, max_likelihood_index)?;
                 let gq = gq_log10_from_likelihoods(max_likelihood_index, gls);
-                if max_likelihood_index == 0 && gq > SUM_GL_THRESH_NOCALL {
+                let final_alleles = allele_counts.allele_indices();
+                let non_ref = alleles_to_use.iter().position(Allele::is_non_ref);
+                if non_ref.is_some_and(|n| final_alleles.contains(&n)) {
+                    // the reference is allelesToUse's first reference allele
+                    let reference = alleles_to_use
+                        .iter()
+                        .position(Allele::is_reference)
+                        .ok_or_else(|| err("no reference allele to assign (makeGenotypeCall)"))?;
+                    gb.alleles = vec![Some(reference); ploidy];
+                    gb.pl = Some(vec![0; gls.len()]);
+                    gb.gq = genotype_log10_p_error(0.0);
+                } else if max_likelihood_index == 0 && gq > SUM_GL_THRESH_NOCALL {
                     gb.alleles = vec![None; ploidy];
                 } else {
-                    gb.alleles = allele_counts
-                        .allele_indices()
-                        .into_iter()
-                        .map(Some)
-                        .collect();
+                    gb.alleles = final_alleles.into_iter().map(Some).collect();
                 }
                 if alleles_to_use.len() > 1 {
                     gb.gq = genotype_log10_p_error(gq);
@@ -306,6 +370,7 @@ pub fn subset_alleles(
         ad: g.ad.clone(),
         dp: g.dp,
         gq: None,
+        ..Default::default()
     };
     if new_log10_gq != f64::NEG_INFINITY && g.gq.is_some() {
         gb.gq = genotype_log10_p_error(new_log10_gq);
@@ -327,16 +392,40 @@ pub fn subset_alleles(
         original_alleles,
     )?;
     if let (Some(ad), true) = (&g.ad, gb.ad.is_some()) {
-        gb.ad = Some(new_to_old.iter().map(|&o| ad[o]).collect());
+        // getNewAlleleBasedReadCountAnnotation: <NON_REF> loses its count
+        let mut new_ad: Vec<i32> = new_to_old.iter().map(|&o| ad[o]).collect();
+        if let Some(n) = alleles_to_keep.iter().position(Allele::is_non_ref) {
+            new_ad[n] = 0;
+        }
+        gb.ad = Some(new_ad);
     }
     Ok(gb)
 }
 
 /// `AlleleSubsettingUtils.calculateMostLikelyAlleles(vc, ploidy, numAltAllelesToKeep, false)`
-/// for one genotype with `pls`: the indexes of the alleles kept, in allele order (the reference
-/// first).
+/// for one genotype with `pls` and no `<NON_REF>` allele: the indexes of the alleles kept, in
+/// allele order (the reference first).
 pub fn calculate_most_likely_alleles(
     allele_count: usize,
+    pls: &[i32],
+    ploidy: usize,
+    num_alt_alleles_to_keep: usize,
+) -> Result<Vec<usize>, HcError> {
+    calculate_most_likely_alleles_with_non_ref(
+        allele_count,
+        None,
+        pls,
+        ploidy,
+        num_alt_alleles_to_keep,
+    )
+}
+
+/// [`calculate_most_likely_alleles`] for a site whose `<NON_REF>` allele (if any) is at
+/// `non_ref_index`: `<NON_REF>` is not a proper alternate (it is not counted against
+/// `num_alt_alleles_to_keep`) and is always kept (`filterToMaxNumberOfAltAllelesBasedOnScores`).
+pub fn calculate_most_likely_alleles_with_non_ref(
+    allele_count: usize,
+    non_ref_index: Option<usize>,
     pls: &[i32],
     ploidy: usize,
     num_alt_alleles_to_keep: usize,
@@ -351,7 +440,8 @@ pub fn calculate_most_likely_alleles(
             "numAltAllelesToKeep must be > 0, but numAltAllelesToKeep=0",
         ));
     }
-    if num_alt_alleles_to_keep >= allele_count - 1 {
+    let number_of_alleles_that_arent_proper_alts = if non_ref_index.is_some() { 2 } else { 1 };
+    if num_alt_alleles_to_keep >= allele_count - number_of_alleles_that_arent_proper_alts {
         return Ok((0..allele_count).collect());
     }
     // calculateLikelihoodSums(vc, ploidy, false)
@@ -366,30 +456,40 @@ pub fn calculate_most_likely_alleles(
         }
     }
     // filterToMaxNumberOfAltAllelesBasedOnScores: stable sort by Double.compare, descending
-    let mut alts: Vec<usize> = (1..allele_count).collect();
+    let mut alts: Vec<usize> = (1..allele_count)
+        .filter(|&n| Some(n) != non_ref_index)
+        .collect();
     alts.sort_by(|&a, &b| double_compare(likelihood_sums[b], likelihood_sums[a]));
     alts.truncate(num_alt_alleles_to_keep);
     Ok((0..allele_count)
-        .filter(|i| *i == 0 || alts.contains(i))
+        .filter(|&i| i == 0 || Some(i) == non_ref_index || alts.contains(&i))
         .collect())
 }
 
 /// [`calculate_genotypes_vc`] on the context GATK builds for an event
-/// (`EventCall::vc_with_genotype`: the merged site with a no-call genotype carrying the PLs).
+/// (`EventCall::vc_with_genotype`: the merged site with a no-call genotype carrying the PLs), in
+/// the event's mode.
 pub fn calculate_genotypes(
     call: &EventCall,
     ploidy: usize,
     upstream_deletions: &UpstreamDeletions,
 ) -> Result<Option<VariantContext>, HcError> {
-    calculate_genotypes_vc(&call.vc_with_genotype(ploidy), ploidy, upstream_deletions)
+    calculate_genotypes_vc(
+        &call.vc_with_genotype(ploidy),
+        ploidy,
+        upstream_deletions,
+        call.mode,
+    )
 }
 
-/// `GenotypingEngine.calculateGenotypes(vc, gpc, [])` (see the module documentation). `vc` has
-/// one genotype of `ploidy` alleles with PLs; the deletions are only read.
+/// `GenotypingEngine.calculateGenotypes(vc, gpc, [])` (see the module documentation) with the
+/// settings of `mode`. `vc` has one genotype of `ploidy` alleles with PLs; the deletions are only
+/// read.
 pub fn calculate_genotypes_vc(
     vc: &VariantContext,
     ploidy: usize,
     upstream_deletions: &UpstreamDeletions,
+    mode: CallingMode,
 ) -> Result<Option<VariantContext>, HcError> {
     let Some(g) = vc.genotype.as_ref() else {
         return Ok(None);
@@ -405,12 +505,18 @@ pub fn calculate_genotypes_vc(
     let mut reduced_alleles: Vec<Allele> = vc.alleles.clone();
     let mut reduced_pl: Vec<i32> = pl.clone();
     if MAX_ALTERNATE_ALLELES < vc.alleles.len() - 1 {
-        let keep: Vec<Allele> =
-            calculate_most_likely_alleles(vc.alleles.len(), pl, ploidy, MAX_ALTERNATE_ALLELES)?
-                .into_iter()
-                .map(|i| vc.alleles[i].clone())
-                .collect();
-        // keep has 1 + MAX_ALTERNATE_ALLELES alleles, never the reference alone
+        let non_ref_index = vc.alleles.iter().position(Allele::is_non_ref);
+        let keep: Vec<Allele> = calculate_most_likely_alleles_with_non_ref(
+            vc.alleles.len(),
+            non_ref_index,
+            pl,
+            ploidy,
+            MAX_ALTERNATE_ALLELES,
+        )?
+        .into_iter()
+        .map(|i| vc.alleles[i].clone())
+        .collect();
+        // keep has at least 1 + MAX_ALTERNATE_ALLELES alleles, never the reference alone
         let reduced = subset_alleles(
             g,
             ploidy,
@@ -425,14 +531,20 @@ pub fn calculate_genotypes_vc(
     let af = af_calculator::calculate(&gls_from_pls(&reduced_pl), &reduced_alleles, ploidy)?;
 
     // calculateOutputAlleleSubset
+    let threshold = mode.standard_confidence_for_calling();
+    let alternative_allele_count = reduced_alleles.len() - 1;
     let mut output_alts: Vec<Allele> = Vec::new();
     let mut mle_counts: Vec<i32> = Vec::new();
     let mut site_is_monomorphic = true;
     for (i, allele) in reduced_alleles.iter().enumerate().skip(1) {
-        let is_plausible = af.passes_threshold(i - 1, STANDARD_CONFIDENCE_FOR_CALLING);
+        let is_non_ref_which_is_lone_alt_allele =
+            alternative_allele_count == 1 && allele.is_non_ref();
+        let is_plausible = af.passes_threshold(i - 1, threshold);
         let is_spurious_spanning_deletion = allele.is_span_del()
             && !upstream_deletions.is_vc_covered_by_deletion(vc.contig, vc.start);
-        let to_output = is_plausible && !is_spurious_spanning_deletion;
+        let to_output =
+            (is_plausible || mode.force_keep_allele(allele) || is_non_ref_which_is_lone_alt_allele)
+                && !is_spurious_spanning_deletion;
         site_is_monomorphic &= !(is_plausible && !is_spurious_spanning_deletion);
         if to_output {
             output_alts.push(allele.clone());
@@ -440,25 +552,39 @@ pub fn calculate_genotypes_vc(
         }
     }
 
-    // passesEmitThreshold is false for a monomorphic site (EMIT_VARIANTS_ONLY), whose confidence
-    // (log10ProbVariantPresent) is then never used.
-    if site_is_monomorphic {
+    // passesEmitThreshold: EMIT_VARIANTS_ONLY needs a polymorphic site, whose confidence is
+    // log10ProbOnlyRefAlleleExists. A monomorphic site passes only with a first output alternate
+    // <NON_REF>; its confidence is then log10ProbOnlyRefAlleleExists too (annotateAllSitesWithPLs,
+    // which GVCF mode sets and whose <NON_REF> it needs), so log10ProbVariantPresent is never
+    // used.
+    let first_alt_is_not_non_ref = no_alleles_or_first_allele_is_not_non_ref(&output_alts);
+    if site_is_monomorphic && first_alt_is_not_non_ref {
         return Ok(None);
+    }
+    if site_is_monomorphic && !mode.annotate_all_sites_with_pls() {
+        return Err(err(
+            "a monomorphic site with <NON_REF> first is only called in GVCF mode (log10ProbVariantPresent is not ported)",
+        ));
     }
     let log10_confidence = af.log10_p_no_variant + 0.0;
     let phred_scaled_confidence = (-10.0 * log10_confidence) + 0.0;
-    if !passes_call_threshold(phred_scaled_confidence) {
+    let passes_emit_threshold = !site_is_monomorphic && phred_scaled_confidence >= threshold;
+    if !passes_emit_threshold && first_alt_is_not_non_ref {
         return Ok(None);
     }
     if output_alts.len() == 1 && output_alts[0].is_span_del() {
         return Ok(None);
     }
+    // passesCallThreshold: below it GATK sets LowQual. In normal mode every call here passed
+    // the same threshold to be emitted; in GVCF mode the threshold is -0.0 and the confidence is
+    // never negative.
+    let passes_call_threshold = phred_scaled_confidence >= threshold;
 
     let mut output_alleles = Vec::with_capacity(1 + output_alts.len());
     output_alleles.push(vc.reference().clone());
     output_alleles.extend(output_alts);
-    // output_alleles has an alternate (the site is not monomorphic): subsetAlleles, never
-    // subsetToRefOnly; passesCallThreshold holds, so no LowQual filter.
+    // output_alleles has an alternate (a polymorphic site, or <NON_REF>): subsetAlleles, never
+    // subsetToRefOnly
     let genotype = subset_alleles(
         g,
         ploidy,
@@ -475,6 +601,9 @@ pub fn calculate_genotypes_vc(
         .collect();
 
     let mut call = VariantContext::new(vc.contig, vc.start, vc.end, output_alleles)?;
+    if !passes_call_threshold {
+        call.filters = Some(vec![LOW_QUAL_FILTER_NAME.to_string()]);
+    }
     call.genotype = Some(genotype);
     // getPhredScaledQual() = log10PError * -10 + 0.0
     call.qual = Some((log10_confidence * -10.0) + 0.0);

@@ -34,6 +34,19 @@
 // one site (reference extension), spanning deletions becoming '*' (and an insertion right after a
 // deletion), 8 alternate alleles at ploidy 2 (45 genotypes, no cut), ploidy 1, and the
 // genotype-count cut (removeAltAllelesIfTooManyGenotypes) with --max-genotype-count 10, 3 and 4.
+// GVCF SECTION (-ERC GVCF; GvcfEngine, see its comment): the same generated regions and hand
+// inputs with <NON_REF>, the real calculateGenotypes, the annotation likelihoods after
+// updateNonRefAlleleLikelihoods and the final (annotated, possibly trimmed) calls with AD, plus
+// GVCF-only hand cases (NON_REF medians of an even count and the NaN fallback, a haploid site whose
+// most likely genotype is <NON_REF>, low-quality hets, an implausible allele kept, six alternates,
+// [REF,*,<NON_REF>] sites, a spurious '*' leaving REF+<NON_REF>, a '*' made non-spurious by a
+// <NON_REF> pseudo-deletion, a genotype-count cut to the reference alone) and a direct
+// AlleleLikelihoods.addNonReferenceAllele/updateNonRefAlleleLikelihoods probe. Outputs:
+//   genotyping_gvcf_regions.tsv / genotyping_gvcf_digests.tsv (as the normal-mode files; the event
+//     text gains "C <call> Q <queue>" after the PLs and, for a call, "F <final>" after "W <fnv>"),
+//   genotyping_gvcf_hand.tsv (as genotyping_hand.tsv), genotyping_gvcf_nonref.tsv.
+// GENOTYPING_GVCF_ONLY=1 in the environment skips the normal-mode files (for iterating).
+// Rust twins: crates/rgatk-hc/tests/genotyping.rs (gvcf_*, non_ref_*), tests/calling.rs (gvcf_*).
 // Run from the repo root:
 //   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
@@ -163,18 +176,8 @@ class CaptureAnnotation implements InfoFieldAnnotation {
     }
 }
 
-class CaptureEngine extends HaplotypeCallerGenotypingEngine {
-    final int ploidy;
-    CaptureEngine(HaplotypeCallerArgumentCollection args) {
-        super(args, SAMPLES, false, false);
-        ploidy = args.standardArgs.genotypeArgs.samplePloidy;
-        setAnnotationEngine(new VariantAnnotatorEngine(List.of(new CaptureAnnotation()), null, Collections.emptyList(), false, false));
-    }
-    @Override
-    protected GenotypesContext calculateGLsForThisEvent(final AlleleLikelihoods<GATKRead, Allele> rl, final VariantContext mergedVC,
-                                                        final List<Allele> noCallAlleles, final byte[] paddedReference,
-                                                        final int offsetForRefIntoEvent, final DragstrReferenceAnalyzer dragstrs) {
-        GenotypesContext g = super.calculateGLsForThisEvent(rl, mergedVC, noCallAlleles, paddedReference, offsetForRefIntoEvent, dragstrs);
+// the event text up to the PLs (the capture of calculateGLsForThisEvent), left in CUR
+void captureGLs(final AlleleLikelihoods<GATKRead, Allele> rl, final VariantContext mergedVC, GenotypesContext g, int ploidy) {
         if (CUR != null) throw new IllegalStateException("previous event not annotated");
         if (!rl.alleles().equals(mergedVC.getAlleles())) throw new IllegalStateException("likelihood allele order");
         int loc = mergedVC.getStart();
@@ -200,6 +203,21 @@ class CaptureEngine extends HaplotypeCallerGenotypingEngine {
         sb.append(SEP).append("P").append(SEP).append(Arrays.stream(pls).mapToObj(String::valueOf).collect(Collectors.joining(",")));
         CUR = sb;
         CUR_N = ev.size();
+}
+
+class CaptureEngine extends HaplotypeCallerGenotypingEngine {
+    final int ploidy;
+    CaptureEngine(HaplotypeCallerArgumentCollection args) {
+        super(args, SAMPLES, false, false);
+        ploidy = args.standardArgs.genotypeArgs.samplePloidy;
+        setAnnotationEngine(new VariantAnnotatorEngine(List.of(new CaptureAnnotation()), null, Collections.emptyList(), false, false));
+    }
+    @Override
+    protected GenotypesContext calculateGLsForThisEvent(final AlleleLikelihoods<GATKRead, Allele> rl, final VariantContext mergedVC,
+                                                        final List<Allele> noCallAlleles, final byte[] paddedReference,
+                                                        final int offsetForRefIntoEvent, final DragstrReferenceAnalyzer dragstrs) {
+        GenotypesContext g = super.calculateGLsForThisEvent(rl, mergedVC, noCallAlleles, paddedReference, offsetForRefIntoEvent, dragstrs);
+        captureGLs(rl, mergedVC, g, ploidy);
         return g;
     }
     @Override
@@ -217,22 +235,140 @@ HaplotypeCallerArgumentCollection argsWith(int ploidy, int maxGenotypeCount) {
 CaptureEngine DIPLOID = new CaptureEngine(argsWith(2, 1024));
 CaptureEngine HAPLOID = new CaptureEngine(argsWith(1, 1024));
 
+// ---- GVCF mode (-ERC GVCF) ----------------------------------------------------------------------
+// GvcfEngine: HaplotypeCallerGenotypingEngine built with the arguments HaplotypeCallerEngine.
+// validateAndInitializeArgs sets for -ERC GVCF (emitReferenceConfidence GVCF,
+// standardConfidenceForCalling -0.0, annotateAllSitesWithPLs true; no physical phasing here) and
+// run with emitReferenceConfidence = true. It captures the same event text as CaptureEngine (the
+// merged site, likelihoods, GLs and PLs now carry <NON_REF>), then runs the REAL calculateGenotypes
+// and appends "C <call text>" (or "C N") and "Q <queue>" (upstreamDeletionsLoc after the call, by
+// reflection, PriorityQueue.toArray order "<contig index>:<start>-<end>"); for a call the
+// annotation engine (DepthPerAlleleBySample + CaptureAnnotation) appends "A ... W <fnv>" over the
+// annotation likelihoods (after updateNonRefAlleleLikelihoods(call alleles) when the call lost
+// alleles), and the returned (annotated, possibly reverse-trimmed) call is appended as
+// "F <contig> <start> <end> <alleles> <GT> <AD>".
+// CALL TEXT: "<contig> <start> <end> <alleles> <QUAL %016x bits or -> <GT> <GQ or -> <PL or -> <INFO> <FILTER>"
+//   with INFO the sorted "KEY=v" pairs ("i" + ints, "d" + %016x doubles) joined by ';' (or '-'), FILTER
+//   '.' when no filters were applied (as hc-calling-fixtures.jsh).
+Field QUEUE_FIELD;
+{
+    QUEUE_FIELD = org.broadinstitute.hellbender.tools.walkers.genotyper.GenotypingEngine.class.getDeclaredField("upstreamDeletionsLoc");
+    QUEUE_FIELD.setAccessible(true);
+}
+String queueText(org.broadinstitute.hellbender.tools.walkers.genotyper.GenotypingEngine<?> eng) {
+    PriorityQueue<htsjdk.samtools.util.Locatable> q;
+    try { q = (PriorityQueue<htsjdk.samtools.util.Locatable>) QUEUE_FIELD.get(eng); } catch (IllegalAccessException ex) { throw new RuntimeException(ex); }
+    StringBuilder sb = new StringBuilder().append(q.size());
+    for (Object o : q.toArray()) {
+        htsjdk.samtools.util.Locatable l = (htsjdk.samtools.util.Locatable) o;
+        sb.append(SEP).append(l.getContig().substring(1)).append(':').append(l.getStart()).append('-').append(l.getEnd());
+    }
+    return sb.toString();
+}
+String valueText(Object v) {
+    if (v instanceof List) {
+        List<?> l = (List<?>) v;
+        if (!l.isEmpty() && l.get(0) instanceof Double)
+            return "d" + l.stream().map(x -> bits((Double) x)).collect(Collectors.joining(","));
+        if (!l.isEmpty() && l.get(0) instanceof Integer)
+            return "i" + l.stream().map(String::valueOf).collect(Collectors.joining(","));
+    }
+    throw new IllegalStateException("value " + v + " " + v.getClass());
+}
+String gtText(VariantContext vc, Genotype g) {
+    return g.getAlleles().stream().map(a -> a.isNoCall() ? "." : String.valueOf(vc.getAlleles().indexOf(a)))
+            .collect(Collectors.joining("/"));
+}
+String callText(VariantContext vc) {
+    if (vc == null) return "N";
+    StringBuilder sb = new StringBuilder();
+    sb.append(vc.getContig().substring(1)).append(SEP).append(vc.getStart()).append(SEP).append(vc.getEnd()).append(SEP)
+      .append(vc.getAlleles().stream().map(Allele::toString).collect(Collectors.joining(",")));
+    sb.append(SEP).append(vc.hasLog10PError() ? bits(vc.getPhredScaledQual()) : "-");
+    Genotype g = vc.getGenotype(0);
+    sb.append(SEP).append(gtText(vc, g)).append(SEP).append(g.hasGQ() ? String.valueOf(g.getGQ()) : "-").append(SEP)
+      .append(g.hasPL() ? Arrays.stream(g.getPL()).mapToObj(String::valueOf).collect(Collectors.joining(",")) : "-");
+    if (g.hasAD() || g.hasDP() || !g.getExtendedAttributes().isEmpty()) throw new IllegalStateException("genotype fields " + g);
+    TreeMap<String, Object> info = new TreeMap<>(vc.getAttributes());
+    sb.append(SEP).append(info.isEmpty() ? "-" : info.entrySet().stream().map(e -> e.getKey() + "=" + valueText(e.getValue()))
+            .collect(Collectors.joining(";")));
+    sb.append(SEP).append(!vc.filtersWereApplied() ? "." : vc.isFiltered() ? String.join(";", vc.getFilters()) : "PASS");
+    return sb.toString();
+}
+String finalText(VariantContext vc) {
+    Genotype g = vc.getGenotype(0);
+    return vc.getContig().substring(1) + SEP + vc.getStart() + SEP + vc.getEnd() + SEP
+            + vc.getAlleles().stream().map(Allele::toString).collect(Collectors.joining(",")) + SEP + gtText(vc, g) + SEP
+            + (g.hasAD() ? Arrays.stream(g.getAD()).mapToObj(String::valueOf).collect(Collectors.joining(",")) : "-");
+}
+
+List<Integer> CALLED = new ArrayList<>();
+
+class GvcfEngine extends HaplotypeCallerGenotypingEngine {
+    final int ploidy;
+    GvcfEngine(HaplotypeCallerArgumentCollection args) {
+        super(args, SAMPLES, false, false);
+        ploidy = args.standardArgs.genotypeArgs.samplePloidy;
+        setAnnotationEngine(new VariantAnnotatorEngine(
+                List.of(new org.broadinstitute.hellbender.tools.walkers.annotator.DepthPerAlleleBySample(), new CaptureAnnotation()),
+                null, Collections.emptyList(), false, false));
+    }
+    @Override
+    protected GenotypesContext calculateGLsForThisEvent(final AlleleLikelihoods<GATKRead, Allele> rl, final VariantContext mergedVC,
+                                                        final List<Allele> noCallAlleles, final byte[] paddedReference,
+                                                        final int offsetForRefIntoEvent, final DragstrReferenceAnalyzer dragstrs) {
+        GenotypesContext g = super.calculateGLsForThisEvent(rl, mergedVC, noCallAlleles, paddedReference, offsetForRefIntoEvent, dragstrs);
+        captureGLs(rl, mergedVC, g, ploidy);
+        return g;
+    }
+    @Override
+    public VariantContext calculateGenotypes(final VariantContext vc, final GenotypePriorCalculator gpc, final List<Event> givenAlleles) {
+        VariantContext call = super.calculateGenotypes(vc, gpc, givenAlleles);
+        CUR.append(SEP).append("C").append(SEP).append(callText(call)).append(SEP).append("Q").append(SEP).append(queueText(this));
+        if (call == null) {
+            EVENTS.add(CUR.toString());
+            CUR = null;
+        } else {
+            CALLED.add(EVENTS.size());
+        }
+        return call;
+    }
+}
+
+HaplotypeCallerArgumentCollection gvcfArgsWith(int ploidy, int maxGenotypeCount) {
+    HaplotypeCallerArgumentCollection a = argsWith(ploidy, maxGenotypeCount);
+    a.emitReferenceConfidence = ReferenceConfidenceMode.GVCF;
+    a.standardArgs.genotypeArgs.standardConfidenceForCalling = -0.0;
+    a.standardArgs.annotateAllSitesWithPLs = true;
+    return a;
+}
+GvcfEngine GVCF_DIPLOID = new GvcfEngine(gvcfArgsWith(2, 1024));
+GvcfEngine GVCF_HAPLOID = new GvcfEngine(gvcfArgsWith(1, 1024));
+
 // runs the engine; returns the event texts (throws what GATK throws)
-List<String> genotype(CaptureEngine eng, List<Haplotype> haps, AlleleLikelihoods<GATKRead, Haplotype> lk, List<GATKRead> filtered,
+List<String> genotype(HaplotypeCallerGenotypingEngine eng, List<Haplotype> haps, AlleleLikelihoods<GATKRead, Haplotype> lk, List<GATKRead> filtered,
                       byte[] ref, SimpleInterval refLoc, SimpleInterval window, SAMFileHeader header, String sep) {
+    boolean gvcf = eng instanceof GvcfEngine;
     EVENTS.clear();
+    CALLED.clear();
     CUR = null;
     CUR_HAPS = haps;
     SEP = sep;
     Map<String, List<GATKRead>> filt = new HashMap<>();
     filt.put("S", new ArrayList<>(filtered));
-    eng.assignGenotypeLikelihoods(haps, lk, filt, ref, refLoc, window, new FeatureContext(), Collections.emptyList(), false, 0, header,
+    CalledHaplotypes ch = eng.assignGenotypeLikelihoods(haps, lk, filt, ref, refLoc, window, new FeatureContext(), Collections.emptyList(), gvcf, 0, header,
             false, new HashSet<>(), lk);
     if (CUR != null) throw new IllegalStateException("last event not annotated");
+    if (gvcf) {
+        List<VariantContext> calls = ch.getCalls();
+        if (calls.size() != CALLED.size()) throw new IllegalStateException("calls " + calls.size() + " vs " + CALLED.size());
+        for (int k = 0; k < calls.size(); k++)
+            EVENTS.set(CALLED.get(k), EVENTS.get(CALLED.get(k)) + SEP + "F" + SEP + finalText(calls.get(k)));
+    }
     return new ArrayList<>(EVENTS);
 }
 
-String caseText(int i, Case c) throws Exception {
+String caseText(int i, Case c, boolean gvcf) throws Exception {
     AssemblyRegion region = new AssemblyRegion(new SimpleInterval("t" + i, c.s, c.e), true, 100, HEADER);
     for (int j = 0; j < c.reads.size(); j++) {
         GATKRead r = build(c.reads.get(j), i);
@@ -292,7 +428,8 @@ String caseText(int i, Case c) throws Exception {
     int ploidy = i % 4 == 3 ? 1 : 2;
     List<String> evs;
     try {
-        evs = genotype(ploidy == 1 ? HAPLOID : DIPLOID, lk.alleles(), lk, new ArrayList<>(filtered),
+        HaplotypeCallerGenotypingEngine eng = gvcf ? (ploidy == 1 ? GVCF_HAPLOID : GVCF_DIPLOID) : (ploidy == 1 ? HAPLOID : DIPLOID);
+        evs = genotype(eng, lk.alleles(), lk, new ArrayList<>(filtered),
                 trimmed.getFullReferenceWithPadding(), trimmed.getPaddedReferenceLoc(), rg.getSpan(), HEADER, " ");
     } catch (RuntimeException ex) {
         System.out.println("case " + i + " GEXC " + ex);
@@ -303,14 +440,17 @@ String caseText(int i, Case c) throws Exception {
     return sb.toString();
 }
 
+boolean GVCF_ONLY = "1".equals(System.getenv("GENOTYPING_GVCF_ONLY"));
+// the generated regions in one mode: writes <prefix>_regions.tsv and <prefix>_digests.tsv
+void generated(String prefix, boolean gvcf) throws Exception {
 int[] STATS = new int[8];
-long EVENTS_TOTAL = 0, MULTI = 0, SPANDEL = 0, ADDED = 0, EXTENDED = 0;
+long EVENTS_TOTAL = 0, MULTI = 0, SPANDEL = 0, ADDED = 0, EXTENDED = 0, CALLS = 0;
 List<String> explicitRows = new ArrayList<>();
 List<String> digests = new ArrayList<>();
 Fnv64 total = new Fnv64();
 long t0 = System.currentTimeMillis();
 for (int i = 0; i < N_GENOTYPED; i++) {
-    String text = caseText(i, CASES.get(i));
+    String text = caseText(i, CASES.get(i), gvcf);
     if (text.equals("NOREADS")) STATS[0]++;
     else if (text.equals("EXC")) STATS[1]++;
     else if (text.equals("NOVAR")) STATS[2]++;
@@ -324,9 +464,11 @@ for (int i = 0; i < N_GENOTYPED; i++) {
             EVENTS_TOTAL++;
             String[] t = e.split(" ");
             String[] alleles = t[2].split(",");
-            if (alleles.length > 2) MULTI++;
+            if (alleles.length > 2 + (gvcf ? 1 : 0)) MULTI++;
             if (Arrays.asList(alleles).contains("*")) SPANDEL++;
             if (alleles[0].length() > 2) EXTENDED++;
+            if (gvcf && !Arrays.asList(t).contains("A")) continue;
+            if (gvcf) CALLS++;
             int a = Arrays.asList(t).indexOf("A");
             int r = Arrays.asList(t).indexOf("R");
             ADDED += Integer.parseInt(t[a + 1]) - Integer.parseInt(t[r + 1]);
@@ -338,14 +480,17 @@ for (int i = 0; i < N_GENOTYPED; i++) {
     total.bytes(text.getBytes()); total.bytes(new byte[] { '\n' });
 }
 digests.add("total\t" + N_GENOTYPED + "\t" + hex(total.finish()));
-Files.write(Paths.get(OUT_DIR + "genotyping_regions.tsv"), explicitRows);
-Files.write(Paths.get(OUT_DIR + "genotyping_digests.tsv"), digests);
-System.out.println(digests.get(digests.size() - 1));
+Files.write(Paths.get(OUT_DIR + prefix + "_regions.tsv"), explicitRows);
+Files.write(Paths.get(OUT_DIR + prefix + "_digests.tsv"), digests);
+System.out.println(prefix + ": " + digests.get(digests.size() - 1));
 System.out.println("seconds: " + (System.currentTimeMillis() - t0) / 1000.0);
 System.out.println("no reads: " + STATS[0] + "; exceptions: " + STATS[1] + "; no variation in span: " + STATS[2]
         + "; not genotyped: " + STATS[3] + "; realignment exceptions: " + STATS[5] + "; genotyping exceptions: " + STATS[6]
         + "; genotyped: " + STATS[4] + " regions, " + EVENTS_TOTAL + " events (" + MULTI + " multi-allelic, " + SPANDEL
-        + " with *, " + EXTENDED + " with a reference of 2+ bases), " + ADDED + " MQ-filtered reads added for annotation");
+        + " with *, " + EXTENDED + " with a reference of 2+ bases), " + ADDED + " MQ-filtered reads added for annotation"
+        + (gvcf ? ", " + CALLS + " calls" : ""));
+}
+if (!GVCF_ONLY) generated("genotyping", false);
 
 // ---- hand cases ------------------------------------------------------------------------------
 List<String> hand = new ArrayList<>();
@@ -391,7 +536,17 @@ double value(int r, int a, int nh) {
     return a == r % nh ? v + 3.0 : v;
 }
 
+// the normal-mode case into genotyping_hand.tsv and the same inputs in GVCF mode into
+// genotyping_gvcf_hand.tsv
 void handCase(String id, int ploidy, int maxGt, String ref, int winStart, int winEnd, List<Haplotype> haps,
+              List<GATKRead> reads, List<GATKRead> filtered) {
+    if (!GVCF_ONLY) handCaseIn(hand, false, id, ploidy, maxGt, ref, winStart, winEnd, haps, reads, filtered);
+    handCaseIn(handG, true, id, ploidy, maxGt, ref, winStart, winEnd, haps, reads, filtered);
+}
+List<String> handG = new ArrayList<>();
+// when set, VALUES[r][a] replaces value(r, a, nh)
+double[][] VALUES = null;
+void handCaseIn(List<String> hand, boolean gvcf, String id, int ploidy, int maxGt, String ref, int winStart, int winEnd, List<Haplotype> haps,
               List<GATKRead> reads, List<GATKRead> filtered) {
     hand.add("case\t" + id + "\t" + ploidy + "\t" + maxGt + "\t" + REF_START + "\t" + winStart + "\t" + winEnd + "\t" + ref);
     for (Haplotype h : haps)
@@ -405,7 +560,7 @@ void handCase(String id, int ploidy, int maxGt, String ref, int winStart, int wi
         GATKRead rd = reads.get(r);
         StringBuilder v = new StringBuilder();
         for (int a = 0; a < haps.size(); a++) {
-            double x = value(r, a, haps.size());
+            double x = VALUES != null ? VALUES[r][a] : value(r, a, haps.size());
             m.set(a, r, x);
             if (a > 0) v.append(',');
             v.append(bits(x));
@@ -415,13 +570,14 @@ void handCase(String id, int ploidy, int maxGt, String ref, int winStart, int wi
     for (GATKRead rd : filtered)
         hand.add("filt\t" + id + "\t" + rd.getName() + "\t" + rd.getStart() + "\t" + rd.getCigar() + "\t" + rd.getMappingQuality());
     try {
-        List<String> evs = genotype(new CaptureEngine(argsWith(ploidy, maxGt)), haps, lk, filtered, ref.getBytes(),
+        HaplotypeCallerGenotypingEngine eng = gvcf ? new GvcfEngine(gvcfArgsWith(ploidy, maxGt)) : new CaptureEngine(argsWith(ploidy, maxGt));
+        List<String> evs = genotype(eng, haps, lk, filtered, ref.getBytes(),
                 new SimpleInterval("h0", REF_START, REF_START + ref.length() - 1), new SimpleInterval("h0", winStart, winEnd), HH, "\t");
         for (String e : evs) hand.add("out\t" + id + "\t" + e);
-        System.out.println("hand " + id + ": " + evs.size() + " events");
+        System.out.println((gvcf ? "gvcf " : "") + "hand " + id + ": " + evs.size() + " events");
     } catch (RuntimeException ex) {
         hand.add("exc\t" + id + "\t" + ex.getClass().getSimpleName());
-        System.out.println("hand " + id + ": " + ex);
+        System.out.println((gvcf ? "gvcf " : "") + "hand " + id + ": " + ex);
     }
 }
 
@@ -511,7 +667,142 @@ handCase("alts8", 2, 1024, R0, REF_START + 10, REF_START + 69, eightAlts(), read
     tied.set(5, hap(e.get(7).getBaseString(), false, "41M1D38M", -2.0));
     handCase("cut4", 1, 4, R0, REF_START + 10, REF_START + 69, tied, readsAround(p, 2, 10), filteredAround(p));
 }
-Files.write(Paths.get(OUT_DIR + "genotyping_hand.tsv"), hand);
+if (!GVCF_ONLY) Files.write(Paths.get(OUT_DIR + "genotyping_hand.tsv"), hand);
+
+// ---- GVCF-only hand cases (genotyping_gvcf_hand.tsv) -----------------------------------------
+double NINF = Double.NEGATIVE_INFINITY;
+// rows given explicitly first, then fill(r, a) for the rest
+double[][] valuesOf(int nReads, int nh, double[][] given, java.util.function.BiFunction<Integer, Integer, Double> fill) {
+    double[][] v = new double[nReads][nh];
+    for (int r = 0; r < nReads; r++)
+        for (int a = 0; a < nh; a++)
+            v[r][a] = r < given.length ? given[r][a] : fill.apply(r, a);
+    return v;
+}
+void gvcfCase(String id, int ploidy, int maxGt, List<Haplotype> haps, List<GATKRead> reads, List<GATKRead> filtered, double[][] values) {
+    gvcfCaseW(id, ploidy, maxGt, REF_START + 10, haps, reads, filtered, values);
+}
+void gvcfCaseW(String id, int ploidy, int maxGt, int winStart, List<Haplotype> haps, List<GATKRead> reads, List<GATKRead> filtered,
+               double[][] values) {
+    VALUES = values;
+    handCaseIn(handG, true, id, ploidy, maxGt, R0, winStart, REF_START + 69, haps, reads, filtered);
+    VALUES = null;
+}
+{
+    List<Haplotype> e = eightAlts();
+    // 14. the NON_REF median of an even number of likelihoods (REF + 2 SNPs: two others below the
+    //     best), lower + 0.5 * (upper - lower) on fractions; a -inf pair (median NaN -> the best);
+    //     ties at the best; a value of -1e-300
+    List<GATKRead> rd = readsAround(40, 1, 12);
+    gvcfCase("even_median", 2, 1024, e.subList(0, 3), rd, filteredAround(40), valuesOf(rd.size(), 3, new double[][] {
+            {-1, -2, -5}, {-4, -1, -2}, {-3, -3, -1}, {-1, -1, -6}, {-2, NINF, -1}, {-1.5, -1.5, -1.5}, {-0.7, -3.3, -2.1},
+            {-0.1, -0.7, -0.3}, {-2.2, -0.1, -0.7}, {-1e-3, -1e-300, -5}}, (r, a) -> -0.3 * ((r * 5 + a * 3) % 7) - 0.05 * r));
+    // the median NaN fallback: REF + 1 SNP, every read with at most one likelihood below the best,
+    // ties (none below: NON_REF = the best) and -inf
+    gvcfCase("nan_median", 2, 1024, e.subList(0, 2), rd, filteredAround(40), valuesOf(rd.size(), 2, new double[][] {
+            {-1, -1}, {-1, -3}, {-3, -1}, {NINF, -1}, {-2, -2}, {-1, NINF}, {-0.5, -0.5}}, (r, a) -> r % 2 == 0 ? -1.0 : -1.0 - 0.25 * a));
+    // 17. haploid, REF + 3 SNPs, reads of four kinds each with one allele best, the next one at
+    //     -100 and the other two at -3: NON_REF (the median, -3) is the most likely genotype
+    gvcfCase("nonref_best", 1, 1024, e.subList(0, 4), rd, filteredAround(40),
+            valuesOf(rd.size(), 4, new double[0][], (r, a) -> a == r % 4 ? 0.0 : a == (r + 1) % 4 ? -100.0 : -3.0));
+    // 15. low-quality hets (QUAL < 30; one near 0), emitted in GVCF mode
+    gvcfCase("lowqual_het", 2, 1024, e.subList(0, 2), rd, filteredAround(40),
+            valuesOf(rd.size(), 2, new double[0][], (r, a) -> r % 4 == 0 ? (a == 0 ? -1.0 : -0.3) : (a == 0 ? -0.3 : -0.6)));
+    gvcfCase("lowqual_zero", 2, 1024, e.subList(0, 2), rd, filteredAround(40),
+            valuesOf(rd.size(), 2, new double[0][], (r, a) -> r % 4 == 0 ? (a == 0 ? -0.5 : -0.4) : (a == 0 ? -0.4 : -0.45)));
+    // 16. an implausible deletion kept (MLEAC 0): REF GTA.. with a 2-base and a 1-base deletion; only
+    //     the 1-base one has support; VCF mode would drop the 2-base one and trim, GVCF keeps both
+    List<Haplotype> dels = List.of(e.get(0), hap(edit(R0, 41, 43, ""), false, "41M2D37M", -1.0),
+            hap(edit(R0, 41, 42, ""), false, "41M1D38M", -2.0));
+    List<GATKRead> rd3 = readsAround(40, 3, 12);
+    gvcfCase("implausible_kept", 2, 1024, dels, rd3, filteredAround(40),
+            valuesOf(rd3.size(), 3, new double[0][], (r, a) -> a == 1 ? -100.0 : (r % 2 == a / 2 ? 0.0 : -3.0)));
+    // 23. six real alternates (+ NON_REF = 7 > 6: calculateMostLikelyAlleles keeps all of them)
+    VALUES = null;
+    handCaseIn(handG, true, "six_alts", 2, 1024, R0, REF_START + 10, REF_START + 69, e.subList(0, 7), readsAround(40, 4, 14), filteredAround(40));
+}
+{
+    // 22. '*' with --max-genotype-count 5 (2 alleles before NON_REF): the 5-base deletion at 1021
+    //     covers 1024, where a SNP haplotype scores below the deletion ones, so 1024 keeps [T, *]
+    String del = edit(R0, 21, 26, "");
+    List<Haplotype> haps = List.of(
+            hap(R0, true, "80M", NAN),
+            hap(del, false, "21M5D54M", -1.0),
+            hap(edit(R0, 23, 24, String.valueOf(other(R0.charAt(23), 2))), false, "80M", -2.0));
+    List<GATKRead> rd = readsAround(23, 1, 10);
+    // the deletion called het: [T, *, <NON_REF>] at 1024
+    gvcfCase("spandel_star", 2, 5, haps, rd, filteredAround(23),
+            valuesOf(rd.size(), 3, new double[0][], (r, a) -> a == 2 ? -100.0 : (r % 2 == a ? 0.0 : -3.0)));
+    // --max-genotype-count 3 keeps the reference alone: [REF, <NON_REF>] sites, trimmed since the
+    // allele count changed
+    gvcfCase("cut_to_ref", 2, 3, haps, rd, filteredAround(23),
+            valuesOf(rd.size(), 3, new double[0][], (r, a) -> a == 2 ? -100.0 : (r % 2 == a ? 0.0 : -3.0)));
+    // the deletion implausible (45 reads, so the het genotype is ~135 PL away), no call: the '*'
+    // at 1024 is spurious, leaving [T, <NON_REF>]
+    List<GATKRead> rd45 = new ArrayList<>();
+    for (int k = 0; k < 45; k++) rd45.add(handRead("d" + k, REF_START + 23 - 20 + k % 10, "40M", 60));
+    gvcfCase("spandel_spurious", 2, 5, haps, rd45, filteredAround(23),
+            valuesOf(rd45.size(), 3, new double[0][], (r, a) -> a == 0 ? 0.0 : -100.0));
+    // the deletion at 1021 outside the window (it starts at 1022), so never called; a SNP at 1023
+    // called: its NON_REF pseudo-deletion [1023, 1024] makes the (plausible) '*' at 1024
+    // non-spurious: [T, *, <NON_REF>] (VCF mode would find it spurious)
+    List<Haplotype> haps4 = List.of(haps.get(0), haps.get(1),
+            hap(edit(R0, 22, 23, String.valueOf(other(R0.charAt(22), 1))), false, "80M", -0.5), haps.get(2));
+    gvcfCaseW("spandel_pseudo", 2, 5, REF_START + 21, haps4, rd45, filteredAround(23),
+            valuesOf(rd45.size(), 4, new double[0][], (r, a) -> a == 3 ? -100.0 : (a == (r % 3 == 0 ? 0 : r % 3 == 1 ? 2 : 1) ? 0.0 : -3.0)));
+}
+Files.write(Paths.get(OUT_DIR + "genotyping_gvcf_hand.tsv"), handG);
+
+// ---- AlleleLikelihoods.addNonReferenceAllele / updateNonRefAlleleLikelihoods (genotyping_gvcf_nonref.tsv)
+// "lk <id> <alleles> <reads> <values %016x allele-major>", "add <id> <NON_REF row>" after
+// addNonReferenceAllele(NON_REF), then "upd <id> <alleles to consider> <NON_REF row>" after
+// updateNonRefAlleleLikelihoods(those alleles) on the same object.
+List<String> nonrefRows = new ArrayList<>();
+double[] POOL = {0.0, -0.0, -1.0, -1.5, -2.25, -0.1, -0.7, -3.3, NINF, Double.NaN, -1e-300, -0.30000000000000004, -0.2, -12.75};
+String rowBits(LikelihoodMatrix<GATKRead, Allele> m, int a) {
+    StringBuilder sb = new StringBuilder();
+    for (int r = 0; r < m.evidenceCount(); r++) { if (r > 0) sb.append(','); sb.append(bits(m.get(a, r))); }
+    return sb.toString();
+}
+String allelesText(List<Allele> l) { return l.stream().map(Allele::toString).collect(Collectors.joining(",")); }
+void nonrefCase(String id, int k, List<Allele> alleles, int nReads, List<List<Allele>> subsets) {
+    List<GATKRead> reads = new ArrayList<>();
+    for (int r = 0; r < nReads; r++) reads.add(handRead("n" + r, REF_START + r, "10M", 60));
+    Map<String, List<GATKRead>> ev = new HashMap<>();
+    ev.put("S", reads);
+    AlleleLikelihoods<GATKRead, Allele> lk = new AlleleLikelihoods<>(SAMPLES, new IndexedAlleleList<>(alleles), ev);
+    LikelihoodMatrix<GATKRead, Allele> m = lk.sampleMatrix(0);
+    StringBuilder v = new StringBuilder();
+    for (int a = 0; a < alleles.size(); a++)
+        for (int r = 0; r < nReads; r++) {
+            double x = POOL[(r * 7 + a * 3 + k * 5 + (r * a) % 3 + r / POOL.length) % POOL.length];
+            m.set(a, r, x);
+            if (v.length() > 0) v.append(',');
+            v.append(bits(x));
+        }
+    nonrefRows.add("lk\t" + id + "\t" + allelesText(alleles) + "\t" + nReads + "\t" + v);
+    lk.addNonReferenceAllele(Allele.NON_REF_ALLELE);
+    int nr = lk.indexOfAllele(Allele.NON_REF_ALLELE);
+    if (nr != alleles.size()) throw new IllegalStateException("NON_REF index " + nr);
+    nonrefRows.add("add\t" + id + "\t" + rowBits(lk.sampleMatrix(0), nr));
+    for (List<Allele> sub : subsets) {
+        lk.updateNonRefAlleleLikelihoods(new IndexedAlleleList<>(sub));
+        nonrefRows.add("upd\t" + id + "\t" + allelesText(sub) + "\t" + rowBits(lk.sampleMatrix(0), nr));
+    }
+}
+{
+    Allele rA = Allele.create("A", true), c = Allele.create("C"), g = Allele.create("G"), t = Allele.create("T"),
+            ins = Allele.create("AT"), dl = Allele.create("AG"), sd = Allele.SPAN_DEL, nr = Allele.NON_REF_ALLELE;
+    nonrefCase("ref_only", 0, List.of(rA), 40, List.of(List.of(rA, nr)));
+    nonrefCase("two", 1, List.of(rA, c), 60, List.of(List.of(rA, nr)));
+    nonrefCase("three", 2, List.of(rA, c, g), 80, List.of(List.of(rA, c, nr), List.of(rA, g, nr)));
+    nonrefCase("four", 3, List.of(rA, c, g, t), 100, List.of(List.of(rA, t, nr), List.of(rA, nr)));
+    nonrefCase("five", 4, List.of(rA, c, g, sd, ins), 120, List.of(List.of(rA, c, g, nr), List.of(rA, sd, nr)));
+    nonrefCase("seven", 5, List.of(rA, c, g, t, sd, ins, dl), 140, List.of(List.of(rA, c, g, t, ins, dl, nr), List.of(rA, ins, nr)));
+}
+Files.write(Paths.get(OUT_DIR + "genotyping_gvcf_nonref.tsv"), nonrefRows);
+
+generated("genotyping_gvcf", true);
 
 REF.close();
 Files.walk(TMP).sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());

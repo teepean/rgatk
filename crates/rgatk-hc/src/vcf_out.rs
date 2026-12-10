@@ -2,8 +2,10 @@
 // IntGenotypeFieldAccessors.java, VariantContextWriterBuilder.java (determineOutputTypeFromFile),
 // IOUtil.java / FileExtensions.java (hasBlockCompressedExtension) and VCFHeaderLine.java
 // (escapeQuotes) (MIT licence, Copyright (c) The Broad Institute) and, for the header lines and
-// the writer set-up, GATK 4.6.2.0 HaplotypeCallerEngine.java, GATKVCFHeaderLines.java,
-// GATKTool.java and GATKVariantContextUtils.java (createVCFWriter) (Copyright Broad Institute,
+// the writer set-up, GATK 4.6.2.0 HaplotypeCaller.java (onTraversalStart: the reads dictionary
+// and sample), HaplotypeCallerEngine.java, GATKVCFHeaderLines.java,
+// GATKTool.java, GATKVariantContextUtils.java (createVCFWriter), GVCFWriter.java and
+// GVCFBlockCombiner.java (addRangesToHeader) (Copyright Broad Institute,
 // Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by
 // rgatk contributors, 2026.
 
@@ -13,7 +15,8 @@
 //!
 //! The header's FILTER, FORMAT and INFO lines are the constant set GATK 4.6.2.0 emits for
 //! `HaplotypeCaller` without `-ERC`, captured from a real run (htsjdk keeps the lines sorted:
-//! FILTER, FORMAT by ID, the command line, INFO by ID, contigs in dictionary order, `##source`).
+//! FILTER, FORMAT by ID, the command line, INFO by ID, contigs in dictionary order, `##source`);
+//! [`VcfHeader::haplotype_caller_gvcf`] is the `-ERC GVCF` set, captured the same way.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -23,11 +26,13 @@ use std::path::{Path, PathBuf};
 use noodles::bgzf;
 use noodles::core::Position;
 use noodles::csi::binning_index::index::reference_sequence::bin::Chunk;
+use noodles::sam;
 use noodles::tabix;
 use rgatk_java::jformat::{vcf_format_double, vcf_format_qual};
 use tempfile::NamedTempFile;
 
 use crate::error::HcError;
+use crate::regions::samples_from_header;
 use crate::variant::{InfoValue, VariantContext};
 
 const FILTER_LINES: &[&str] = &[r#"##FILTER=<ID=LowQual,Description="Low quality">"#];
@@ -56,6 +61,70 @@ const INFO_LINES: &[&str] = &[
     r#"##INFO=<ID=QD,Number=1,Type=Float,Description="Variant Confidence/Quality by Depth">"#,
     r#"##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">"#,
     r#"##INFO=<ID=SOR,Number=1,Type=Float,Description="Symmetric Odds Ratio of 2x2 contingency table to detect strand bias">"#,
+];
+
+/// `##ALT=<ID=NON_REF,...>` (`GATKVCFHeaderLines`, added by the reference-confidence model).
+const GVCF_ALT_LINE: &str = r#"##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">"#;
+
+/// The FORMAT lines of a `-ERC GVCF` run, in header order. The phasing lines (`PGT`, `PID`,
+/// `PS`) are only written at ploidy 2 (`HaplotypeCallerEngine.validateAndInitializeArgs` turns
+/// physical phasing off for any other ploidy); the flag marks them.
+const GVCF_FORMAT_LINES: &[(&str, bool)] = &[
+    (
+        r#"##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">"#,
+        false,
+    ),
+    (
+        r#"##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">"#,
+        false,
+    ),
+    (
+        r#"##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">"#,
+        false,
+    ),
+    (
+        r#"##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">"#,
+        false,
+    ),
+    (
+        r#"##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Minimum DP observed within the GVCF block">"#,
+        false,
+    ),
+    (
+        r#"##FORMAT=<ID=PGT,Number=1,Type=String,Description="Physical phasing haplotype information, describing how the alternate alleles are phased in relation to one another; will always be heterozygous and is not intended to describe called alleles">"#,
+        true,
+    ),
+    (
+        r#"##FORMAT=<ID=PID,Number=1,Type=String,Description="Physical phasing ID information, where each unique ID within a given sample (but not across samples) connects records within a phasing group">"#,
+        true,
+    ),
+    (
+        r#"##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">"#,
+        false,
+    ),
+    (
+        r#"##FORMAT=<ID=PS,Number=1,Type=Integer,Description="Phasing set (typically the position of the first variant in the set)">"#,
+        true,
+    ),
+    (
+        r#"##FORMAT=<ID=SB,Number=4,Type=Integer,Description="Per-sample component statistics which comprise the Fisher's Exact Test to detect strand bias.">"#,
+        false,
+    ),
+];
+
+/// The INFO lines of a `-ERC GVCF` run: the VCF-mode set without AC, AF, AN, FS, MQ, QD and SOR,
+/// with END and RAW_MQandDP.
+const GVCF_INFO_LINES: &[&str] = &[
+    r#"##INFO=<ID=BaseQRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt Vs. Ref base qualities">"#,
+    r#"##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">"#,
+    r#"##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">"#,
+    r#"##INFO=<ID=ExcessHet,Number=1,Type=Float,Description="Phred-scaled p-value for exact test of excess heterozygosity">"#,
+    r#"##INFO=<ID=InbreedingCoeff,Number=1,Type=Float,Description="Inbreeding coefficient as estimated from the genotype likelihoods per-sample when compared against the Hardy-Weinberg expectation">"#,
+    r#"##INFO=<ID=MLEAC,Number=A,Type=Integer,Description="Maximum likelihood expectation (MLE) for the allele counts (not necessarily the same as the AC), for each ALT allele, in the same order as listed">"#,
+    r#"##INFO=<ID=MLEAF,Number=A,Type=Float,Description="Maximum likelihood expectation (MLE) for the allele frequency (not necessarily the same as the AF), for each ALT allele, in the same order as listed">"#,
+    r#"##INFO=<ID=MQRankSum,Number=1,Type=Float,Description="Z-score From Wilcoxon rank sum test of Alt vs. Ref read mapping qualities">"#,
+    r#"##INFO=<ID=RAW_MQandDP,Number=2,Type=Integer,Description="Raw data (sum of squared MQ and total depth) for improved RMS Mapping Quality calculation. Incompatible with deprecated RAW_MQ formulation.">"#,
+    r#"##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">"#,
 ];
 
 /// The `#CHROM` line's fixed columns.
@@ -106,6 +175,48 @@ impl VcfHeader {
             lines.push(command_line.to_owned());
         }
         lines.extend(INFO_LINES.iter().map(|l| (*l).to_owned()));
+        VcfHeader::finish(lines, dict, sample)
+    }
+
+    /// The header GATK 4.6.2.0 writes for `HaplotypeCaller -ERC GVCF` (`makeVCFHeader` with the
+    /// reference-confidence lines, then `GVCFWriter.writeHeader` →
+    /// `GVCFBlockCombiner.addRangesToHeader`), in htsjdk's sorted order: `##fileformat`,
+    /// `##ALT=<ID=NON_REF>`, the `LowQual` FILTER, the FORMAT lines (with `PGT`/`PID`/`PS` only
+    /// at `ploidy` 2), `command_line`, one `##GVCFBlock<lo>-<hi>` line per GQ partition
+    /// `[lo, hi)` of `partitions` (the bands' partitions, [`crate::gvcf::parse_partitions`],
+    /// which GATK builds the writer from first) sorted as strings, the GVCF INFO lines, the
+    /// contigs, `##source` and the `#CHROM` line naming `sample`.
+    ///
+    /// `command_line` is as for [`VcfHeader::haplotype_caller`] (empty: no line).
+    pub fn haplotype_caller_gvcf(
+        dict: &[(String, u64)],
+        sample: &str,
+        command_line: &str,
+        ploidy: usize,
+        partitions: &[(i32, i32)],
+    ) -> VcfHeader {
+        let mut lines = vec!["##fileformat=VCFv4.2".to_owned(), GVCF_ALT_LINE.to_owned()];
+        lines.extend(FILTER_LINES.iter().map(|l| (*l).to_owned()));
+        lines.extend(
+            GVCF_FORMAT_LINES
+                .iter()
+                .filter(|(_, phasing)| !phasing || ploidy == 2)
+                .map(|(l, _)| (*l).to_owned()),
+        );
+        if !command_line.is_empty() {
+            lines.push(command_line.to_owned());
+        }
+        let mut blocks: Vec<String> = partitions
+            .iter()
+            .map(|&(lo, hi)| crate::gvcf::gvcf_block_header_line(lo, hi))
+            .collect();
+        blocks.sort();
+        lines.extend(blocks);
+        lines.extend(GVCF_INFO_LINES.iter().map(|l| (*l).to_owned()));
+        VcfHeader::finish(lines, dict, sample)
+    }
+
+    fn finish(mut lines: Vec<String>, dict: &[(String, u64)], sample: &str) -> VcfHeader {
         for (name, len) in dict {
             lines.push(format!("##contig=<ID={name},length={len}>"));
         }
@@ -191,9 +302,10 @@ fn int_list(v: &[i32]) -> String {
 ///
 /// QUAL is `%.2f` with a trailing `.00` removed (`.` when missing); the ID is `.`; FILTER is `.`
 /// when filters were not applied, `PASS`, or the sorted failed filters; INFO is in key order
-/// with flags bare; FORMAT is `GT` then the present keys among AD, DP, GQ, PL in alphabetical
-/// order, GQ capped at 99, trailing missing values stripped, GT unphased (`/`). A record without
-/// a genotype gets htsjdk's missing genotype for ploidy 2 (`GT` = `./.`).
+/// with flags bare; FORMAT is `GT` then the present keys among AD, DP, GQ, MIN_DP, PGT, PID,
+/// PL, PS, SB in alphabetical order, GQ capped at 99, trailing missing values stripped, GT
+/// joined by `|` when phased, else `/`. A
+/// record without a genotype gets htsjdk's missing genotype for ploidy 2 (`GT` = `./.`).
 ///
 /// Errors (htsjdk's `RuntimeException`) when a genotype allele index is not an allele of the
 /// record.
@@ -259,6 +371,8 @@ fn encode_genotype(vc: &VariantContext, s: &mut String) -> Result<(), HcError> {
     let pl = g.pl.as_deref().filter(|v| !v.is_empty());
     let dp = g.dp.filter(|&d| d != -1);
     let gq = g.gq.filter(|&q| q != -1);
+    let min_dp = g.min_dp;
+    let sb = g.sb.as_deref().filter(|v| !v.is_empty());
     // calcVCFGenotypeKeys: GT (the genotype has alleles), then the present keys sorted.
     let mut keys = vec!["GT"];
     if ad.is_some() {
@@ -270,15 +384,30 @@ fn encode_genotype(vc: &VariantContext, s: &mut String) -> Result<(), HcError> {
     if gq.is_some() {
         keys.push("GQ");
     }
+    if min_dp.is_some() {
+        keys.push("MIN_DP");
+    }
+    if g.pgt.is_some() {
+        keys.push("PGT");
+    }
+    if g.pid.is_some() {
+        keys.push("PID");
+    }
     if pl.is_some() {
         keys.push("PL");
+    }
+    if g.ps.is_some() {
+        keys.push("PS");
+    }
+    if sb.is_some() {
+        keys.push("SB");
     }
     s.push('\t');
     s.push_str(&keys.join(":"));
     s.push('\t');
     for (i, a) in g.alleles.iter().enumerate() {
         if i > 0 {
-            s.push('/');
+            s.push(if g.phased { '|' } else { '/' });
         }
         match a {
             None => s.push('.'),
@@ -301,7 +430,22 @@ fn encode_genotype(vc: &VariantContext, s: &mut String) -> Result<(), HcError> {
     if let Some(v) = gq {
         attrs.push(v.min(99).to_string());
     }
+    if let Some(v) = min_dp {
+        attrs.push(v.to_string());
+    }
+    if let Some(v) = &g.pgt {
+        attrs.push(v.clone());
+    }
+    if let Some(v) = &g.pid {
+        attrs.push(v.clone());
+    }
     if let Some(v) = pl {
+        attrs.push(int_list(v));
+    }
+    if let Some(v) = g.ps {
+        attrs.push(v.to_string());
+    }
+    if let Some(v) = sb {
         attrs.push(int_list(v));
     }
     while attrs.last().is_some_and(|a| is_missing_value(a)) {
@@ -534,7 +678,9 @@ impl VcfWriter {
     }
 
     /// Encodes and writes one record (`VCFEncoder` with `allowMissingFieldsInHeader` false: an
-    /// INFO key or filter the header does not declare is an error, with htsjdk's message).
+    /// INFO key or filter the header does not declare is an error, with htsjdk's message). The
+    /// `.tbi` indexes it over `vc.start..=vc.end`, as htsjdk's on-the-fly index uses
+    /// `getEnd()`: for a GVCF block record `end` is its INFO `END`.
     pub fn write(&mut self, vc: &VariantContext) -> Result<(), HcError> {
         let name = self.header.contigs.get(vc.contig).ok_or_else(|| {
             HcError::Variant(format!(
@@ -630,5 +776,92 @@ impl VcfWriter {
             }
         }
         Ok(())
+    }
+}
+
+/// A HaplotypeCaller run's output file, VCF or GVCF (`HaplotypeCaller.onTraversalStart`): the
+/// header from the **reads** header's sequence dictionary (`getHeaderForReads()
+/// .getSequenceDictionary()`) and sample, then records whose contig indices (into the reference
+/// dictionary) are mapped to the header's.
+pub struct RecordOutput {
+    writer: VcfWriter,
+    /// Reference-dictionary contig index → the header's (reads dictionary) index.
+    contig_map: Vec<Option<usize>>,
+    records: usize,
+}
+
+impl RecordOutput {
+    /// Creates the output beside `path` (BGZF with a `.tbi` for a block-compressed extension
+    /// unless `create_index` is false; moved into place by [`RecordOutput::finish`]) and writes
+    /// the header `header(dict, sample, command_line_line)` builds from the reads dictionary, the
+    /// first sample and the `##GATKCommandLine` line (dated now; empty for an empty
+    /// `command_line`). `reference_names` are the reference dictionary's contig names, in order.
+    /// `command_line` None (`--add-output-vcf-command-line false`) leaves out the `##source` and
+    /// `##GATKCommandLine` lines.
+    pub fn create(
+        path: &Path,
+        reads_header: &sam::Header,
+        reference_names: &[String],
+        command_line: Option<&str>,
+        create_index: bool,
+        header: impl FnOnce(&[(String, u64)], &str, &str) -> VcfHeader,
+    ) -> Result<RecordOutput, HcError> {
+        let samples = samples_from_header(reads_header);
+        let sample = samples
+            .first()
+            .ok_or_else(|| HcError::Variant("the reads header names no sample".into()))?;
+        let dict: Vec<(String, u64)> = reads_header
+            .reference_sequences()
+            .iter()
+            .map(|(name, rs)| {
+                (
+                    String::from_utf8_lossy(name).into_owned(),
+                    usize::from(rs.length()) as u64,
+                )
+            })
+            .collect();
+        let contig_map = reference_names
+            .iter()
+            .map(|n| dict.iter().position(|(d, _)| d == n))
+            .collect();
+        let mut vcf_header = header(
+            &dict,
+            sample,
+            &gatk_command_line_header_now(command_line.unwrap_or("")),
+        );
+        if command_line.is_none() {
+            vcf_header = vcf_header.without_tool_lines();
+        }
+        Ok(RecordOutput {
+            writer: VcfWriter::create_with(path, vcf_header, create_index)?,
+            contig_map,
+            records: 0,
+        })
+    }
+
+    /// Writes `records`, in order.
+    pub fn write(&mut self, records: Vec<VariantContext>) -> Result<(), HcError> {
+        for mut vc in records {
+            vc.contig = self
+                .contig_map
+                .get(vc.contig)
+                .copied()
+                .flatten()
+                .ok_or_else(|| {
+                    HcError::Variant(format!(
+                        "contig index {} of a record is not in the reads dictionary",
+                        vc.contig
+                    ))
+                })?;
+            self.writer.write(&vc)?;
+            self.records += 1;
+        }
+        Ok(())
+    }
+
+    /// Flushes the file (and writes the `.tbi` of a `.gz`); the number of records written.
+    pub fn finish(self) -> Result<usize, HcError> {
+        self.writer.finish()?;
+        Ok(self.records)
     }
 }

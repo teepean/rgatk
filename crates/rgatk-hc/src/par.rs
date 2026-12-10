@@ -23,6 +23,10 @@
 //! so the ordered stage cannot have reached it): GATK's order, for any thread count and any
 //! worker timing.
 //!
+//! In GVCF mode ([`RngMode::ReaderOnly`]) the ordered stage never draws (GATK drops the QD
+//! annotation there, and nothing else in the ordered stage draws), so the reader owns the
+//! generator outright: its draws do not wait, and an [`RngTurn`] asked to draw panics.
+//!
 //! No wait can block forever. The ordered stage only waits for regions already handed out, which
 //! the workers finish without needing anything else. The reader waits only for the ordered stage
 //! to pass regions already handed out (for a draw: all of them; for room in the window: at most
@@ -50,6 +54,16 @@ use crate::HcError;
 /// How long the calling thread waits for a result before it looks at the cancel flag again.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
+/// Who draws from the run's generator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RngMode {
+    /// VCF mode: the reader (downsampler) and the ordered stage (QD fix-up) both draw; a reader
+    /// draw waits for the ordered stage to finish every region handed out.
+    Barrier,
+    /// GVCF mode: only the reader draws, without waiting; [`RngTurn::draw`] panics.
+    ReaderOnly,
+}
+
 /// What the lock of [`SharedRandom`] holds.
 struct RunState {
     /// The run's generator.
@@ -65,20 +79,27 @@ struct RunState {
 /// ordered stage, and regions with the workers.
 pub struct SharedRandom {
     state: Mutex<RunState>,
+    mode: RngMode,
     cv: Condvar,
     /// Set (under the lock) when the run stops: draws no longer wait.
     stopped: AtomicBool,
 }
 
 impl SharedRandom {
-    /// `rng` with no region finished.
+    /// `rng` with no region finished, in [`RngMode::Barrier`].
     pub fn new(rng: JavaRandom) -> Self {
+        Self::with_mode(rng, RngMode::Barrier)
+    }
+
+    /// `rng` with no region finished, drawn from as `mode` says.
+    pub fn with_mode(rng: JavaRandom, mode: RngMode) -> Self {
         SharedRandom {
             state: Mutex::new(RunState {
                 rng,
                 finished: 0,
                 pooled: 0,
             }),
+            mode,
             cv: Condvar::new(),
             stopped: AtomicBool::new(false),
         }
@@ -164,8 +185,9 @@ impl SharedRandom {
     }
 }
 
-/// The reader's [`RunRandom`]: a draw waits until the ordered stage has finished every region
-/// handed out (or the run stops), then draws under the lock.
+/// The reader's [`RunRandom`]: in [`RngMode::Barrier`] a draw waits until the ordered stage has
+/// finished every region handed out (or the run stops), then draws under the lock; in
+/// [`RngMode::ReaderOnly`] it draws at once.
 pub struct ReaderRandom<'a> {
     shared: &'a SharedRandom,
     handed_out: &'a Cell<u64>,
@@ -173,7 +195,10 @@ pub struct ReaderRandom<'a> {
 
 impl RunRandom for ReaderRandom<'_> {
     fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        let mut state = self.shared.wait_finished(self.handed_out.get());
+        let mut state = match self.shared.mode {
+            RngMode::Barrier => self.shared.wait_finished(self.handed_out.get()),
+            RngMode::ReaderOnly => self.shared.lock(),
+        };
         state.rng.next_int_bounded(bound)
     }
 }
@@ -187,8 +212,13 @@ pub struct RngTurn<'a> {
 }
 
 impl RngTurn<'_> {
-    /// Runs `f` with the generator, then marks the region finished.
+    /// Runs `f` with the generator, then marks the region finished. Panics in
+    /// [`RngMode::ReaderOnly`], where the ordered stage must not draw.
     pub fn draw<T>(mut self, f: impl FnOnce(&mut JavaRandom) -> T) -> T {
+        assert!(
+            self.shared.mode == RngMode::Barrier,
+            "the ordered stage drew from the generator in reader-only mode"
+        );
         let mut state = self.shared.lock();
         debug_assert_eq!(state.finished, self.region, "regions finish in order");
         let out = f(&mut state.rng);
@@ -247,17 +277,19 @@ pub fn pool_window(threads: Threads) -> usize {
 /// ones included: 65,536. A region's stage time is heavy-tailed (most take well under a
 /// millisecond, a few take seconds), and the ordered stage cannot pass a slow region at the
 /// head; meanwhile the reader and the other workers go on, and the regions they finish wait as
-/// results. A finished region holds only its result (usually empty or a few records; reads
-/// only in a `*` event's likelihoods), about a hundred bytes, so this is a few MB of waiting
-/// results, enough for the seconds a slow region takes at the reader's ~30,000 regions/s.
+/// results, enough for the seconds a slow region takes at the reader's ~30,000 regions/s. In VCF
+/// mode a finished region holds only its result (usually empty or a few records; reads only in a
+/// `*` event's likelihoods), about a hundred bytes, so this is a few MB of waiting results. In
+/// GVCF mode the result holds one item (at most 64 bytes) per position of the region, about
+/// 19 KB for a 300-base region, so a full window is about 1.2 GB.
 pub fn total_window(_threads: Threads) -> u64 {
     1 << 16
 }
 
 /// The traversal `read` on a reader thread, `work` (the region stage) on `threads` worker
 /// threads, and `ordered` (the ordered stage and the output) on the calling thread in region
-/// order, with `rng` as the run's one generator (see the module documentation). Returns the
-/// traversal's statistics and the generator after the run.
+/// order, with `rng` as the run's one generator, drawn from as `mode` says (see the module
+/// documentation). Returns the traversal's statistics and the generator after the run.
 ///
 /// `read` gets the reader's [`RunRandom`] and the sink to hand regions to (it is
 /// `find_regions`); `ordered` gets each region's result with its [`RngTurn`]. `bypass` is called
@@ -268,10 +300,12 @@ pub fn total_window(_threads: Threads) -> u64 {
 /// order wins (an error of the traversal comes after every region handed out before it); a
 /// panic on the reader or a worker is raised again on the calling thread when its turn comes,
 /// and dropped if an earlier error ends the run first. `cancel` is polled (`Interrupted`).
+#[allow(clippy::too_many_arguments)]
 pub fn run_ordered<R, Read, Bypass, Work, Ordered>(
     threads: Threads,
     cancel: &CancelFlag,
     rng: JavaRandom,
+    mode: RngMode,
     read: Read,
     bypass: Bypass,
     work: Work,
@@ -286,7 +320,7 @@ where
 {
     let window = pool_window(threads);
     let total = total_window(threads);
-    let shared = SharedRandom::new(rng);
+    let shared = SharedRandom::with_mode(rng, mode);
     let shared = &shared;
     let work = &work;
     let result = std::thread::scope(|scope| {
@@ -489,6 +523,21 @@ mod tests {
             assert!(!reader.join().unwrap(), "a stopped run counts nothing");
         });
         assert_eq!(shared.lock().pooled, 2);
+    }
+
+    /// Reader-only mode: the reader draws without waiting for the ordered stage, and a turn
+    /// that draws panics (a turn dropped unused still finishes its region).
+    #[test]
+    fn reader_only_draws_do_not_wait_and_turns_cannot_draw() {
+        let shared = SharedRandom::with_mode(JavaRandom::new(7), RngMode::ReaderOnly);
+        let handed_out = Cell::new(5);
+        let v = shared.reader(&handed_out).next_int_bounded(1000);
+        assert_eq!(v, JavaRandom::new(7).next_int_bounded(1000));
+        assert_eq!(shared.finished(), 0);
+        drop(shared.turn(0));
+        assert_eq!(shared.finished(), 1);
+        let drew = catch_quietly(|| shared.turn(1).draw(|rng| rng.next_gaussian()));
+        assert!(drew.is_err(), "a reader-only turn drew");
     }
 
     /// Stopping the run wakes a waiting draw.

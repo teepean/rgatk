@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyRegionTrimmer.java, AssemblyRegionArgumentCollection.java, TandemRepeat.java, GATKVariantContextUtils.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyRegionTrimmer.java, AssemblyRegion.java (trim), AssemblyRegionArgumentCollection.java, TandemRepeat.java, GATKVariantContextUtils.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `AssemblyRegionTrimmer.trim` (the default, non-legacy trimming): the span of the events that
 //! overlap the region's active span, and that span padded per event (20 for a SNP, 75 for an
 //! indel, 75 plus the longest tandem-repeat stretch for an indel in a short tandem repeat),
@@ -11,7 +11,7 @@
 
 use crate::error::HcError;
 use crate::events::Event;
-use crate::regions::AssemblyRegion;
+use crate::regions::{AssemblyRegion, ASSEMBLY_REGION_PADDING};
 
 /// `--padding-around-snps` default.
 pub const SNP_PADDING_FOR_GENOTYPING: i32 = 20;
@@ -24,13 +24,32 @@ pub const STR_PADDING_FOR_GENOTYPING: i32 = 75;
 /// repeat unit.
 pub type RepeatUnits = (Vec<i32>, Vec<u8>);
 
-/// `AssemblyRegionTrimmer.Result`: both spans `None` when no event overlaps the region.
+/// A non-variant flank of a trimmed region (`nonVariantLeftFlankRegion` /
+/// `nonVariantRightFlankRegion`): `originalRegion.trim(flank, assemblyRegionPadding)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flank {
+    /// The flank (1-based, inclusive): the part of the region's span left or right of the
+    /// variant span.
+    pub span: (i32, i32),
+    /// The flank padded by [`ASSEMBLY_REGION_PADDING`] (`expandWithinContig`), intersected with
+    /// the region's padded span (which lies within the contig).
+    pub padded_span: (i32, i32),
+}
+
+/// `AssemblyRegionTrimmer.Result`: every field `None` when no event overlaps the region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrimResult {
     /// The events' span within the region's active span (1-based, inclusive).
     pub variant_span: Option<(i32, i32)>,
     /// The padded events' span within the region's padded span.
     pub padded_span: Option<(i32, i32)>,
+    /// `nonVariantLeftFlankRegion()` when variation is present: `[region start, variant start -
+    /// 1]`, `None` when the variant span starts at the region start. (Without variation GATK's
+    /// left flank is the whole region; callers use the region itself there.)
+    pub left_flank: Option<Flank>,
+    /// `nonVariantRightFlankRegion()`: `[variant end + 1, region end]`, `None` when the variant
+    /// span ends at the region end (or without variation).
+    pub right_flank: Option<Flank>,
 }
 
 impl TrimResult {
@@ -60,6 +79,8 @@ pub fn trim(region: &AssemblyRegion, events: &[Event]) -> Result<TrimResult, HcE
         return Ok(TrimResult {
             variant_span: None,
             padded_span: None,
+            left_flank: None,
+            right_flank: None,
         });
     }
     let mut min_start = in_region.iter().map(|e| e.start).min().expect("non-empty");
@@ -81,9 +102,23 @@ pub fn trim(region: &AssemblyRegion, events: &[Event]) -> Result<TrimResult, HcE
         max_end = max_end.max(e.end + padding);
     }
     let padded_span = intersect((min_start, max_end), padded);
+    let flank = |span: (i32, i32)| Flank {
+        span,
+        // AssemblyRegion.trim(span, padding): span.expandWithinContig(padding) intersected with
+        // the region's padded span (itself within the contig, so the contig end needs no clip)
+        padded_span: intersect(
+            (
+                (span.0 - ASSEMBLY_REGION_PADDING).max(1),
+                span.1.saturating_add(ASSEMBLY_REGION_PADDING),
+            ),
+            padded,
+        ),
+    };
     Ok(TrimResult {
         variant_span: Some(variant_span),
         padded_span: Some(padded_span),
+        left_flank: (span.0 < variant_span.0).then(|| flank((span.0, variant_span.0 - 1))),
+        right_flank: (variant_span.1 < span.1).then(|| flank((variant_span.1 + 1, span.1))),
     })
 }
 

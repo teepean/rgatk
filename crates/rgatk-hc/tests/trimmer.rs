@@ -29,7 +29,7 @@ use rgatk_hc::region_assembly::{
     RegionAssembly,
 };
 use rgatk_hc::trimmer::{
-    find_number_of_repetitions, find_repeated_substring, get_num_tandem_repeat_units, trim,
+    find_number_of_repetitions, find_repeated_substring, get_num_tandem_repeat_units, trim, Flank,
     TrimResult,
 };
 use rgatk_hc::{AssemblyRegion, HcError, HcRead};
@@ -445,6 +445,15 @@ fn snp_and_indel_padding() {
         TrimResult {
             variant_span: Some((1050, 1050)),
             padded_span: Some((1030, 1070)),
+            // the flanks padded by 100 within the region's padded span 900-1200
+            left_flank: Some(Flank {
+                span: (1000, 1049),
+                padded_span: (900, 1149),
+            }),
+            right_flank: Some(Flank {
+                span: (1051, 1100),
+                padded_span: (951, 1200),
+            }),
         }
     );
     // a 3-base deletion (no repeat: ACGGTCA cycles) pads 75 around 1060-1063
@@ -455,6 +464,14 @@ fn snp_and_indel_padding() {
         TrimResult {
             variant_span: Some((1050, 1063)),
             padded_span: Some((985, 1138)),
+            left_flank: Some(Flank {
+                span: (1000, 1049),
+                padded_span: (900, 1149),
+            }),
+            right_flank: Some(Flank {
+                span: (1064, 1100),
+                padded_span: (964, 1200),
+            }),
         }
     );
     // events outside the active span are ignored; none left is no variation
@@ -464,6 +481,8 @@ fn snp_and_indel_padding() {
         TrimResult {
             variant_span: None,
             padded_span: None,
+            left_flank: None,
+            right_flank: None,
         }
     );
     // a deletion starting before the span: the variant span is clipped to the active span
@@ -471,6 +490,45 @@ fn snp_and_indel_padding() {
     let t = trim(&r, &[before]).unwrap();
     assert_eq!(t.variant_span, Some((1000, 1005)));
     assert_eq!(t.padded_span, Some((920, 1080)));
+    // the variant span starts at the region start: no left flank
+    assert_eq!(t.left_flank, None);
+    assert_eq!(
+        t.right_flank,
+        Some(Flank {
+            span: (1006, 1100),
+            padded_span: (906, 1200),
+        })
+    );
+    // an event reaching past the region end: no right flank
+    let past_end = event_at(&c, 1095, 11, &c[1094..1095]);
+    let t = trim(&r, &[past_end]).unwrap();
+    assert_eq!(t.variant_span, Some((1095, 1100)));
+    assert_eq!(t.right_flank, None);
+    assert_eq!(
+        t.left_flank,
+        Some(Flank {
+            span: (1000, 1094),
+            padded_span: (900, 1194),
+        })
+    );
+    // near the contig start the flank padding stops at 1 (and at the region's padded span)
+    let r = region(Arc::clone(&c), 30, 120); // padded 1-220
+    let snp = event_at(&c, 60, 1, b"T");
+    let t = trim(&r, &[snp]).unwrap();
+    assert_eq!(
+        t.left_flank,
+        Some(Flank {
+            span: (30, 59),
+            padded_span: (1, 159),
+        })
+    );
+    assert_eq!(
+        t.right_flank,
+        Some(Flank {
+            span: (61, 120),
+            padded_span: (1, 220),
+        })
+    );
 }
 
 #[test]
@@ -787,4 +845,117 @@ fn all_reads_becoming_stubs_does_not_reach_genotyping() {
     assert!(t.filtered_reads.is_empty());
     assert_eq!(t.haplotypes.len(), 2);
     assert!(!t.reaches_genotyping);
+}
+
+// ---- the GVCF flanks against GATK ------------------------------------------------------------
+
+/// The repository root.
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The bases of `contig` in `tests/fixtures/hc/ref_asm.fa`.
+fn ref_asm_contig(contig: &str) -> Vec<u8> {
+    let fasta = std::fs::read_to_string(repo_root().join("tests/fixtures/hc/ref_asm.fa")).unwrap();
+    let mut out = Vec::new();
+    let mut on = false;
+    for line in fasta.lines() {
+        if let Some(name) = line.strip_prefix('>') {
+            on = name.split_whitespace().next() == Some(contig);
+        } else if on {
+            out.extend(line.trim().bytes());
+        }
+    }
+    out
+}
+
+/// The flanks GVCF mode runs the reference model over, against GATK
+/// (`tests/golden/hc/gvcf/flank_trim.tsv`, `scripts/oracle/hc-gvcf-flank-fixtures.jsh`): the
+/// region chrA:1000-1100 of `tests/fixtures/hc/gvcf_flank_trim.sam` with SNPs at 1040 and 1060
+/// gives the left flank 1000-1039 (padded 900-1139) and the right flank 1061-1100 (padded
+/// 961-1200); each flank's reads are the region's reads hard-clipped to the flank's padded span,
+/// empty reads dropped, in `ReadCoordinateComparator` order (reads clipped to one start are
+/// ordered by strand, then name, not by their original start), with GATK's starts, ends, CIGARs
+/// (hard clips included) and bases.
+#[test]
+fn flank_reads_match_gatk() {
+    let chr_a: Arc<[u8]> = Arc::from(ref_asm_contig("chrA"));
+    let sam =
+        std::fs::read_to_string(repo_root().join("tests/fixtures/hc/gvcf_flank_trim.sam")).unwrap();
+    let mut reads = Vec::new();
+    for line in sam.lines().filter(|l| !l.starts_with('@')) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let cigar = parse_cigar(f[5]).unwrap();
+        let start: i32 = f[3].parse().unwrap();
+        reads.push(HcRead {
+            name: f[0].as_bytes().to_vec(),
+            flags: f[1].parse().unwrap(),
+            contig: 0,
+            start,
+            end: start + rgatk_hc::cigar::reference_length(&cigar) - 1,
+            cigar,
+            bases: f[9].as_bytes().to_vec(),
+            quals: f[10].bytes().map(|b| b - 33).collect(),
+            mapq: f[4].parse().unwrap(),
+            mate_contig: None,
+            mate_start: None,
+            template_len: 0,
+            data: Default::default(),
+        });
+    }
+    let mut region = region(Arc::clone(&chr_a), 1000, 1100);
+    assert_eq!((region.padded_start, region.padded_end), (900, 1200));
+    region.reads = reads.iter().cloned().map(Arc::new).collect();
+    let snp = |pos: i32| {
+        let b = chr_a[(pos - 1) as usize];
+        let next = b"ACGT"[(b"ACGT".iter().position(|&x| x == b).unwrap() + 1) % 4];
+        Event::new(0, pos, &[b], &[next]).unwrap()
+    };
+    let t = trim(&region, &[snp(1040), snp(1060)]).unwrap();
+    let mut lines = Vec::new();
+    for (name, flank) in [
+        ("left", t.left_flank.unwrap()),
+        ("right", t.right_flank.unwrap()),
+    ] {
+        lines.push(format!(
+            "{name}\tspan\t{}-{}\tpadded\t{}-{}",
+            flank.span.0, flank.span.1, flank.padded_span.0, flank.padded_span.1
+        ));
+        for r in trim_region_reads(&reads, flank.padded_span).unwrap() {
+            lines.push(format!(
+                "{name}\tread\t{}\t{}\t{}\t{}\t{}",
+                r.name_str(),
+                r.start,
+                r.end,
+                cigar_string(&r.cigar),
+                String::from_utf8_lossy(&r.bases)
+            ));
+        }
+    }
+    let golden =
+        std::fs::read_to_string(repo_root().join("tests/golden/hc/gvcf/flank_trim.tsv")).unwrap();
+    let golden: Vec<&str> = golden.lines().collect();
+    assert_eq!(lines, golden);
+    // what the case is there for: reads dropped when left empty, and clipped reads re-sorted
+    assert!(!golden
+        .iter()
+        .any(|l| l.starts_with("left\tread\tlate_only")));
+    assert!(!golden
+        .iter()
+        .any(|l| l.starts_with("right\tread\tearly_only")));
+    let right: Vec<&str> = golden
+        .iter()
+        .filter(|l| l.starts_with("right\tread"))
+        .map(|l| l.split('\t').nth(2).unwrap())
+        .collect();
+    assert_eq!(
+        right[..5],
+        [
+            "a_fwd_950",
+            "ins_958",
+            "z_fwd_905",
+            "b_rev_955",
+            "m_rev_930"
+        ]
+    );
 }

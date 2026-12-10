@@ -9,6 +9,9 @@
 //! - `MannWhitneyU` (exact and normal branches), `FisherStrand`/`StrandOddsRatio` tables,
 //!   `ExcessHet.calculateEH` and `QualByDepth.fixTooHighQD` on their own;
 //! - hand cases (`annotation_hand.tsv`: specs and GATK's outputs) for the printing edge cases;
+//! - the `-ERC GVCF` annotation set (`annotation_gvcf_*.tsv`: the engine of
+//!   `HaplotypeCallerEngine.filterReferenceConfidenceAnnotations` with `useRaw`): the first 6,000
+//!   generated sites with `<NON_REF>` appended, and 1,000 generated regions genotyped in GVCF mode;
 //! - end to end: the first 2,000 generated regions of `tests/common/asmgen.rs` through the region
 //!   stage (the pipeline of `tests/calling.rs`, then [`finish_events`]) and
 //!   [`OutputStage::emit_region`] with the default annotations, one run generator shared by both
@@ -22,10 +25,11 @@ use common::asmgen::{build_read, gen_cases, header, write_fasta, N_CASES};
 use common::{fixture, Fnv64};
 use rgatk_hc::annotate::{self, excess_het, qual_by_depth, rank_sum, strand_bias};
 use rgatk_hc::call_region::{finish_events, AnnotationOptions};
+use rgatk_hc::calling::CallingMode;
 use rgatk_hc::cigar::{parse_cigar, reference_length};
 use rgatk_hc::clipping::{set_deletion_base_qualities, set_insertion_base_qualities};
 use rgatk_hc::genotype_counts::genotype_count;
-use rgatk_hc::genotyping::genotype_region_events;
+use rgatk_hc::genotyping::genotype_region_events_in_order;
 use rgatk_hc::likelihoods::AlleleLikelihoods;
 use rgatk_hc::output_stage::OutputStage;
 use rgatk_hc::profile::RegionSpan;
@@ -92,6 +96,18 @@ fn ann_text(vc: &VariantContext) -> String {
         opt(g.gq.map(|q| q.to_string())),
         opt(g.pl.as_ref().map(|p| join(p, ",")))
     )
+}
+
+/// The jsh's `gvcfAnnText`: [`ann_text`] and the genotype's SB.
+fn gvcf_ann_text(vc: &VariantContext) -> String {
+    let sb = vc
+        .genotype
+        .as_ref()
+        .unwrap()
+        .sb
+        .as_ref()
+        .map_or("-".to_string(), |v| format!("I{}", join(v, ",")));
+    format!("{} SB {sb}", ann_text(vc))
 }
 
 fn first_difference(i: &str, want: &str, got: &str, sep: char) {
@@ -235,6 +251,7 @@ fn make_case(
         ad: None,
         dp: None,
         gq: Some(gq),
+        ..Default::default()
     });
     // htsjdk getPhredScaledQual of log10PError
     vc.qual = Some(log10 * -10.0 + 0.0);
@@ -473,6 +490,50 @@ fn synthetic_cases_match_gatk() {
     assert_eq!(count(&|t| !t.contains("ReadPosRankSum=")), 10_971);
     assert_eq!(count(&|t| t.contains("| .")), 1_027);
     assert_eq!(count(&|t| t.starts_with("EXC")), 0);
+}
+
+/// The jsh's `gvcfSynText(i)`: the case with `<NON_REF>` appended to the call and the likelihoods
+/// (the PLs gain the genotypes with it), through [`annotate::annotate_gvcf`].
+fn gvcf_syn_text(i: usize) -> String {
+    let mut c = gen_syn(i);
+    c.lk.add_non_reference_allele(Allele::non_ref()).unwrap();
+    c.vc.alleles.push(Allele::non_ref());
+    let g = c.vc.genotype.as_mut().unwrap();
+    let mut pl = g.pl.take().unwrap();
+    let n = genotype_count(g.alleles.len(), c.vc.alleles.len()).unwrap();
+    for k in pl.len()..n {
+        pl.push(100 + 7 * k as i32);
+    }
+    g.pl = Some(pl);
+    match annotate::annotate_gvcf(c.vc, &c.lk, c.ploidy) {
+        Ok(vc) => gvcf_ann_text(&vc),
+        Err(e) => format!("EXC {e}"),
+    }
+}
+
+const N_GVCF_SYN: usize = 6000;
+
+#[test]
+fn gvcf_synthetic_cases_match_gatk() {
+    let texts: Vec<String> = (0..N_GVCF_SYN).map(gvcf_syn_text).collect();
+    let rest = check_texts(
+        &texts,
+        "annotation_gvcf_values.tsv",
+        300,
+        "annotation_gvcf_digests.tsv",
+        1000,
+    );
+    assert!(rest.is_empty());
+
+    // GATK's counts printed by the jsh: 5,438 with RAW_MQandDP, 5,710 with SB, no exceptions
+    let count = |p: &dyn Fn(&String) -> bool| texts.iter().filter(|t| p(t)).count();
+    assert_eq!(count(&|t| t.contains("RAW_MQandDP=")), 5_438);
+    assert_eq!(count(&|t| !t.ends_with(" SB -")), 5_710);
+    assert_eq!(count(&|t| t.starts_with("EXC")), 0);
+    // none of the VCF-mode annotations the GVCF set drops, and no MQ
+    for key in ["AC=", "AF=", "AN=", "FS=", "SOR=", "QD=", ";MQ=", "|MQ="] {
+        assert_eq!(count(&|t| t.contains(key)), 0, "{key}");
+    }
 }
 
 // ---- statistics on their own -------------------------------------------------------------------
@@ -783,6 +844,7 @@ fn region_text(
     ploidy: usize,
     stage: &mut OutputStage,
     rng: &mut JavaRandom,
+    gvcf: bool,
 ) -> String {
     let header = header();
     let ra = match assemble_region(region, &header) {
@@ -807,18 +869,28 @@ fn region_text(
     ) else {
         return "REXC".into();
     };
-    let calls = match genotype_region_events(
+    let mode = if gvcf {
+        CallingMode::Gvcf
+    } else {
+        CallingMode::Normal
+    };
+    let calls = match genotype_region_events_in_order(
         t,
         &lk,
         &realigned,
         ra.full_reference_with_padding(),
         ra.padded_reference_loc(),
         ploidy,
+        1024,
+        mode,
     ) {
-        Ok(c) => c,
-        Err(e) => return format!("GEXC {e}"),
+        Ok((c, None)) => c,
+        Ok((_, Some(e))) | Err(e) => return format!("GEXC {e}"),
     };
-    let options = AnnotationOptions::default();
+    let options = AnnotationOptions {
+        gvcf,
+        ..Default::default()
+    };
     let finals = finish_events(calls, ploidy, options)
         .and_then(|pending| stage.emit_region(pending, ploidy, options, rng));
     let finals = match finals {
@@ -833,7 +905,7 @@ fn region_text(
             f.end,
             join(&f.alleles, ","),
             bits(f.qual.unwrap()),
-            ann_text(f)
+            if gvcf { gvcf_ann_text(f) } else { ann_text(f) }
         ));
     }
     text
@@ -849,9 +921,9 @@ fn end_to_end_regions_match_gatk() {
         .enumerate()
         .map(|(i, r)| {
             if i % 4 == 3 {
-                region_text(r, 1, &mut haploid, &mut rng)
+                region_text(r, 1, &mut haploid, &mut rng, false)
             } else {
-                region_text(r, 2, &mut diploid, &mut rng)
+                region_text(r, 2, &mut diploid, &mut rng, false)
             }
         })
         .collect();
@@ -874,4 +946,43 @@ fn end_to_end_regions_match_gatk() {
         .map(|t| t.split(' ').nth(3).unwrap().parse::<usize>().unwrap())
         .sum();
     assert_eq!(records, 2046);
+}
+
+#[test]
+fn gvcf_end_to_end_regions_match_gatk() {
+    let mut diploid = OutputStage::new();
+    let mut haploid = OutputStage::new();
+    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
+    let state = rng.clone();
+    let texts: Vec<String> = regions()
+        .iter()
+        .take(1000)
+        .enumerate()
+        .map(|(i, r)| {
+            if i % 4 == 3 {
+                region_text(r, 1, &mut haploid, &mut rng, true)
+            } else {
+                region_text(r, 2, &mut diploid, &mut rng, true)
+            }
+        })
+        .collect();
+    let rest = check_texts(
+        &texts,
+        "annotation_gvcf_regions.tsv",
+        150,
+        "annotation_gvcf_region_digests.tsv",
+        100,
+    );
+    assert!(rest.is_empty());
+    // the GVCF annotation set draws nothing from the run's generator
+    assert_eq!(rng, state);
+
+    // GATK's counts printed by the jsh: 702 regions genotyped, 1,392 records
+    let genotyped: Vec<&String> = texts.iter().filter(|t| t.starts_with("G ")).collect();
+    assert_eq!(genotyped.len(), 702);
+    let records: usize = genotyped
+        .iter()
+        .map(|t| t.split(' ').nth(3).unwrap().parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(records, 1392);
 }

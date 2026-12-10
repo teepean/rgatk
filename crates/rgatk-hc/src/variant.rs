@@ -24,6 +24,8 @@ fn err(msg: impl Into<String>) -> HcError {
 
 /// `Allele.SPAN_DEL_STRING`.
 pub const SPAN_DEL_STRING: &[u8] = b"*";
+/// `Allele.NON_REF_STRING`: the symbolic `<NON_REF>` allele of reference-confidence output.
+pub const NON_REF_STRING: &[u8] = b"<NON_REF>";
 
 /// htsjdk `Allele` (`SimpleAllele`): the bases (upper-cased unless symbolic) and the reference
 /// flag. No-call alleles are not modelled (a genotype's no-call is `None` in
@@ -101,6 +103,19 @@ impl Allele {
             bases: SPAN_DEL_STRING.to_vec(),
             is_ref: false,
         }
+    }
+
+    /// `Allele.NON_REF_ALLELE`: the symbolic `<NON_REF>` alternate allele.
+    pub fn non_ref() -> Allele {
+        Allele {
+            bases: NON_REF_STRING.to_vec(),
+            is_ref: false,
+        }
+    }
+
+    /// `equals(Allele.NON_REF_ALLELE)`.
+    pub fn is_non_ref(&self) -> bool {
+        !self.is_ref && self.bases == NON_REF_STRING
     }
 
     /// `isReference()`.
@@ -213,14 +228,28 @@ pub enum InfoValue {
 }
 
 /// The record's one genotype. `alleles` are indexes into the record's alleles, `None` a no-call
-/// (`.`); phasing is never set in VCF mode.
-#[derive(Clone, Debug, PartialEq)]
+/// (`.`); `phased` (GT written with `|`) and the phasing attributes are set only by physical
+/// phasing ([`crate::phasing`], GVCF mode at ploidy 2). `min_dp` is the GVCF block's `MIN_DP`
+/// FORMAT attribute (`HomRefBlock.createHomRefGenotype`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Genotype {
     pub alleles: Vec<Option<usize>>,
     pub pl: Option<Vec<i32>>,
     pub ad: Option<Vec<i32>>,
     pub dp: Option<i32>,
     pub gq: Option<i32>,
+    pub min_dp: Option<i32>,
+    /// `StrandBiasBySample`'s FORMAT `SB` (GVCF mode): the strand table flattened
+    /// `[0][0], [0][1], [1][0], [1][1]`.
+    pub sb: Option<Vec<i32>>,
+    /// `Genotype.isPhased()`.
+    pub phased: bool,
+    /// Physical phasing's FORMAT `PGT` (`"0|1"` or `"1|0"`).
+    pub pgt: Option<String>,
+    /// Physical phasing's FORMAT `PID` (`<start>_<REF>_<ALT0>` of the group's first call).
+    pub pid: Option<String>,
+    /// FORMAT `PS`, the phase set: the start of the group's first call.
+    pub ps: Option<i32>,
 }
 
 impl Genotype {
@@ -232,6 +261,7 @@ impl Genotype {
             ad: None,
             dp: None,
             gq: None,
+            ..Default::default()
         }
     }
 }
@@ -252,6 +282,12 @@ pub struct VariantContext {
     pub info: BTreeMap<String, InfoValue>,
     pub qual: Option<f64>,
     pub filters: Option<Vec<String>>,
+}
+
+impl AsRef<VariantContext> for VariantContext {
+    fn as_ref(&self) -> &VariantContext {
+        self
+    }
 }
 
 impl VariantContext {

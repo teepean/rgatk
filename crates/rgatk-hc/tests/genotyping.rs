@@ -14,6 +14,12 @@
 //!   followed by an insertion), eight alternate alleles at ploidy 2 (45 genotypes), ploidy 1, the
 //!   genotype-count cut with `--max-genotype-count` 10 and 3, overlap-margin probes and
 //!   MQ-filtered reads;
+//! - GVCF mode (`-ERC GVCF`, the GVCF section of the same jsh): the generated regions and the hand
+//!   inputs with `<NON_REF>` (`genotyping_gvcf_regions.tsv`, `genotyping_gvcf_digests.tsv`,
+//!   `genotyping_gvcf_hand.tsv`), each event followed by GATK's real `calculateGenotypes`, the
+//!   upstream-deletion queue, the annotation likelihoods and the final call with its AD;
+//!   `AlleleLikelihoods.addNonReferenceAllele` / `updateNonRefAlleleLikelihoods` directly
+//!   (`genotyping_gvcf_nonref.tsv`);
 //! - htsjdk `Allele` / `VariantContext` rules.
 
 mod common;
@@ -26,17 +32,19 @@ use common::{fixture, Fnv64};
 use noodles::sam::alignment::record::data::field::Tag;
 use noodles::sam::alignment::record_buf::data::field::Value;
 use noodles::sam::alignment::record_buf::Data;
+use rgatk_hc::annotate::depth::annotate_genotype;
+use rgatk_hc::calling::{calculate_genotypes, reverse_trim_alleles, CallingMode};
 use rgatk_hc::cigar::{parse_cigar, reference_length};
 use rgatk_hc::clipping::{set_deletion_base_qualities, set_insertion_base_qualities};
-use rgatk_hc::genotyping::{
-    genotype_region_events, genotype_region_events_with_max_genotype_count, EventCall,
-};
+use rgatk_hc::genotyping::{genotype_region_events, genotype_region_events_in_order, EventCall};
 use rgatk_hc::haplotype::Haplotype;
 use rgatk_hc::likelihoods::{AlleleLikelihoods, ReferenceFlag};
+use rgatk_hc::output_stage::UpstreamDeletions;
 use rgatk_hc::profile::RegionSpan;
 use rgatk_hc::read_likelihood_engine::compute_read_likelihoods;
 use rgatk_hc::realign::realign_reads_to_best_haplotype;
 use rgatk_hc::region_assembly::{assemble_region, TrimmedAssembly};
+use rgatk_hc::variant::InfoValue;
 use rgatk_hc::variant::{Allele, Genotype, VariantContext};
 use rgatk_hc::{AssemblyRegion, HcRead};
 
@@ -59,6 +67,16 @@ fn values_fnv(lk: &AlleleLikelihoods<Allele>) -> String {
 
 /// The jsh's event text, `sep`-separated.
 fn event_text(c: &EventCall, sep: &str) -> String {
+    let mut t = gl_tokens(c);
+    t.extend(annotation_tokens(
+        &c.annotation_likelihoods(),
+        c.read_likelihoods.evidence_count(),
+    ));
+    t.join(sep)
+}
+
+/// The event text up to the PLs (`captureGLs`).
+fn gl_tokens(c: &EventCall) -> Vec<String> {
     let mut t: Vec<String> = vec![
         "E".into(),
         c.loc.to_string(),
@@ -103,18 +121,24 @@ fn event_text(c: &EventCall, sep: &str) -> String {
             .collect::<Vec<_>>()
             .join(","),
     );
-    let n = c.read_likelihoods.evidence_count();
-    t.push("A".into());
-    let annotation_likelihoods = c.annotation_likelihoods();
-    t.push(annotation_likelihoods.evidence_count().to_string());
+    t
+}
+
+/// `CaptureAnnotation`'s tokens: the annotation likelihoods' read count, the reads after the
+/// first `n` (the genotyping reads), and their values' Fnv64.
+fn annotation_tokens(annotation_likelihoods: &AlleleLikelihoods<Allele>, n: usize) -> Vec<String> {
+    let mut t: Vec<String> = vec![
+        "A".into(),
+        annotation_likelihoods.evidence_count().to_string(),
+    ];
     t.extend(
         annotation_likelihoods.evidence[n..]
             .iter()
             .map(|r| r.name_str()),
     );
     t.push("W".into());
-    t.push(values_fnv(&annotation_likelihoods));
-    t.join(sep)
+    t.push(values_fnv(annotation_likelihoods));
+    t
 }
 
 // ---- the generated regions against GATK ----------------------------------------------------
@@ -321,8 +345,12 @@ struct Hand {
 }
 
 fn hand_cases() -> Vec<Hand> {
+    hand_cases_in("genotyping_hand.tsv")
+}
+
+fn hand_cases_in(file: &str) -> Vec<Hand> {
     let mut cases: Vec<Hand> = Vec::new();
-    for line in fixture("genotyping_hand.tsv").lines() {
+    for line in fixture(file).lines() {
         let f: Vec<&str> = line.split('\t').collect();
         if f[0] == "case" {
             cases.push(Hand {
@@ -378,6 +406,16 @@ fn hand_cases() -> Vec<Hand> {
 }
 
 fn run_hand(c: &Hand) -> Result<Vec<EventCall>, rgatk_hc::HcError> {
+    let (calls, failed) = run_hand_in(c, CallingMode::Normal)?;
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(calls),
+    }
+}
+
+type InOrder = (Vec<EventCall>, Option<rgatk_hc::HcError>);
+
+fn run_hand_in(c: &Hand, mode: CallingMode) -> Result<InOrder, rgatk_hc::HcError> {
     let ref_index = c.haplotypes.iter().position(|h| h.is_ref).unwrap();
     let reads: Vec<Arc<HcRead>> = c.reads.iter().cloned().map(Arc::new).collect();
     let trimmed = TrimmedAssembly {
@@ -400,7 +438,7 @@ fn run_hand(c: &Hand) -> Result<Vec<EventCall>, rgatk_hc::HcError> {
         }
     }
     let ref_loc = (c.ref_start, c.ref_start + c.reference.len() as i32 - 1);
-    genotype_region_events_with_max_genotype_count(
+    genotype_region_events_in_order(
         &trimmed,
         &lk,
         &reads,
@@ -408,6 +446,7 @@ fn run_hand(c: &Hand) -> Result<Vec<EventCall>, rgatk_hc::HcError> {
         ref_loc,
         c.ploidy,
         c.max_gt,
+        mode,
     )
 }
 
@@ -474,7 +513,8 @@ fn hand_case_details() {
             pl: Some(e.pls.clone()),
             ad: None,
             dp: None,
-            gq: None
+            gq: None,
+            ..Default::default()
         })
     );
 
@@ -648,4 +688,449 @@ fn variant_context_rules() {
     assert!(VariantContext::new(0, 10, 10, vec![al(b"T", true), al(b"T", false)]).is_err());
     assert!(VariantContext::new(0, 10, 11, vec![al(b"T", true), al(b"A", false)]).is_err());
     assert!(VariantContext::new(0, 10, 10, vec![]).is_err());
+}
+
+// ---- GVCF mode (-ERC GVCF) against GATK ------------------------------------------------------
+
+fn join<T: ToString>(v: &[T], sep: &str) -> String {
+    v.iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+fn gt_text(g: &Genotype) -> String {
+    g.alleles
+        .iter()
+        .map(|a| a.map_or(".".to_string(), |i| i.to_string()))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The jsh's CALL TEXT (`callText`).
+fn call_text(vc: Option<&VariantContext>, sep: &str) -> String {
+    let Some(vc) = vc else {
+        return "N".into();
+    };
+    let g = vc.genotype.as_ref().unwrap();
+    assert!(g.ad.is_none() && g.dp.is_none());
+    let info = if vc.info.is_empty() {
+        "-".to_string()
+    } else {
+        vc.info
+            .iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    InfoValue::IntList(l) => format!("i{}", join(l, ",")),
+                    InfoValue::DoubleList(l) => format!(
+                        "d{}",
+                        l.iter()
+                            .map(|&d| hex(d.to_bits()))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                    other => panic!("info value {other:?}"),
+                };
+                format!("{k}={v}")
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    };
+    let filters = match &vc.filters {
+        None => ".".to_string(),
+        Some(f) if f.is_empty() => "PASS".to_string(),
+        Some(f) => f.join(";"),
+    };
+    [
+        vc.contig.to_string(),
+        vc.start.to_string(),
+        vc.end.to_string(),
+        join(&vc.alleles, ","),
+        vc.qual.map_or("-".to_string(), |q| hex(q.to_bits())),
+        gt_text(g),
+        g.gq.map_or("-".to_string(), |q| q.to_string()),
+        g.pl.as_ref().map_or("-".to_string(), |p| join(p, ",")),
+        info,
+        filters,
+    ]
+    .join(sep)
+}
+
+/// The jsh's `finalText`: the annotated, possibly trimmed call with its AD.
+fn final_text(vc: &VariantContext, sep: &str) -> String {
+    let g = vc.genotype.as_ref().unwrap();
+    [
+        vc.contig.to_string(),
+        vc.start.to_string(),
+        vc.end.to_string(),
+        join(&vc.alleles, ","),
+        gt_text(g),
+        g.ad.as_ref().map_or("-".to_string(), |a| join(a, ",")),
+    ]
+    .join(sep)
+}
+
+fn queue_text(d: &UpstreamDeletions, sep: &str) -> String {
+    let mut t = vec![d.len().to_string()];
+    for l in d.entries() {
+        t.push(format!("{}:{}-{}", l.contig, l.start, l.end));
+    }
+    t.join(sep)
+}
+
+/// The rest of `assignGenotypeLikelihoods` for GVCF events, in order, with the engine's queue:
+/// `calculateGenotypes` ("C" call, "Q" queue after it), then for a call the annotation
+/// likelihoods ("A"/"W"), the AD (`DepthPerAlleleBySample`) and `makeAnnotatedCall`'s reverse
+/// trim ("F"). The first error is returned (GATK throws out of the region).
+fn gvcf_event_texts(
+    calls: &[EventCall],
+    ploidy: usize,
+    deletions: &mut UpstreamDeletions,
+    sep: &str,
+) -> Result<Vec<String>, rgatk_hc::HcError> {
+    let mut out = Vec::with_capacity(calls.len());
+    for c in calls {
+        assert_eq!(c.mode, CallingMode::Gvcf);
+        let mut t = gl_tokens(c);
+        let call = calculate_genotypes(c, ploidy, deletions)?;
+        if let Some(call) = &call {
+            deletions.record_deletions(call, &call.alleles);
+        }
+        t.push("C".into());
+        t.push(call_text(call.as_ref(), sep));
+        t.push("Q".into());
+        t.push(queue_text(deletions, sep));
+        if let Some(mut call) = call {
+            let lk = c.annotation_likelihoods_for(&call.alleles);
+            t.extend(annotation_tokens(&lk, c.read_likelihoods.evidence_count()));
+            let mut g = call.genotype.take().unwrap();
+            annotate_genotype(&call, &mut g, &lk)?;
+            call.genotype = Some(g);
+            let fin = if call.alleles.len() == c.merged_allele_count_before_trimming {
+                call
+            } else {
+                reverse_trim_alleles(&call)?
+            };
+            t.push("F".into());
+            t.push(final_text(&fin, sep));
+        }
+        out.push(t.join(sep));
+    }
+    Ok(out)
+}
+
+#[test]
+fn gvcf_hand_cases_match_gatk() {
+    let cases = hand_cases_in("genotyping_gvcf_hand.tsv");
+    let ids: Vec<&str> = cases.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "insdel",
+            "haploid",
+            "spandel",
+            "spandel1",
+            "alts8",
+            "cut",
+            "cut1",
+            "cut4",
+            "even_median",
+            "nan_median",
+            "nonref_best",
+            "lowqual_het",
+            "lowqual_zero",
+            "implausible_kept",
+            "six_alts",
+            "spandel_star",
+            "cut_to_ref",
+            "spandel_spurious",
+            "spandel_pseudo"
+        ]
+    );
+    for c in &cases {
+        let (calls, failed) =
+            run_hand_in(c, CallingMode::Gvcf).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+        assert!(failed.is_none(), "{}: {failed:?}", c.id);
+        let mut deletions = UpstreamDeletions::new();
+        let got = gvcf_event_texts(&calls, c.ploidy, &mut deletions, "\t")
+            .unwrap_or_else(|e| panic!("{}: {e}", c.id));
+        assert_eq!(got.len(), c.out.len(), "{}: event count", c.id);
+        for (w, g) in c.out.iter().zip(&got) {
+            first_difference(&c.id, w, g, '\t');
+        }
+    }
+}
+
+/// The calls of one GVCF hand case, untrimmed, in event order (None = no call).
+fn gvcf_hand_calls(id: &str) -> Vec<(EventCall, Option<VariantContext>)> {
+    let cases = hand_cases_in("genotyping_gvcf_hand.tsv");
+    let c = cases.iter().find(|c| c.id == id).unwrap();
+    let (calls, failed) = run_hand_in(c, CallingMode::Gvcf).unwrap();
+    assert!(failed.is_none());
+    let mut deletions = UpstreamDeletions::new();
+    calls
+        .into_iter()
+        .map(|e| {
+            let call = calculate_genotypes(&e, c.ploidy, &deletions).unwrap();
+            if let Some(call) = &call {
+                deletions.record_deletions(call, &call.alleles);
+            }
+            (e, call)
+        })
+        .collect()
+}
+
+fn shown(alleles: &[Allele]) -> String {
+    join(alleles, ",")
+}
+
+#[test]
+fn gvcf_hand_case_details() {
+    // <NON_REF> is appended to the site, the likelihoods and the count before trimming
+    let insdel = gvcf_hand_calls("insdel");
+    let (e, call) = &insdel[0];
+    assert_eq!(shown(&e.merged.alleles), "GTA*,G,GTTTTA,ATA,GA,<NON_REF>");
+    assert_eq!(e.merged_allele_count_before_trimming, 6);
+    assert_eq!(e.read_likelihoods.alleles.last(), Some(&Allele::non_ref()));
+    assert_eq!(e.pls.len(), 21);
+    // MLEAC/MLEAF cover <NON_REF>
+    let call = call.as_ref().unwrap();
+    assert_eq!(
+        call.info.get("MLEAC"),
+        Some(&InfoValue::IntList(vec![1, 0, 0, 0, 0]))
+    );
+
+    // haploid, the most likely genotype <NON_REF>: hom-ref, all-zero PLs, and the GQ of that
+    // genotype (makeGenotypeCall's log10PError(gq) follows its log10PError(0))
+    let nonref_best = gvcf_hand_calls("nonref_best");
+    let g = nonref_best[0].1.as_ref().unwrap().genotype.clone().unwrap();
+    assert_eq!(g.alleles, [Some(0)]);
+    assert_eq!(g.pl, Some(vec![0; 5]));
+    assert_eq!(g.gq, Some(1820));
+
+    // a low-quality het: emitted in GVCF mode, no LowQual; VCF mode drops it
+    let lowqual = gvcf_hand_calls("lowqual_het");
+    let call = lowqual[0].1.as_ref().unwrap();
+    assert!(call.qual.unwrap() < 30.0 && call.filters.is_none());
+    // the normal-mode run of the same inputs
+    let gvcf_cases = hand_cases_in("genotyping_gvcf_hand.tsv");
+    let c = gvcf_cases.iter().find(|c| c.id == "lowqual_het").unwrap();
+    let normal = run_hand(c).unwrap();
+    assert_eq!(
+        calculate_genotypes(&normal[0], 2, &UpstreamDeletions::new()).unwrap(),
+        None
+    );
+
+    // an implausible allele is kept (MLEAC 0) and nothing is trimmed
+    let kept = gvcf_hand_calls("implausible_kept");
+    let call = kept[0].1.as_ref().unwrap();
+    assert_eq!(shown(&call.alleles), "ATC*,A,AC,<NON_REF>");
+    assert_eq!(
+        call.info.get("MLEAC"),
+        Some(&InfoValue::IntList(vec![0, 1, 0]))
+    );
+
+    // six real alternates + <NON_REF>: the max-alt reduction runs and keeps every allele
+    let six = gvcf_hand_calls("six_alts");
+    assert_eq!(six[0].1.as_ref().unwrap().alleles.len(), 8);
+    // eight real alternates: the six best and <NON_REF>
+    let alts8 = gvcf_hand_calls("alts8");
+    let call = alts8[0].1.as_ref().unwrap();
+    assert_eq!(call.alleles.len(), 8);
+    assert!(call.alleles[7].is_non_ref());
+
+    // [REF, *, <NON_REF>] after a called deletion; [REF, <NON_REF>] after a spurious '*'; a '*'
+    // made non-spurious by a SNP call's <NON_REF> pseudo-deletion
+    let star = gvcf_hand_calls("spandel_star");
+    assert_eq!(
+        shown(&star[1].1.as_ref().unwrap().alleles),
+        "T*,*,<NON_REF>"
+    );
+    let spurious = gvcf_hand_calls("spandel_spurious");
+    assert!(spurious[0].1.is_none());
+    assert_eq!(
+        shown(&spurious[1].1.as_ref().unwrap().alleles),
+        "T*,<NON_REF>"
+    );
+    let pseudo = gvcf_hand_calls("spandel_pseudo");
+    assert_eq!(pseudo[0].1.as_ref().unwrap().start, 1023);
+    assert_eq!(
+        shown(&pseudo[1].1.as_ref().unwrap().alleles),
+        "T*,*,<NON_REF>"
+    );
+}
+
+#[test]
+fn gvcf_region_genotyping_matches_gatk() {
+    let header = header();
+    let mut diploid = UpstreamDeletions::new();
+    let mut haploid = UpstreamDeletions::new();
+    let texts: Vec<String> = regions()
+        .iter()
+        .enumerate()
+        .map(|(i, region)| {
+            let ploidy = if i % 4 == 3 { 1 } else { 2 };
+            let deletions = if ploidy == 1 {
+                &mut haploid
+            } else {
+                &mut diploid
+            };
+            let ra = match assemble_region(region, &header) {
+                Err(_) => return "EXC".into(),
+                Ok(None) => return "NOREADS".into(),
+                Ok(Some(ra)) => ra,
+            };
+            let Some(t) = ra.trimmed.as_ref() else {
+                return "NOVAR".into();
+            };
+            if !t.reaches_genotyping {
+                return "NOGT".into();
+            }
+            let Ok(lk) = compute_read_likelihoods(&t.haplotypes, &t.reads) else {
+                return "EXC".into();
+            };
+            let Ok(realigned) = realign_reads_to_best_haplotype(
+                &lk,
+                &t.haplotypes,
+                &t.haplotypes[t.ref_index],
+                ra.padded_reference_loc(),
+            ) else {
+                return "REXC".into();
+            };
+            let (calls, failed) = match genotype_region_events_in_order(
+                t,
+                &lk,
+                &realigned,
+                ra.full_reference_with_padding(),
+                ra.padded_reference_loc(),
+                ploidy,
+                rgatk_hc::genotyping::MAX_GENOTYPE_COUNT,
+                CallingMode::Gvcf,
+            ) {
+                Ok(r) => r,
+                Err(_) => return "GEXC".into(),
+            };
+            let events = match gvcf_event_texts(&calls, ploidy, deletions, " ") {
+                Ok(ev) => ev,
+                Err(_) => return "GEXC".into(),
+            };
+            if failed.is_some() {
+                return "GEXC".into();
+            }
+            let mut text = format!("G {ploidy} {}", events.len());
+            for e in &events {
+                text.push(' ');
+                text.push_str(e);
+            }
+            text
+        })
+        .collect();
+
+    let mut explicit = 0;
+    for line in fixture("genotyping_gvcf_regions.tsv").lines() {
+        let f: Vec<&str> = line.splitn(3, '\t').collect();
+        let i: usize = f[1].parse().unwrap();
+        first_difference(f[1], f[2], &texts[i], ' ');
+        explicit += 1;
+    }
+    assert_eq!(explicit, N_EXPLICIT);
+    let mut mismatches = Vec::new();
+    for line in fixture("genotyping_gvcf_digests.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f[0] == "total" {
+            let mut total = Fnv64::new();
+            for t in &texts {
+                total.bytes(t.as_bytes());
+                total.bytes(b"\n");
+            }
+            assert_eq!(hex(total.finish()), f[2], "total digest");
+            continue;
+        }
+        let i: usize = f[0].parse().unwrap();
+        let mut one = Fnv64::new();
+        one.bytes(texts[i].as_bytes());
+        if hex(one.finish()) != f[1] {
+            mismatches.push(i);
+        }
+    }
+    assert!(mismatches.is_empty(), "digest mismatches: {mismatches:?}");
+    // GATK's counts printed by the jsh: 3,387 events, 2,842 calls (2,046 in VCF mode)
+    let events: Vec<&str> = texts
+        .iter()
+        .filter(|t| t.starts_with("G "))
+        .flat_map(|t| t.split(" E ").skip(1))
+        .collect();
+    assert_eq!(events.len(), 3387);
+    assert_eq!(events.iter().filter(|e| e.contains(" F ")).count(), 2842);
+}
+
+// ---- AlleleLikelihoods <NON_REF> against GATK ---------------------------------------------------
+
+fn parse_allele_text(s: &str) -> Allele {
+    match s.strip_suffix('*') {
+        Some(b) if !b.is_empty() => Allele::create(b.as_bytes(), true).unwrap(),
+        _ => Allele::create(s.as_bytes(), false).unwrap(),
+    }
+}
+
+fn bits_row(text: &str) -> Vec<u64> {
+    text.split(',')
+        .map(|v| u64::from_str_radix(v, 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn non_ref_likelihoods_match_gatk() {
+    let mut lk: Option<AlleleLikelihoods<Allele>> = None;
+    let (mut adds, mut updates) = (0, 0);
+    for line in fixture("genotyping_gvcf_nonref.tsv").lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[0] {
+            "lk" => {
+                let alleles: Vec<Allele> = f[2].split(',').map(parse_allele_text).collect();
+                let n: usize = f[3].parse().unwrap();
+                let reads: Vec<Arc<HcRead>> = (0..n)
+                    .map(|r| Arc::new(hand_read(&format!("n{r}"), 1001 + r as i32, "10M", 60)))
+                    .collect();
+                let mut l = AlleleLikelihoods::with_alleles(alleles.clone(), reads);
+                let values = bits_row(f[4]);
+                for a in 0..alleles.len() {
+                    for r in 0..n {
+                        l.set(a, r, f64::from_bits(values[a * n + r]));
+                    }
+                }
+                lk = Some(l);
+            }
+            "add" => {
+                let l = lk.as_mut().unwrap();
+                l.add_non_reference_allele(Allele::non_ref()).unwrap();
+                let nr = l.alleles.len() - 1;
+                let got: Vec<u64> = l.values[nr].iter().map(|v| v.to_bits()).collect();
+                assert_eq!(got, bits_row(f[2]), "{} add", f[1]);
+                // a second add changes nothing
+                l.add_non_reference_allele(Allele::non_ref()).unwrap();
+                assert_eq!(l.alleles.len(), nr + 1);
+                adds += 1;
+            }
+            "upd" => {
+                let l = lk.as_mut().unwrap();
+                let consider: Vec<Allele> = f[2].split(',').map(parse_allele_text).collect();
+                l.update_non_ref_allele_likelihoods(Some(&consider));
+                let nr = l.alleles.len() - 1;
+                let got: Vec<u64> = l.values[nr].iter().map(|v| v.to_bits()).collect();
+                assert_eq!(got, bits_row(f[3]), "{} update {}", f[1], f[2]);
+                updates += 1;
+            }
+            other => panic!("unknown row {other}"),
+        }
+    }
+    assert_eq!((adds, updates), (6, 10));
+    // anything but <NON_REF> is refused
+    let mut l = AlleleLikelihoods::with_alleles(
+        vec![Allele::create(b"A", true).unwrap()],
+        Vec::<Arc<HcRead>>::new(),
+    );
+    assert!(l
+        .add_non_reference_allele(Allele::create(b"<DEL>", false).unwrap())
+        .is_err());
 }
