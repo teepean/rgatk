@@ -10,8 +10,8 @@ mod common;
 
 use common::{fixture, Fnv64, XorShift64, SEED};
 use rgatk_hc::pairhmm::{
-    match_to_match_prob, qual_to_error_prob, qual_to_prob, PairHmm, INITIAL_CONDITION,
-    INITIAL_CONDITION_LOG10,
+    compute_likelihoods, match_to_match_prob, qual_to_error_prob, qual_to_prob, HmmRead, PairHmm,
+    INITIAL_CONDITION, INITIAL_CONDITION_LOG10,
 };
 use rgatk_hc::HcError;
 use rgatk_java::jmath;
@@ -337,4 +337,227 @@ fn pairhmm_digest_matches_gatk() {
     assert!(neg_inf > 0, "the generator must reach -Infinity");
     assert_eq!(neg_inf, n_inf);
     assert_eq!(format!("{:016x}", fnv.finish()), want);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The batch entry point `compute_likelihoods`.
+// ---------------------------------------------------------------------------------------------
+
+fn gen_seq(g: &mut XorShift64) -> Vec<u8> {
+    let len = 1 + rnd(g, 300) as usize;
+    (0..len)
+        .map(|_| {
+            if rnd(g, 40) == 0 {
+                b'N'
+            } else {
+                b"ACGT"[rnd(g, 4) as usize]
+            }
+        })
+        .collect()
+}
+
+fn gen_hmm_read(g: &mut XorShift64) -> HmmRead {
+    let bases = gen_seq(g);
+    let n = bases.len();
+    HmmRead {
+        quals: (0..n).map(|_| rnd(g, 94) as u8).collect(),
+        // modify_read_qualities: GOPs up to 93 after the PCR model and caps, gcp constant 10
+        ins_gop: (0..n).map(|_| 2 + rnd(g, 92) as u8).collect(),
+        del_gop: (0..n).map(|_| 2 + rnd(g, 92) as u8).collect(),
+        gcp: vec![10; n],
+        bases,
+    }
+}
+
+struct Region {
+    haps: Vec<Vec<u8>>,
+    reads: Vec<HmmRead>,
+}
+
+impl Region {
+    fn hap_refs(&self) -> Vec<&[u8]> {
+        self.haps.iter().map(|h| h.as_slice()).collect()
+    }
+}
+
+fn gen_region(g: &mut XorShift64) -> Region {
+    let nh = 1 + rnd(g, 4) as usize;
+    let nr = 1 + rnd(g, 8) as usize;
+    Region {
+        haps: (0..nh).map(|_| gen_seq(g)).collect(),
+        reads: (0..nr).map(|_| gen_hmm_read(g)).collect(),
+    }
+}
+
+fn batch(hmm: &mut PairHmm, haps: &[&[u8]], reads: &[HmmRead]) -> Result<Vec<f64>, HcError> {
+    let mut out = vec![f64::NAN; reads.len() * haps.len()];
+    compute_likelihoods(hmm, haps, reads, &mut out)?;
+    Ok(out)
+}
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+#[test]
+fn batch_equals_single_pairs() {
+    let mut g = XorShift64::new(SEED);
+    let mut single = PairHmm::new();
+    for _ in 0..20 {
+        let reg = gen_region(&mut g);
+        let haps = reg.hap_refs();
+        let out = batch(&mut PairHmm::new(), &haps, &reg.reads).unwrap();
+        for (r, rd) in reg.reads.iter().enumerate() {
+            for (h, hap) in haps.iter().enumerate() {
+                let want = single
+                    .compute_read_likelihood_given_haplotype_log10(
+                        hap,
+                        &rd.bases,
+                        &rd.quals,
+                        &rd.ins_gop,
+                        &rd.del_gop,
+                        &rd.gcp,
+                    )
+                    .unwrap();
+                assert!(same(out[r * haps.len() + h], want), "read {r} hap {h}");
+            }
+        }
+    }
+}
+
+/// The region computed as consecutive chunks of whole reads ending at `cuts` (and the end),
+/// each chunk through `scratch()`.
+fn chunked(scratch: &mut dyn FnMut() -> PairHmm, reg: &Region, cuts: &[usize]) -> Vec<u64> {
+    let haps = reg.hap_refs();
+    let mut all = Vec::new();
+    let mut start = 0;
+    for &end in cuts.iter().chain(std::iter::once(&reg.reads.len())) {
+        let mut hmm = scratch();
+        all.extend(bits(
+            &batch(&mut hmm, &haps, &reg.reads[start..end]).unwrap(),
+        ));
+        start = end;
+    }
+    all
+}
+
+#[test]
+fn batch_is_independent_of_chunking_and_scratch() {
+    let mut g = XorShift64::new(SEED ^ 0x55);
+    // one scratch, dirtied by an unrelated call on longer sequences, then reused throughout
+    let long = HmmRead {
+        bases: vec![b'C'; 500],
+        quals: vec![30; 500],
+        ins_gop: vec![45; 500],
+        del_gop: vec![45; 500],
+        gcp: vec![10; 500],
+    };
+    let long_hap = vec![b'C'; 700];
+    let mut reused = PairHmm::new();
+    batch(
+        &mut reused,
+        &[long_hap.as_slice()],
+        std::slice::from_ref(&long),
+    )
+    .unwrap();
+
+    for _ in 0..50 {
+        let reg = gen_region(&mut g);
+        let n = reg.reads.len();
+        let haps = reg.hap_refs();
+        let whole = bits(&batch(&mut PairHmm::new(), &haps, &reg.reads).unwrap());
+        let mut plans: Vec<Vec<usize>> = (1..n).map(|s| vec![s]).collect();
+        for _ in 0..3 {
+            plans.push((1..n).filter(|_| rnd(&mut g, 2) == 0).collect());
+        }
+        for cuts in &plans {
+            assert_eq!(
+                chunked(&mut PairHmm::new, &reg, cuts),
+                whole,
+                "fresh {cuts:?}"
+            );
+            // chunks of the reused scratch: borrow it for each chunk in turn
+            let mut start = 0;
+            let mut got = Vec::new();
+            for &end in cuts.iter().chain(std::iter::once(&n)) {
+                got.extend(bits(
+                    &batch(&mut reused, &haps, &reg.reads[start..end]).unwrap(),
+                ));
+                start = end;
+            }
+            assert_eq!(got, whole, "reused {cuts:?}");
+        }
+        assert_eq!(
+            bits(&batch(&mut reused, &haps, &reg.reads).unwrap()),
+            whole,
+            "reused whole"
+        );
+    }
+}
+
+fn failing_read() -> HmmRead {
+    HmmRead {
+        bases: b"AAAAAAAAAA".to_vec(),
+        quals: vec![40; 10],
+        ins_gop: vec![0; 10],
+        del_gop: vec![0; 10],
+        gcp: vec![40; 10],
+    }
+}
+
+#[test]
+fn batch_returns_the_first_error_in_read_haplotype_order() {
+    let mut g = XorShift64::new(SEED ^ 0xAA);
+    let mut reads: Vec<HmmRead> = (0..8).map(|_| gen_hmm_read(&mut g)).collect();
+    reads[3] = failing_read();
+    reads[5] = failing_read();
+    // a different message (the read's bases appear in it), so the two errors differ
+    reads[5].bases = b"AAAAAAAAAC".to_vec();
+    let hap_a = b"AAAAAAAAAA".to_vec();
+    let haps: Vec<&[u8]> = vec![&hap_a];
+
+    // the pairwise loop's first error
+    let mut single = PairHmm::new();
+    let mut want = None;
+    'outer: for rd in &reads {
+        for h in &haps {
+            if let Err(e) = single.compute_read_likelihood_given_haplotype_log10(
+                h,
+                &rd.bases,
+                &rd.quals,
+                &rd.ins_gop,
+                &rd.del_gop,
+                &rd.gcp,
+            ) {
+                want = Some(format!("{e:?}"));
+                break 'outer;
+            }
+        }
+    }
+    let want = want.expect("the failing input must fail");
+    assert!(want.contains("read: AAAAAAAAAA"), "{want}");
+
+    let mut out = vec![0.0; reads.len() * haps.len()];
+    let e = compute_likelihoods(&mut PairHmm::new(), &haps, &reads, &mut out).unwrap_err();
+    assert!(matches!(e, HcError::PairHmm(_)));
+    assert_eq!(format!("{e:?}"), want);
+
+    // a chunk boundary between reads 3 and 5: the chunk holding read 3 gives the same error
+    let mut out = vec![0.0; 4 * haps.len()];
+    let e = compute_likelihoods(&mut PairHmm::new(), &haps, &reads[..4], &mut out).unwrap_err();
+    assert_eq!(format!("{e:?}"), want);
+    // the chunk holding read 5 alone gives its own
+    let mut out = vec![0.0; 4 * haps.len()];
+    let e5 = compute_likelihoods(&mut PairHmm::new(), &haps, &reads[4..], &mut out).unwrap_err();
+    assert_ne!(format!("{e5:?}"), want);
+}
+
+#[test]
+#[should_panic]
+fn batch_panics_on_a_wrong_out_length() {
+    let mut g = XorShift64::new(SEED);
+    let reg = gen_region(&mut g);
+    let haps = reg.hap_refs();
+    let mut out = vec![0.0; reg.reads.len() * haps.len() + 1];
+    let _ = compute_likelihoods(&mut PairHmm::new(), &haps, &reg.reads, &mut out);
 }
