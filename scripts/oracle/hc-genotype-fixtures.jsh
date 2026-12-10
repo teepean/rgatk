@@ -2,7 +2,7 @@
 // genotype_digests.tsv) by running GATK 4.6.2.0's real GenotypeAlleleCounts, GenotypeIndexCalculator
 // and GenotypeLikelihoodCalculator (protected computeLog10GenotypeLikelihoods through reflection;
 // the public log10GenotypeLikelihoods + GenotypeLikelihoods.getAsPLs for PLs). Run from the repo root:
-//   $(brew --prefix openjdk@17)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
+//   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
 //     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-genotype-fixtures.jsh
 //

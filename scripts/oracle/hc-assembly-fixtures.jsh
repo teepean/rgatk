@@ -3,7 +3,7 @@
 // AssemblyBasedCallerUtils.assembleReads with a default (normal-mode) HaplotypeCallerArgumentCollection,
 // hcArgs.createReadThreadingAssembler() and the Java Smith-Waterman aligner, on N_CASES generated
 // assembly regions read from a real CachingIndexedFastaSequenceFile. Run from the repo root:
-//   $(brew --prefix openjdk@17)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
+//   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
 //     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-assembly-fixtures.jsh
 //

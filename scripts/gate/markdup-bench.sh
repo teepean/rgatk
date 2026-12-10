@@ -3,7 +3,7 @@
 #   scripts/gate/markdup-bench.sh [-R ref.fa] [--out-format bam|cram] INPUT [INPUT ...]
 #
 # For each input runs these configurations, interleaved per repetition, all with the wgsextract
-# argument list (plus -R), each timed with /usr/bin/time -l:
+# argument list (plus -R), each timed with scripts/lib/time-l (BSD time -l output):
 #   gatk         GATK 4.6.2.0 via scripts/oracle/gatk (GATK_XMX, default 16g), first GATK_REPS reps
 #   rgatk_tN     rgatk --RGATK_THREADS N for each N in RGATK_THREADS_LIST (default "1 4 0";
 #                with --PROGRAM_GROUP_COMMAND_LINE rgatk-bench so outputs compare byte for byte;
@@ -43,6 +43,7 @@ METRICSDIFF="$ROOT/target/release/metricsdiff"
 mkdir -p "$BENCH"
 CONFIGS=(gatk); for t in $THREADS_LIST; do CONFIGS+=("rgatk_t$t"); done
 
+md5q() { if command -v md5 >/dev/null 2>&1; then md5 -q "$1"; else md5sum "$1" | cut -d" " -f1; fi; }
 dirname_of() { # input -> bench dir name
   local b; b="$(basename "$1")"; b="${b%.bam}"; b="${b%.cram}"
   echo "$b$([[ $FMT == cram ]] && echo .to-cram || true)"
@@ -72,21 +73,21 @@ for in_rel in "${INPUTS[@]}"; do
         --FLOW_UNPAIRED_END_UNCERTAINTY 0 ${REF_ARGS[@]+"${REF_ARGS[@]}"} ${extra[@]+"${extra[@]}"})
       rm -rf "${OUT:?}/${cfg:?}.tmp"; rm -f "$OUT/$cfg.$FMT"; mkdir -p "$OUT/$cfg.tmp"
       echo "== $name $cfg rep $rep"
-      /usr/bin/time -l -o "$OUT/$cfg.$rep.time" "${cmd[@]}" "${args[@]}" >"$OUT/$cfg.$rep.log" 2>&1 || {
+      "$ROOT/scripts/lib/time-l" -o "$OUT/$cfg.$rep.time" "${cmd[@]}" "${args[@]}" >"$OUT/$cfg.$rep.log" 2>&1 || {
         echo "FAILED: see $OUT/$cfg.$rep.log"; exit 1; }
-      stat -f %z "$OUT/$cfg.$FMT" >"$OUT/$cfg.size"
+      wc -c <"$OUT/$cfg.$FMT" | tr -d " " >"$OUT/$cfg.size"
       rmdir "$OUT/$cfg.tmp"
       if [[ $cfg == rgatk_t* ]]; then # determinism against the first rgatk run of this input
         if [[ -z "$first" ]]; then
           first="$cfg.$rep"
           cp "$OUT/$cfg.metrics.txt" "$OUT/first.metrics.txt"
-          if [[ $FMT == bam ]]; then md5 -q "$OUT/$cfg.$FMT" >"$OUT/first.md5"
+          if [[ $FMT == bam ]]; then md5q "$OUT/$cfg.$FMT" >"$OUT/first.md5"
           else cp "$OUT/$cfg.$FMT" "$OUT/first.$FMT"; fi
         else
           verdict=same
           "$METRICSDIFF" "$OUT/first.metrics.txt" "$OUT/$cfg.metrics.txt" >/dev/null || verdict=DIFFERENT
           if [[ $FMT == bam ]]; then
-            [[ "$(md5 -q "$OUT/$cfg.$FMT")" == "$(cat "$OUT/first.md5")" ]] || verdict=DIFFERENT
+            [[ "$(md5q "$OUT/$cfg.$FMT")" == "$(cat "$OUT/first.md5")" ]] || verdict=DIFFERENT
           elif [[ $rep == 1 ]]; then # a record-level CRAM diff takes minutes: first repetition only
             "$BAMDIFF" --strict ${REF_ARGS[@]+"${REF_ARGS[@]}"} "$OUT/first.$FMT" "$OUT/$cfg.$FMT" >/dev/null ||
               verdict=DIFFERENT

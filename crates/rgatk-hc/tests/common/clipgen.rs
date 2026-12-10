@@ -231,8 +231,7 @@ fn fill_region_read(g: &mut XorShift64, s: &mut Spec, hi: bool) {
     }
     let mut pos = s.start - lead_s;
     let mut bases = Vec::with_capacity(n);
-    for k in 0..s.ops.len() {
-        let (c, len) = s.ops[k];
+    for &(c, len) in &s.ops {
         match c {
             'M' | 'S' => {
                 for _ in 0..len {

@@ -1,7 +1,7 @@
 // Generates the ReadClipper / AssemblyBasedCallerUtils.finalizeRegion fixtures for crates/rgatk-hc
 // (tests/data/clipping_values.tsv, clipping_digests.tsv, finalize_values.tsv) by calling the real
 // GATK 4.6.2.0 classes from the GATK local jar. Run from the repo root:
-//   $(brew --prefix openjdk@17)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
+//   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
 //     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-clipping-fixtures.jsh
 //

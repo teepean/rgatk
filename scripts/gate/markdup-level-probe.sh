@@ -4,7 +4,7 @@
 #
 # Runs rgatk MarkDuplicates once per level in LEVELS (default "6 1 0"; 6 is the default level)
 # with the wgsextract argument list, `--RGATK_THREADS 1 --COMPRESSION_LEVEL <level>`, each timed
-# with /usr/bin/time -l into OUTDIR/l<level>.time (OUTDIR default data/gate/level-probe/<input>),
+# with scripts/lib/time-l (BSD time -l output) into OUTDIR/l<level>.time (OUTDIR default data/gate/level-probe/<input>),
 # and prints wall, user+sys CPU, peak RSS and output size per level. Diagnosis only: a level other
 # than the default changes the output bytes. Each run's output BAM is deleted after it is measured
 # (level 0 is stored, about 6x the level-6 size); its metrics are kept as OUTDIR/m<level>.txt.
@@ -24,12 +24,12 @@ RGATK="$ROOT/target/release/rgatk"
 
 for level in $LEVELS; do
   mkdir -p "$OUT/tmp"
-  /usr/bin/time -l -o "$OUT/l$level.time" "$RGATK" MarkDuplicates -I "$IN" -O "$OUT/l$level.bam" \
+  "$ROOT/scripts/lib/time-l" -o "$OUT/l$level.time" "$RGATK" MarkDuplicates -I "$IN" -O "$OUT/l$level.bam" \
     -M "$OUT/m$level.txt" --TMP_DIR "$OUT/tmp" --VALIDATION_STRINGENCY SILENT --FLOW_MODE true \
     --FLOW_USE_END_IN_UNPAIRED_READS true --FLOW_USE_UNPAIRED_CLIPPED_END true \
     --FLOW_UNPAIRED_END_UNCERTAINTY 0 --RGATK_THREADS 1 --COMPRESSION_LEVEL "$level" \
     >"$OUT/l$level.log" 2>&1 || { echo "level $level FAILED (see $OUT/l$level.log)"; exit 1; }
-  size="$(stat -f %z "$OUT/l$level.bam")"
+  size="$(wc -c <"$OUT/l$level.bam" | tr -d " ")"
   rm -f "${OUT:?}/l$level.bam"
   rmdir "$OUT/tmp"
   awk -v l="$level" -v s="$size" '/ real /{w=$1; u=$3; y=$5} /maximum resident set size/{r=$1}
