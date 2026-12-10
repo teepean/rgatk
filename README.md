@@ -68,6 +68,12 @@ Developer tool for the gates (not the final CLI): `rgatk-hc-regions -R ref.fa -I
 Apple M5 (10 cores), 32 GB RAM, macOS; GATK 4.6.2.0 on OpenJDK 17 (`-Xmx16g`). Wall time,
 median of 3 runs where marked. rgatk's output is identical for any thread count.
 
+Linux x86-64 (Ryzen 9 9950X, 16 cores / 32 threads, against GATK with GKL):
+`docs/superpowers/results/2026-12-linux.md`. MarkDuplicates is 9.9–11.9x faster than GATK there
+with identical output. HaplotypeCaller records are identical to the Mac (no-GKL) GATK on every gate,
+so rgatk gives the same calls on both platforms; GATK with GKL itself differs from them in a few
+records.
+
 **MarkDuplicates** (`docs/superpowers/results/2026-12-markdup-cram.md`):
 
 | Workload | GATK | rgatk, 1 thread | rgatk, all cores | Peak RSS GATK / rgatk |
