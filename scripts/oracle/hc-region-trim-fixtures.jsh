@@ -14,7 +14,7 @@
 //     mappingQualityThreshold 20 and ReadFilterLibrary.MATE_ON_SAME_CONTIG_OR_NO_MAPPED_MATE),
 //   reaches genotyping = trimmed set isVariationPresent() && reads remain.
 // Run from the repo root:
-//   $(brew --prefix openjdk@17)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
+//   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
 //     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-region-trim-fixtures.jsh
 //

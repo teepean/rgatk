@@ -4,7 +4,7 @@
 // SplitCommonSuffices, MergeCommonSuffices: package-private, reached by reflection),
 // CommonSuffixSplitter and SharedSequenceMerger from the GATK local jar.
 // Run from the repo root (the jar path may be absolute):
-//   $(brew --prefix openjdk@17)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
+//   $(scripts/oracle/java-home)/bin/jshell -J-Duser.language=en -J-Duser.country=US \
 //     -R-Duser.language=en -R-Duser.country=US \
 //     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-seqgraph-fixtures.jsh
 //

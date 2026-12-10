@@ -8,7 +8,7 @@
 // operation sequences, checking every return value and the full backing-array order (observed
 // through toArray(), i.e. iteration order) after every operation.
 //
-// Run:  $(brew --prefix openjdk@17)/bin/jshell -q scripts/oracle/java-fixtures-pq.jsh
+// Run:  $(scripts/oracle/java-home)/bin/jshell -q scripts/oracle/java-fixtures-pq.jsh
 // Optional: PQ_FIXTURE_OUT=/path/pq_order.tsv writes 150 generated cases (format in the spec, section 10).
 // Optional: PQ_FIXTURE_CASES=N number of explicit cases written by PQ_FIXTURE_OUT (default 150, as the committed file).
 // Optional: PQ_DIGEST_OUT=/path/priority_queue_digest.tsv drives the REAL java.util.PriorityQueue with

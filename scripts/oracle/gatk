@@ -3,5 +3,6 @@
 # GATK_XMX sets the Java heap (default 8g).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-exec "$(brew --prefix openjdk@17)/bin/java" -Duser.language=en -Duser.country=US -Xmx${GATK_XMX:-8g} \
+JH="$("$ROOT/scripts/oracle/java-home")"
+exec "$JH/bin/java" -Duser.language=en -Duser.country=US -Xmx${GATK_XMX:-8g} \
   -jar "$ROOT/oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar" "$@"

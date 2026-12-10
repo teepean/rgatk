@@ -49,7 +49,7 @@ eof="$(xxd -p "$part" | tr -d '\n')"
   { echo "remote file does not end with the CRAM 3.0 EOF container" >&2; exit 1; }
 cat "$part" >>"$OUT.tmp"
 expected=$(( first + (end - lo) + 38 ))
-[[ "$(stat -f %z "$OUT.tmp")" == "$expected" ]] || { echo "size mismatch (expected $expected)" >&2; exit 1; }
+[[ "$(wc -c <"$OUT.tmp" | tr -d " ")" == "$expected" ]] || { echo "size mismatch (expected $expected)" >&2; exit 1; }
 mv "$OUT.tmp" "$OUT"
 samtools quickcheck "$OUT" && echo "quickcheck ok"
 echo "records: $(samtools view -c "$OUT")"

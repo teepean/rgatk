@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Print the home of the JDK 17 the oracle runs on (scripts/oracle/gatk, picard, the *.jsh fixture
+# generators). ORACLE_JAVA_HOME overrides it; otherwise macOS uses Homebrew's openjdk@17 and other
+# systems the Temurin 17 that scripts/oracle/install.sh unpacks into oracle/jdk-17.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [ -n "${ORACLE_JAVA_HOME:-}" ]; then
+  home="$ORACLE_JAVA_HOME"
+elif [ "$(uname -s)" = Darwin ]; then
+  home="$(brew --prefix openjdk@17)"
+else
+  home="$ROOT/oracle/jdk-17"
+fi
+[ -x "$home/bin/java" ] || { echo "no JDK 17 at $home (run scripts/oracle/install.sh)" >&2; exit 1; }
+echo "$home"

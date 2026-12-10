@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Portable `/usr/bin/time -l`: scripts/lib/time-l [-o FILE] COMMAND [ARGS...]
+# Runs COMMAND and writes its resource use to FILE (default stderr), exiting with its status.
+# On macOS this is BSD `time -l` itself. Elsewhere GNU time runs it and its figures are written in
+# the BSD layout the gate and bench scripts parse:
+#         <wall> real         <user> user         <sys> sys
+#   <bytes>  maximum resident set size
+# (GNU time reports kilobytes; they are converted to bytes as BSD reports them.) Linux has no
+# "peak memory footprint" line.
+set -uo pipefail
+out=""
+if [ "${1:-}" = -o ]; then out="$2"; shift 2; fi
+[ $# -ge 1 ] || { echo "usage: $0 [-o FILE] COMMAND [ARGS...]" >&2; exit 2; }
+if [ "$(uname -s)" = Darwin ]; then
+  if [ -n "$out" ]; then exec /usr/bin/time -l -o "$out" "$@"; else exec /usr/bin/time -l "$@"; fi
+fi
+/usr/bin/time --version 2>&1 | grep -q GNU || { echo "$0: needs GNU time at /usr/bin/time" >&2; exit 2; }
+raw="$(mktemp)"
+trap 'rm -f "$raw"' EXIT
+/usr/bin/time -f 'RGATK_TIME %e %U %S %M' -o "$raw" "$@"
+rc=$?
+report="$(awk '$1 == "RGATK_TIME" {
+    printf "%14s real %12s user %12s sys\n%20d  maximum resident set size\n", $2, $3, $4, $5 * 1024 }
+  $1 != "RGATK_TIME" { print }' "$raw")"
+if [ -n "$out" ]; then printf '%s\n' "$report" >"$out"; else printf '%s\n' "$report" >&2; fi
+exit "$rc"

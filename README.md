@@ -275,11 +275,15 @@ generated inputs, and its header gives the command; `scripts/oracle/make-hc-regi
 
 ## Oracle (real GATK, for golden tests)
 
-    scripts/oracle/install.sh            # installs openjdk@17 via Homebrew, downloads GATK 4.6.2.0 into oracle/
+    scripts/oracle/install.sh            # JDK 17 (macOS: Homebrew openjdk@17; Linux: Temurin 17 into oracle/jdk-17),
+                                         # and GATK 4.6.2.0 into oracle/
     scripts/oracle/gatk --version
     scripts/fetch-reference-sources.sh   # shallow clones Picard 3.4.0 and htsjdk 4.2.0 into reference/
 
-`oracle/` and `reference/` are git-ignored.
+`ORACLE_JAVA_HOME` points the oracle at another JDK 17 (`scripts/oracle/java-home` prints the one in
+use; the `*.jsh` fixture generators run its `jshell`). The gate and bench scripts time runs with
+`scripts/lib/time-l`, which is BSD `time -l` on macOS and GNU time (`/usr/bin/time`, package `time`)
+on Linux, reported in the same layout. `oracle/` and `reference/` are git-ignored.
 
 ## Licence
 
