@@ -15,7 +15,7 @@
 # reuse), SKIP_GATK=0 always reruns.
 #
 # rgatk: target/release/rgatk-hc-regions (built here with `cargo build --release -p rgatk-hc`),
-# single-threaded, under /usr/bin/time -l, writing OUTDIR/rgatk.{igv,regions.tsv,events.tsv,log}.
+# single-threaded, under scripts/lib/time-l, writing OUTDIR/rgatk.{igv,regions.tsv,events.tsv,log}.
 #
 # Compares OUTDIR/gatk.igv with rgatk.igv byte for byte and OUTDIR/gatk.regions.tsv (the DEBUG
 # lines `Processing assembly region at <span> isActive: <b> numReads: <n>` as `span \t b \t n`)

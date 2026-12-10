@@ -17,7 +17,7 @@
 # run several GATK runs concurrently and time rgatk later on an idle machine).
 #
 # rgatk: target/release/rgatk HaplotypeCaller (built here with `cargo build --release -p rgatk`)
-# with --RGATK_THREADS ${RGATK_THREADS:-1}, under /usr/bin/time -l, writing OUTDIR/rgatk.t<N>.vcf.gz
+# with --RGATK_THREADS ${RGATK_THREADS:-1}, under scripts/lib/time-l, writing OUTDIR/rgatk.t<N>.vcf.gz
 # (+ .tbi) and OUTDIR/rgatk.t<N>.log (N = the thread count). The records of every thread count
 # are kept in OUTDIR/rgatk.t<N>.records. If OUTDIR/rgatk.events.tsv exists (the downsampled
 # alignment starts, from `rgatk-hc-regions --downsample-events-out`) a failure is classified by it.

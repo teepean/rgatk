@@ -22,7 +22,7 @@
 # runs concurrently and time rgatk later on an idle machine).
 #
 # rgatk: target/release/rgatk-hc-regions (built here with `cargo build --release -p rgatk-hc`),
-# single-threaded, under /usr/bin/time -l, writing OUTDIR/rgatk.{state,haplotypes.tsv,log}.
+# single-threaded, under scripts/lib/time-l, writing OUTDIR/rgatk.{state,haplotypes.tsv,log}.
 #
 # Compares gatk.state with rgatk.state byte for byte and the haplotype rows, prints the counts
 # (regions assembled, haplotypes, haplotype records), timings and `GATE PASS`, or `GATE FAIL`
