@@ -106,8 +106,18 @@ const INSERTION_TO_INSERTION: usize = 3;
 const MATCH_TO_DELETION: usize = 4;
 const DELETION_TO_DELETION: usize = 5;
 
-/// The PairHMM inputs of one read, the type [`compute_likelihoods`] takes.
-pub use crate::read_likelihood_engine::HmmRead;
+/// The PairHMM inputs of one processed read (GATK's quality-modified read and the
+/// `StandardPairHMMInputScoreImputator`'s penalties).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HmmRead {
+    pub bases: Vec<u8>,
+    /// The HMM base qualities (GATK's `HMMQuals` transient attribute).
+    pub quals: Vec<u8>,
+    pub ins_gop: Vec<u8>,
+    pub del_gop: Vec<u8>,
+    /// `constantGCP` for every base.
+    pub gcp: Vec<u8>,
+}
 
 /// What the matrix pass needs from one read position: the transitions of `qualToTransProbs`, the
 /// read base, and the two priors of `initializePriors`.
@@ -413,7 +423,7 @@ pub fn compute_likelihoods_at(
     assert_eq!(
         out.len(),
         reads.len() * nh,
-        "compute_likelihoods: out must hold reads × haplotypes values"
+        "out must hold reads x haplotypes values"
     );
     if nh == 0 {
         return Ok(());
