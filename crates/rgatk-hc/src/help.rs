@@ -322,9 +322,10 @@ struct QueueState<J> {
 
 impl<J> QueueState<J> {
     /// Whether to wake one more idle worker for the jobs (urgent or not): only when fewer
-    /// workers are woken than jobs wait, and some idle worker is not woken yet. Counts it as woken. A job pushed
-    /// while a woken worker is still on its way would otherwise wake a second worker, which then
-    /// finds nothing (the first, or a worker coming back from its region, takes the job).
+    /// workers are woken than jobs wait, and some idle worker is not woken yet. Counts it as woken.
+    /// A job pushed while a woken worker is still on its way would otherwise wake a second worker,
+    /// which then finds nothing (the first, or a worker coming back from its region, takes the
+    /// job).
     fn wake_for_jobs(&mut self) -> bool {
         let wake = self.woken < self.urgent.len() + self.jobs.len() && self.idle > self.woken;
         self.woken += wake as usize;

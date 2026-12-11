@@ -26,6 +26,25 @@ to GATK's), and records at every thread count are `cmp`-identical to the first t
 The whole genome's records have md5 `0240f5da58dd80b361eac7f95eb9cff8`, the same as Mac GATK's.
 Gate scripts exited 0 (`ALL GATES PASS`).
 
+## ug.chr20 VCF gate (draw rule on real data)
+
+Run on the Mac on this branch (head 8aa2506), reusing GATK's existing output. This is the case that
+exercises the VCF downsampler draw rule on real data: 38 downsampled starts, against 0 on `ug10mb`
+and 1 on `myh.chr20`. Timings are from a shared machine.
+
+| Threads | Result | Records | Real time | Max RSS | Peak footprint |
+|---:|---|---:|---:|---:|---:|
+| 3 | GATE PASS | 162,958, identical to GATK's | 838.66 s | 439 MiB | 174 MiB |
+| 10 | GATE PASS | 162,958, identical to GATK's | 408.87 s | 573 MiB | 260 MiB |
+
+GATK 4.6.2.0 took 5,578.17 s (the earlier oracle run). Main's earlier `ug.chr20` VCF run at 10
+threads was 412 s (see `2026-12-hc-performance.md`); cite it as an earlier-session comparison, not
+an interleaved bench.
+
+`RGATK_HC_STATS` at 10 threads: 62,957 chunks over 64,444,167 positions; the reader waited 100 times
+(2.939 s) for chunk results; 38 draw catch-ups; at most 40 chunks in flight and 11,390 reads cached;
+the reader waited 113.223 s at downsampler draws and 245.033 s for room (1,489 times, pool).
+
 ## Timings, before (main 7a6ebf1) against after
 
 `scripts/gate/hc-reader-bench.sh @7a6ebf1 target/release ...`, two runs each, interleaved. Mean
@@ -48,8 +67,9 @@ real seconds (peak footprint); ratio is after/before, the bar is at most 1.03.
 | `gvcf.myh.xnonpar` rerun, 4 runs | 10 | 26.12 s (770 MiB) | 24.75 s (724 MiB) | 0.948 | PASS |
 
 All full-run md5s equal main's (VCF ug10mb `a3474b18...`, GVCF xnonpar `1aa06b48...`, and so on).
-The front-end md5 is that of the downsample-events file, which is empty for these cases (identical
-both sides).
+The front-end md5 is that of the downsample-events file (identical both sides). It is empty for
+`fe.ug10mb` (no downsampled starts) and holds one row for `fe.myh.chr20` (one downsampled start,
+matching its 1 draw catch-up).
 
 The one `SLOWER` row (1.031, a 0.001 miss) was rerun, and **only that row was rerun**. The other
 rows were not repeated: they passed on their first two-run pair, at ratios from 0.948 to 1.025
@@ -90,8 +110,10 @@ one case and one run; it is not tested further. The gain is expected on the 32-t
    (positions per chunk over chunks), the reader waited for chunk results for under 0.5 s of runs
    of 4 to 35 s, and the bounds were never reached with deep pile-ups on any of these inputs.
    Decision: no change.
-2. **VCF draw catch-ups (Task 5).** 0 catch-ups on heavily downsampled `ug10mb` (VCF 0.997 of
-   main at 10 threads, 0.957 at 1) and 1 on `myh.chr20` (0.969). Decision: no change.
+2. **VCF draw catch-ups (Task 5).** 0 catch-ups on `ug10mb`, which has no downsampled starts (VCF
+   0.997 of main at 10 threads, 0.957 at 1), and 1 on `myh.chr20` (0.969). Neither stresses the
+   rule; the `ug.chr20` run below (38 catch-ups, 113.223 s of reader wait at draws) does.
+   Decision: no change.
 3. **Read-front allocations (Task 2).** The reader is not the bound: in `gvcf.myh.xnonpar` at 10
    threads the reader waited for room 4,658 times, 12.2 s of the 24.2 s run, and for chunk results
    0.45 s. Decision: no change.
@@ -114,7 +136,8 @@ not show the reader or ordered stage as the bound on the Mac.
 ## Linux
 
 **Pending.** Not yet run; to be filled in by the "Linux version port" session. Branch:
-`hc-reader-chunks` (pushed by the coordinator). Commands, on the 32-thread machine:
+`hc-reader-chunks` (pushed by the coordinator). Commands, on the 32-thread machine
+(`MYH_CRAM` must not contain spaces, because the script word-splits it):
 
 ```bash
 git fetch && git checkout hc-reader-chunks

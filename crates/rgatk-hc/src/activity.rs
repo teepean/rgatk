@@ -212,9 +212,9 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
 }
 
 /// `HaplotypeCallerEngine.isActive` for one sample at `pos`: `pileup` is the locus pileup,
-/// `reads` what its elements index (owned or shared, `Borrow<HcRead>`), `ref_base` the reference base (as GATK's `ReferenceContext`
-/// gives it, upper case), `sample_ploidy` the `--sample-ploidy` (activity uses at least 2) and
-/// `mbq` the `--min-base-quality-score`.
+/// `reads` what its elements index (owned or shared, `Borrow<HcRead>`), `ref_base` the reference
+/// base (as GATK's `ReferenceContext` gives it, upper case), `sample_ploidy` the `--sample-ploidy`
+/// (activity uses at least 2) and `mbq` the `--min-base-quality-score`.
 pub fn is_active<R: Borrow<HcRead>>(
     pos: i32,
     pileup: &[PileupElement],
