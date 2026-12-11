@@ -92,6 +92,8 @@ gatk HaplotypeCaller -R ref.fa -I in.{bam,cram} -O out[.g].vcf.gz --flow-mode AD
   and `FlowBasedHMM`. Like every flow option the mode does not set, they are accepted only at their
   defaults.
 - DRAGEN mode, multi-sample input, `-ERC BP_RESOLUTION`, `--dont-genotype`.
+- Known gap, shared by normal and flow mode: `assembleReads` passes `trackHardclippedReads` true, and
+  rgatk does not port the second list it feeds (`hardClipLowQualEnds(hardClipSoftClippedBases(originalRead))`).
 
 ## Anti-goals
 

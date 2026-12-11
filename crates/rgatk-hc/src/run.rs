@@ -46,10 +46,10 @@ use rgatk_common::threads::Threads;
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 use crate::call_region::{
-    call_region_with, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext,
-    VcfCaller,
+    call_region_in, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext, VcfCaller,
 };
-use crate::chunked::{find_regions_chunked, ChunkStats, Chunking, FrontEnd};
+use crate::chunked::{find_regions_chunked_in, ChunkStats, Chunking, FrontEnd};
+use crate::flow::{EngineMode, FlowConfig};
 use crate::gvcf::output::GvcfCaller;
 use crate::gvcf::region::{
     call_region_gvcf_with, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY,
@@ -60,8 +60,8 @@ use crate::par::PoolStats;
 use crate::read_likelihood_engine::LikelihoodSplit;
 use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
 use crate::{
-    find_regions, par, parse_intervals, whole_contigs_in_reads_order, DownsampleEvent, HcError,
-    ReadSource,
+    find_regions_in, par, parse_intervals, whole_contigs_in_reads_order_in, DownsampleEvent,
+    HcError, ReadSource,
 };
 
 /// What a HaplotypeCaller run reads, writes and how.
@@ -97,6 +97,9 @@ pub struct HcRunConfig {
     pub gvcf: Option<GvcfOptions>,
     /// How the threads share the work; no effect on the output.
     pub tuning: Tuning,
+    /// `--flow-mode ADVANCED` with its resolved values; `None` is normal mode. The front end
+    /// (read filters, `isActive`) follows it, on one thread and on several.
+    pub flow: Option<FlowConfig>,
 }
 
 /// How a run's threads share the work. It never changes the output; tests change it to take
@@ -272,6 +275,7 @@ fn run(
         writer_threads(config.threads, unthreaded),
     )?;
     let split = config.tuning.split;
+    let mode = EngineMode::of(config.flow);
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(empty) = custom_stage.bypass(region) {
@@ -284,7 +288,7 @@ fn run(
                     helpers: *helpers,
                     split,
                 };
-                call_region_with(region, &header, ploidy, options, &ctx)
+                call_region_in(region, &header, ploidy, options, &mode, &ctx)
             }
         }
     };
@@ -318,11 +322,12 @@ fn run(
             par::RngMode::Barrier,
             config.tuning.window,
             |rng, sink, side| {
-                find_regions_chunked(
+                find_regions_chunked_in(
                     &mut source,
                     &reference,
                     &intervals,
                     ploidy,
+                    &EngineMode::of(config.flow),
                     rng,
                     sink,
                     &FrontEnd {
@@ -372,7 +377,7 @@ fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
     let reference = reference::open_gatk(&config.reference)?;
     let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
     let intervals = if config.intervals.is_empty() {
-        whole_contigs_in_reads_order(&mut source, &reference)?
+        whole_contigs_in_reads_order_in(&mut source, &reference, &EngineMode::of(config.flow))?
     } else {
         parse_intervals(&config.intervals, &reference.dictionary())?
     };
@@ -425,11 +430,12 @@ fn serial<R>(
     stage: &dyn Fn(&AssemblyRegion, &Helpers<'_>) -> Result<R, HcError>,
     ordered: &mut dyn FnMut(R) -> Result<(), HcError>,
 ) -> Result<RegionRunStats, HcError> {
-    find_regions(
+    find_regions_in(
         source,
         reference,
         intervals,
         config.ploidy,
+        &EngineMode::of(config.flow),
         rng,
         &mut |region, _index| {
             if config.cancel.is_cancelled() {
@@ -460,6 +466,10 @@ fn run_gvcf(
     observer: Option<&mut RegionObserver<'_>>,
     custom_stage: GvcfStage<'_>,
 ) -> Result<HcRunSummary, HcError> {
+    if config.flow.is_some() && matches!(custom_stage, GvcfStage::Default) {
+        // the GVCF region stage has no flow mode yet: never run normal mode's on flow regions
+        return Err(HcError::Internal("flow-mode GVCF: plan 3c-2".to_owned()));
+    }
     let mut timer = OrderedStats::start();
     let ploidy = config.ploidy;
     if !(1..=MAX_GVCF_PLOIDY).contains(&ploidy) {
@@ -543,11 +553,12 @@ fn run_gvcf(
             par::RngMode::ReaderOnly,
             config.tuning.window,
             |rng, sink, side| {
-                find_regions_chunked(
+                find_regions_chunked_in(
                     &mut source,
                     &reference,
                     &intervals,
                     ploidy,
+                    &EngineMode::of(config.flow),
                     rng,
                     sink,
                     &FrontEnd {

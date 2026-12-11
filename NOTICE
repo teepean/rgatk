@@ -40,7 +40,8 @@ fdlibm 5.3 (http://www.netlib.org/fdlibm/)
 Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. (e_log.c, e_log10.c, s_log1p.c,
 s_scalbn.c, s_copysign.c)
 Developed at SunSoft, a Sun Microsystems, Inc. business.
-Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved. (e_exp.c, e_pow.c, fdlibm.h)
+Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved. (e_exp.c, s_expm1.c, e_pow.c,
+fdlibm.h)
 Permission to use, copy, modify, and distribute this software is freely granted, provided that this
 notice is preserved.
 crates/rgatk-java/src/jmath.rs is written from it (and from the Java SE specification of

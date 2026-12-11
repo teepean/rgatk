@@ -16,14 +16,25 @@
 //! 5. read stubs (fewer than 10 unclipped bases) removed, then `filterNonPassingReads`;
 //! 6. the region reaches genotyping when the trimmed set has variation and reads remain. These
 //!    are the regions whose haplotypes GATK writes to the bamout.
+//!
+//! The `_in` functions take the run's [`EngineMode`]. Under `--flow-mode ADVANCED` the region is
+//! assembled by [`assemble_reads_in`](crate::assembler::assemble_reads_in) (the flow
+//! finalisation, base gate and pruner, and the collapse size read from the header at every
+//! assembled region, so its read-group errors come there), the trimmed reads' clips slice their
+//! flow tags, and `filterNonPassingReads` uses the mode's
+//! `--mapping-quality-threshold-for-genotyping`.
 
 use std::sync::Arc;
 
 use noodles::sam;
 
-use crate::assembler::{assemble_reads, AssemblyResultSet};
+use crate::assembler::{assemble_reads_with, AssemblyResultSet};
+use crate::clipping::ReadClipper;
 use crate::error::HcError;
 use crate::events::{variation_events, Event};
+use crate::flow::collapse::FlowAssembly;
+use crate::flow::read_group::FlowOrderReadGroups;
+use crate::flow::EngineMode;
 use crate::haplotype::Haplotype;
 use crate::profile::RegionSpan;
 use crate::read_order::{is_paired, mate_is_unmapped, read_coordinate_cmp, read_end, read_start};
@@ -76,6 +87,8 @@ pub struct RegionAssembly {
     pub trim: trimmer::TrimResult,
     /// `None` when no event overlaps the active span.
     pub trimmed: Option<TrimmedAssembly>,
+    /// Flow mode's record of the assembly (`None` in normal mode).
+    pub flow: Option<FlowAssembly>,
 }
 
 /// `callRegion` in normal mode up to genotyping: `None` for an inactive region or one without
@@ -89,6 +102,15 @@ pub fn assemble_region(
     assemble_region_with(region, header, &mut |_, _| Ok(()))
 }
 
+/// [`assemble_region`] in `mode` (`Normal` is [`assemble_region`]).
+pub fn assemble_region_in(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, mode, &mut |_, _| Ok(()), false)
+}
+
 /// [`assemble_region`] for GVCF mode: the finalised region's reads
 /// (`untrimmed.region_reads`) are kept even when the region reaches genotyping, as the flanks'
 /// reference model and the `containsCalls` fallback read them.
@@ -96,7 +118,22 @@ pub fn assemble_region_keeping_reads(
     region: &AssemblyRegion,
     header: &sam::Header,
 ) -> Result<Option<RegionAssembly>, HcError> {
-    assemble(region, header, &mut |_, _| Ok(()), true)
+    assemble(
+        region,
+        header,
+        &EngineMode::Normal,
+        &mut |_, _| Ok(()),
+        true,
+    )
+}
+
+/// [`assemble_region_keeping_reads`] in `mode`.
+pub fn assemble_region_keeping_reads_in(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, mode, &mut |_, _| Ok(()), true)
 }
 
 /// [`assemble_region`] with a hook called after local assembly and before the events and
@@ -108,12 +145,23 @@ pub fn assemble_region_with(
     header: &sam::Header,
     on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
 ) -> Result<Option<RegionAssembly>, HcError> {
-    assemble(region, header, on_assembled, false)
+    assemble(region, header, &EngineMode::Normal, on_assembled, false)
+}
+
+/// [`assemble_region_with`] in `mode`.
+pub fn assemble_region_with_in(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+    on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, mode, on_assembled, false)
 }
 
 fn assemble(
     region: &AssemblyRegion,
     header: &sam::Header,
+    mode: &EngineMode,
     on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
     keep_region_reads: bool,
 ) -> Result<Option<RegionAssembly>, HcError> {
@@ -125,9 +173,32 @@ fn assemble(
         // No reads here so nothing to do!
         return Ok(None);
     }
-    let untrimmed = assemble_reads(region, header)?;
+    // the header's flow-order read groups, once per region (finalisation and trimming)
+    let groups = mode
+        .flow()
+        .map(|_| FlowOrderReadGroups::from_header(header));
+    let (untrimmed, flow) = assemble_reads_with(region, header, mode, groups.as_ref())?;
     on_assembled(region, &untrimmed)?;
-    finish_region(region, untrimmed, keep_region_reads).map(Some)
+    let reads = ReadsInMode {
+        groups: groups.as_ref(),
+        min_mq: mode.genotyping_min_mq(),
+    };
+    finish_region(region, untrimmed, flow, keep_region_reads, reads).map(Some)
+}
+
+/// How trimming treats the reads in the run's mode: the flow-order read groups whose reads'
+/// clips slice their flow tags (flow mode), and `filterNonPassingReads`' MQ threshold.
+#[derive(Clone, Copy)]
+struct ReadsInMode<'a> {
+    groups: Option<&'a FlowOrderReadGroups>,
+    min_mq: u8,
+}
+
+impl ReadsInMode<'_> {
+    const NORMAL: ReadsInMode<'static> = ReadsInMode {
+        groups: None,
+        min_mq: MAPPING_QUALITY_THRESHOLD,
+    };
 }
 
 /// The steps of `callRegion` after local assembly (`untrimmed` is `assemble_reads`' result for
@@ -136,11 +207,13 @@ fn assemble(
 fn finish_region(
     region: &AssemblyRegion,
     mut untrimmed: AssemblyResultSet,
+    flow: Option<FlowAssembly>,
     keep_region_reads: bool,
+    reads_in_mode: ReadsInMode<'_>,
 ) -> Result<RegionAssembly, HcError> {
     let events = variation_events(&untrimmed)?;
     let trim = trimmer::trim(region, &events)?;
-    let trimmed = trim_assembly(region, &untrimmed, &trim)?;
+    let trimmed = trim_assembly_with(region, &untrimmed, &trim, reads_in_mode)?;
     // A region that reaches genotyping holds its own (clipped) reads from here on. Otherwise
     // the finalised reads stay: GVCF mode runs the reference model over them
     // (`referenceModelForNoVariation(region, false)`), as it does over its flanks.
@@ -153,6 +226,7 @@ fn finish_region(
         events,
         trim,
         trimmed,
+        flow,
     })
 }
 
@@ -178,19 +252,28 @@ pub fn trim_assembly(
     untrimmed: &AssemblyResultSet,
     trim: &trimmer::TrimResult,
 ) -> Result<Option<TrimmedAssembly>, HcError> {
+    trim_assembly_with(region, untrimmed, trim, ReadsInMode::NORMAL)
+}
+
+fn trim_assembly_with(
+    region: &AssemblyRegion,
+    untrimmed: &AssemblyResultSet,
+    trim: &trimmer::TrimResult,
+    reads_in_mode: ReadsInMode<'_>,
+) -> Result<Option<TrimmedAssembly>, HcError> {
     let (Some(variant_span), Some(trim_padded)) = (trim.variant_span, trim.padded_span) else {
         return Ok(None);
     };
     // getVariantRegion(): AssemblyRegion.trim(variantSpan, paddedSpan)
     let span = intersect((region.span.start, region.span.end), variant_span);
     let padded_span = intersect((region.padded_start, region.padded_end), trim_padded);
-    let mut reads = trim_region_reads(&untrimmed.region_reads, padded_span)?;
+    let mut reads = trim_reads_with(&untrimmed.region_reads, padded_span, reads_in_mode.groups)?;
     let (haplotypes, ref_index) = trim_haplotypes(&untrimmed.haplotypes, padded_span)?;
     // trimTo: the variationPresent flag looks at the untrimmed haplotypes
     let variation_present_flag = untrimmed.haplotypes.iter().any(Haplotype::is_non_reference);
 
     remove_read_stubs(&mut reads);
-    let filtered_reads = filter_non_passing_reads(&mut reads);
+    let filtered_reads = filter_non_passing_reads_in(&mut reads, reads_in_mode.min_mq);
     let is_variation_present = variation_present_flag && haplotypes.len() > 1;
     let reaches_genotyping = is_variation_present && !reads.is_empty();
     Ok(Some(TrimmedAssembly {
@@ -216,9 +299,41 @@ pub fn trim_region_reads(
     reads: &[HcRead],
     padded_span: (i32, i32),
 ) -> Result<Vec<HcRead>, HcError> {
+    trim_reads_with(reads, padded_span, None)
+}
+
+/// [`trim_region_reads`] in `mode`: in flow mode the region clip of a read whose read group in
+/// `header` has a flow order also slices its flow tags (`ReadClipper.hardClipToRegion` through
+/// `hardClipAttributes`).
+pub fn trim_region_reads_in(
+    reads: &[HcRead],
+    padded_span: (i32, i32),
+    header: &sam::Header,
+    mode: &EngineMode,
+) -> Result<Vec<HcRead>, HcError> {
+    match mode.flow() {
+        None => trim_region_reads(reads, padded_span),
+        Some(_) => trim_reads_with(
+            reads,
+            padded_span,
+            Some(&FlowOrderReadGroups::from_header(header)),
+        ),
+    }
+}
+
+/// `AssemblyRegion.trim`'s reads, each clipped by [`ReadClipper::NORMAL`] or, given the flow
+/// read groups, by a clipper that slices the flow tags of a read in one of them.
+fn trim_reads_with(
+    reads: &[HcRead],
+    padded_span: (i32, i32),
+    flow_groups: Option<&FlowOrderReadGroups>,
+) -> Result<Vec<HcRead>, HcError> {
     let mut out = Vec::with_capacity(reads.len());
     for read in reads {
-        let clipped = crate::clipping::hard_clip_to_region(read, padded_span.0, padded_span.1)?;
+        let clipper = ReadClipper {
+            flow_tags: flow_groups.is_some_and(|g| g.has_flow_order(read)),
+        };
+        let clipped = clipper.hard_clip_to_region(read, padded_span.0, padded_span.1)?;
         let overlaps = !clipped.is_unmapped()
             && read_start(&clipped) <= padded_span.1
             && read_end(&clipped) >= padded_span.0;
@@ -313,10 +428,16 @@ fn mate_on_same_contig_or_no_mapped_mate(read: &HcRead) -> bool {
 /// with fewer than 10 unclipped bases, a mapping quality below 20, or a mapped mate on another
 /// contig are removed from `reads`; returned once each (GATK's `LinkedHashSet`), in order.
 pub fn filter_non_passing_reads(reads: &mut Vec<HcRead>) -> Vec<HcRead> {
+    filter_non_passing_reads_in(reads, MAPPING_QUALITY_THRESHOLD)
+}
+
+/// [`filter_non_passing_reads`] with `--mapping-quality-threshold-for-genotyping` `min_mq`
+/// ([`EngineMode::genotyping_min_mq`]: 20 in normal mode, 1 under the flow mode).
+pub fn filter_non_passing_reads_in(reads: &mut Vec<HcRead>, min_mq: u8) -> Vec<HcRead> {
     let mut to_remove: Vec<HcRead> = Vec::new();
     for rec in reads.iter() {
         let fails = unclipped_read_length(rec) < READ_LENGTH_FILTER_THRESHOLD
-            || rec.mapq < MAPPING_QUALITY_THRESHOLD
+            || rec.mapq < min_mq
             || !mate_on_same_contig_or_no_mapped_mate(rec);
         if fails && !to_remove.contains(rec) {
             to_remove.push(rec.clone());

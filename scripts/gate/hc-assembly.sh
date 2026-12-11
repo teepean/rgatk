@@ -7,7 +7,17 @@
 # (word-split) is appended to GATK's arguments only, e.g. GATK_EXTRA='-AX QualByDepth' (no QD
 # fix-up draws on the downsampler's random generator; GATK's output changes only through that
 # random-number interleaving, which makes its downsampling choices match rgatk's; assembly code
-# paths are unaffected).
+# paths are unaffected). RGATK_EXTRA (word-split) is appended to rgatk-hc-regions' arguments.
+# STATE_ONLY=1 drops -bamout and --bam-writer-type from GATK's arguments and compares only the
+# .state files (in flow mode the bamout holds the haplotypes left after allele filtering, not the
+# assembled ones).
+# ASSEMBLY_PART_ONLY=1 (default off) compares only the part of GATK's state that assembly writes:
+# flow mode's GATK also writes, after each region's likelihoods, allele filtering's block (an
+# empty line, `There were N haplotypes found after subsetting by alleles. Here they are:` and the
+# N haplotype lines; AlleleFiltering.filterAlleles), which rgatk-hc-regions does not. Those
+# blocks are stripped from a mktemp copy of gatk.state (gatk.state itself is never modified; the
+# transform is crates/rgatk-hc/tests/common/flowcases.rs `assembly_state`), the number stripped is
+# printed, and the gate fails if rgatk.state contains such a header.
 #
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I INPUT -O OUTDIR/gatk.vcf.gz
 #   --sample-ploidy PLOIDY [-L ..] --debug-assembly-region-state OUTDIR/gatk.state
@@ -22,7 +32,8 @@
 # runs concurrently and time rgatk later on an idle machine).
 #
 # rgatk: target/release/rgatk-hc-regions (built here with `cargo build --release -p rgatk-hc`),
-# single-threaded, under scripts/lib/time-l, writing OUTDIR/rgatk.{state,haplotypes.tsv,log}.
+# single-threaded, under scripts/lib/time-l, writing OUTDIR/rgatk.{state,haplotypes.tsv,log}
+# (no haplotypes.tsv with STATE_ONLY=1).
 #
 # Compares gatk.state with rgatk.state byte for byte and the haplotype rows, prints the counts
 # (regions assembled, haplotypes, haplotype records), timings and `GATE PASS`, or `GATE FAIL`
@@ -58,10 +69,16 @@ export GATK_XMX="${GATK_XMX:-16g}"
 EXTRA=()
 # shellcheck disable=SC2206
 [ -z "${GATK_EXTRA:-}" ] || EXTRA=(${GATK_EXTRA})
+REXTRA=()
+# shellcheck disable=SC2206
+[ -z "${RGATK_EXTRA:-}" ] || REXTRA=(${RGATK_EXTRA})
+STATE_ONLY="${STATE_ONLY:-}"
+BAMOUT=(-bamout "$OUTDIR/gatk.bam" --bam-writer-type ALL_POSSIBLE_HAPLOTYPES)
+[ "$STATE_ONLY" = 1 ] && BAMOUT=()
 
 GATK_ARGS=(HaplotypeCaller -R "$REF" -I "$INPUT" -O "$OUTDIR/gatk.vcf.gz" --sample-ploidy "$PLOIDY"
   "${LARGS[@]+"${LARGS[@]}"}" --debug-assembly-region-state "$OUTDIR/gatk.state"
-  -bamout "$OUTDIR/gatk.bam" --bam-writer-type ALL_POSSIBLE_HAPLOTYPES "${EXTRA[@]+"${EXTRA[@]}"}")
+  "${BAMOUT[@]+"${BAMOUT[@]}"}" "${EXTRA[@]+"${EXTRA[@]}"}")
 CMD_LINE="$(printf '%s\n' "${GATK_ARGS[@]}")"
 
 # bamout -> haplotype rows (see tests/golden/hc/assembly); exit 1 on an unexpected record.
@@ -83,8 +100,9 @@ haplotype_rows() {
 }
 
 gatk_done() { # 0 if OUTDIR holds a finished GATK run of this command
-  [ -f "$OUTDIR/gatk.state" ] && [ -f "$OUTDIR/gatk.haplotypes.tsv" ] && [ -f "$OUTDIR/gatk.log" ] &&
+  [ -f "$OUTDIR/gatk.state" ] && [ -f "$OUTDIR/gatk.log" ] &&
     [ "$(tail -n 1 "$OUTDIR/gatk.log")" = "exit=0" ] || return 1
+  [ "$STATE_ONLY" = 1 ] || [ -f "$OUTDIR/gatk.haplotypes.tsv" ] || return 1
   [ ! -f "$OUTDIR/gatk.cmd" ] || [ "$(cat "$OUTDIR/gatk.cmd")" = "$CMD_LINE" ]
 }
 
@@ -95,30 +113,32 @@ elif [ "${SKIP_GATK:-}" != 0 ] && gatk_done; then
   echo "GATK: reusing $OUTDIR/gatk.{state,haplotypes.tsv,log}"
 else
   echo "GATK: running (GATK_XMX=$GATK_XMX${GATK_EXTRA:+, extra: $GATK_EXTRA})"
-  rm -f "$OUTDIR/gatk.haplotypes.tsv"
+  rm -f "${OUTDIR:?}/gatk.haplotypes.tsv"
   printf '%s\n' "$CMD_LINE" >"$OUTDIR/gatk.cmd"
   "$ROOT/scripts/lib/time-l" "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null >"$OUTDIR/gatk.log" 2>&1
   rc=$?
-  if [ "$rc" -eq 0 ]; then
+  if [ "$rc" -eq 0 ] && [ "$STATE_ONLY" != 1 ]; then
     haplotype_rows "$OUTDIR/gatk.bam" >"$OUTDIR/gatk.haplotypes.tsv.tmp" &&
       mv "$OUTDIR/gatk.haplotypes.tsv.tmp" "$OUTDIR/gatk.haplotypes.tsv" ||
       { echo "bamout haplotype records not as expected" >&2; rc=3; }
   fi
   echo "exit=$rc" >>"$OUTDIR/gatk.log"
   [ "$rc" -eq 0 ] || { echo "GATK failed (exit $rc), see $OUTDIR/gatk.log" >&2; echo "GATE FAIL"; exit 1; }
-  if [ "${KEEP_BAMOUT:-}" != 1 ]; then
-    rm -f "$OUTDIR/gatk.bam" "$OUTDIR/gatk.bai" "$OUTDIR/gatk.bam.bai"
+  if [ "${KEEP_BAMOUT:-}" != 1 ] && [ "$STATE_ONLY" != 1 ]; then
+    rm -f "${OUTDIR:?}/gatk.bam" "${OUTDIR:?}/gatk.bai" "${OUTDIR:?}/gatk.bam.bai"
   fi
 fi
 
 if [ "${GATK_ONLY:-}" = 1 ]; then echo "GATK_ONLY=1: done"; exit 0; fi
 command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 (cd "$ROOT" && cargo build --release -q -p rgatk-hc) || { echo "cargo build failed" >&2; exit 1; }
-echo "rgatk: running"
+echo "rgatk: running${RGATK_EXTRA:+ (extra: $RGATK_EXTRA)}"
+HAPOUT=(--haplotypes-out "$OUTDIR/rgatk.haplotypes.tsv")
+[ "$STATE_ONLY" = 1 ] && HAPOUT=()
 "$ROOT/scripts/lib/time-l" "$ROOT/target/release/rgatk-hc-regions" -R "$REF" -I "$INPUT" \
   --sample-ploidy "$PLOIDY" "${LARGS[@]+"${LARGS[@]}"}" \
   --debug-assembly-region-state "$OUTDIR/rgatk.state" \
-  --haplotypes-out "$OUTDIR/rgatk.haplotypes.tsv" </dev/null >"$OUTDIR/rgatk.log" 2>&1
+  "${HAPOUT[@]+"${HAPOUT[@]}"}" "${REXTRA[@]+"${REXTRA[@]}"}" </dev/null >"$OUTDIR/rgatk.log" 2>&1
 rc=$?
 echo "exit=$rc" >>"$OUTDIR/rgatk.log"
 [ "$rc" -eq 0 ] || { echo "rgatk failed (exit $rc), see $OUTDIR/rgatk.log" >&2; echo "GATE FAIL"; exit 1; }
@@ -128,9 +148,10 @@ timing() { # log -> "<real>s, peak RSS <MiB> MiB"
     END { printf "%ss, peak RSS %d MiB", r, m / 1048576 }' "$1"
 }
 counts() { # state haplotypes.tsv -> "<n> regions assembled, <h> haplotypes, <r> haplotype records"
-  awk '/^Number of reads in region: / { n++ } /^There were [0-9]+ haplotypes found/ { h += $3 }
+  # (h: the assembled haplotypes; flow mode's `found after subsetting by alleles` lines not counted)
+  awk '/^Number of reads in region: / { n++ } /^There were [0-9]+ haplotypes found\. / { h += $3 }
     END { printf "%d regions assembled, %d haplotypes", n, h }' "$1"
-  printf ', %s haplotype records' "$(wc -l <"$2" | tr -d ' ')"
+  [ "$STATE_ONLY" = 1 ] || printf ', %s haplotype records' "$(wc -l <"$2" | tr -d ' ')"
 }
 echo "GATK : $(counts "$OUTDIR/gatk.state" "$OUTDIR/gatk.haplotypes.tsv"); $(timing "$OUTDIR/gatk.log") (full HaplotypeCaller)"
 echo "rgatk: $(counts "$OUTDIR/rgatk.state" "$OUTDIR/rgatk.haplotypes.tsv"); $(timing "$OUTDIR/rgatk.log")"
@@ -148,6 +169,29 @@ flatten() {
 }
 fail=0
 a="$OUTDIR/gatk.state" b="$OUTDIR/rgatk.state"
+if [ "${ASSEMBLY_PART_ONLY:-}" = 1 ]; then
+  ASM_TMP="$(mktemp -d)" || exit 1
+  trap 'rm -rf "${ASM_TMP:?}"' EXIT
+  FILTER_HEADER='^There were [0-9]+ haplotypes found after subsetting by alleles[.] Here they are:$'
+  # an empty line followed by the header: drop both and the header's N lines
+  awk -v hdr="$FILTER_HEADER" -v count="$ASM_TMP/blocks" '
+    skip > 0 { skip--; next }
+    pend {
+      pend = 0
+      if ($0 ~ hdr) { skip = $3 + 0; blocks++; next }
+      print ""
+    }
+    $0 == "" { pend = 1; next }
+    { print }
+    END { if (pend) print ""; if (skip > 0) bad = 1; print blocks + 0 > count; exit bad }' "$a" >"$ASM_TMP/gatk.assembly.state" ||
+    { echo "state: a filtering block in $a is cut short" >&2; echo "GATE FAIL"; exit 1; }
+  echo "state: assembly part only (ASSEMBLY_PART_ONLY=1): $(cat "$ASM_TMP/blocks") allele-filtering blocks stripped from GATK's state"
+  if grep -Eq "$FILTER_HEADER" "$b"; then
+    echo "state: rgatk.state contains an allele-filtering block header"
+    fail=1
+  fi
+  a="$ASM_TMP/gatk.assembly.state"
+fi
 if cmp -s "$a" "$b"; then
   echo "state: identical ($(wc -l <"$a" | tr -d ' ') lines)"
 else
@@ -160,11 +204,13 @@ else
   flatten "$a" >"$OUTDIR/gatk.state.flat"
   flatten "$b" >"$OUTDIR/rgatk.state.flat"
   nd="$(diff "$OUTDIR/gatk.state.flat" "$OUTDIR/rgatk.state.flat" | grep -c '^<')"
-  rm -f "$OUTDIR/gatk.state.flat" "$OUTDIR/rgatk.state.flat"
+  rm -f "${OUTDIR:?}/gatk.state.flat" "${OUTDIR:?}/rgatk.state.flat"
   echo "state: DIFFER at line $d$ended; first differing region: $span; differing regions: $nd of GATK's"
 fi
 a="$OUTDIR/gatk.haplotypes.tsv" b="$OUTDIR/rgatk.haplotypes.tsv"
-if cmp -s "$a" "$b"; then
+if [ "$STATE_ONLY" = 1 ]; then
+  echo "haplotypes: not compared (STATE_ONLY=1)"
+elif cmp -s "$a" "$b"; then
   echo "haplotypes: identical ($(wc -l <"$a" | tr -d ' ') rows)"
 else
   fail=1

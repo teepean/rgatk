@@ -1,0 +1,1 @@
+java.lang.IllegalStateException: FlowBasedRead can only be used on flow reads. failing read: b00052 41b aligned to flowA:280-320.

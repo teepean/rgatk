@@ -1236,3 +1236,13 @@ fn reference_without_a_fasta_extension_is_refused() {
         stderr(&o)
     );
 }
+
+/// Plan 3c-1a: `--flow-mode ADVANCED` parses with GATK's precedence, but the run is refused
+/// until the flow-mode calling path is complete (plan 3c-1b).
+#[test]
+fn flow_mode_not_yet_available() {
+    assert_usage_error(
+        &["--flow-mode", "ADVANCED"],
+        "--flow-mode ADVANCED is not available in this build",
+    );
+}

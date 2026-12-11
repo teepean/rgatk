@@ -171,6 +171,7 @@ pub fn config(case: &Case, dir: &Path, threads: usize) -> HcRunConfig {
         cancel: CancelFlag::new(),
         gvcf,
         tuning: Tuning::default(),
+        flow: None,
     }
 }
 

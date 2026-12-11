@@ -1,8 +1,8 @@
 // Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, MappingQualityReadFilter.java, ReadFilterLibrary.java, WellformedReadFilter.java, AlignmentAgreesWithHeaderReadFilter.java, ReadUtils.java, CigarUtils.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `cigar_is_valid` ports htsjdk 4.2.0 Cigar.java and CigarOperator.java (MIT).
-//! HaplotypeCaller's default read filters in normal mode
-//! (`HaplotypeCallerEngine.makeStandardHCReadFilters`, HaplotypeCallerEngine.java:463-476), in
-//! GATK's order. GATK combines them as a short-circuit AND (`CountingReadFilter`), so the first
+//! HaplotypeCaller's default read filters (`HaplotypeCallerEngine.makeStandardHCReadFilters`,
+//! HaplotypeCallerEngine.java:463-476), in GATK's order. `--flow-mode ADVANCED` changes only the
+//! mapping-quality minimum ([`failing_hc_filter_in`]). GATK combines them as a short-circuit AND (`CountingReadFilter`), so the first
 //! failing filter is the one its summary line counts.
 
 use noodles::sam;
@@ -23,7 +23,8 @@ const DUPLICATE: u16 = 0x400;
 /// The HC default filters, named after GATK's classes, in GATK's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HcReadFilter {
-    /// `MappingQualityReadFilter(20)`: MAPQ >= 20, no upper limit.
+    /// `MappingQualityReadFilter`: MAPQ >= 20 (normal mode; the mode's minimum in flow mode),
+    /// no upper limit.
     MappingQuality,
     /// `MappingQualityAvailableReadFilter`: MAPQ != 255.
     MappingQualityAvailable,
@@ -69,9 +70,20 @@ pub fn passes_hc_filters(read: &HcRead, header: &sam::Header) -> bool {
 
 /// The first HC default filter `read` fails, in GATK's order, or `None`.
 pub fn failing_hc_filter(read: &HcRead, header: &sam::Header) -> Option<HcReadFilter> {
+    failing_hc_filter_in(read, header, HC_MIN_MAPPING_QUALITY)
+}
+
+/// [`failing_hc_filter`] with `MappingQualityReadFilter`'s minimum at `min_mq`
+/// (`--minimum-mapping-quality`: 20 in normal mode, 1 under `--flow-mode ADVANCED`,
+/// `crate::flow::EngineMode::read_filter_min_mq`). The other filters are the same in every mode.
+pub fn failing_hc_filter_in(
+    read: &HcRead,
+    header: &sam::Header,
+    min_mq: u8,
+) -> Option<HcReadFilter> {
     use HcReadFilter::*;
     // MappingQualityReadFilter.java:44-49 (GATKRead.getMappingQuality is the stored MAPQ).
-    if read.mapq < HC_MIN_MAPPING_QUALITY {
+    if read.mapq < min_mq {
         return Some(MappingQuality);
     }
     // ReadFilterLibrary.java MappingQualityAvailableReadFilter.

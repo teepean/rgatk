@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ReadThreadingAssembler.java, AssemblyBasedCallerUtils.java, AssemblyResultSet.java, AssemblyResult.java, ReferenceConfidenceModel.java, AssemblyRegion.java, HaplotypeCallerReadThreadingAssemblerArgumentCollection.java, ReadThreadingAssemblerArgumentCollection.java and ReadUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ReadThreadingAssembler.java, AssemblyBasedCallerUtils.java, AssemblyResultSet.java, AssemblyResult.java, ReferenceConfidenceModel.java, AssemblyRegion.java, HaplotypeCallerReadThreadingAssemblerArgumentCollection.java, ReadThreadingAssemblerArgumentCollection.java, AssemblyBasedCallerArgumentCollection.java and ReadUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Local assembly: `AssemblyBasedCallerUtils.assembleReads` with HaplotypeCaller's normal-mode
 //! arguments ([`assemble_reads`]) and the `ReadThreadingAssembler` it runs
 //! ([`ReadThreadingAssembler`], seq-graph mode only).
@@ -21,6 +21,12 @@
 //!    non-reference copy of the reference is removed and the reference haplotype appended (if
 //!    any haplotype was found), and the result set becomes that list.
 //!
+//! Under `--flow-mode ADVANCED` ([`assemble_reads_in`]) the region is finalised the flow way,
+//! the assembler is [`ReadThreadingAssembler::flow_mode`] (the mode's base gate; with
+//! `--adaptive-pruning`, GATK's `AdaptiveChainPruner` and prune factor 0, which also reaches
+//! dangling-end recovery) and the collapse size is read from the header before assembly
+//! ([`FlowAssembly`]).
+//!
 //! Haplotypes keep GATK's `LinkedHashSet` order (insertion order, `equals` = bases and the
 //! reference flag). The `HashMap<SeqGraph, AssemblyResult>` of `assembleKmerGraphsAndHaplotypeCall`
 //! only feeds debug output and the discovered-haplotype bookkeeping, so it is not kept.
@@ -34,7 +40,11 @@ use crate::cigar::{cigar_string, reference_length};
 use crate::cigar_utils::calculate_cigar;
 use crate::clipping::hard_clip_soft_clipped_bases;
 use crate::error::HcError;
-use crate::finalize::finalize_region;
+use crate::finalize::{finalize_region, finalize_region_with};
+use crate::flow::collapse::FlowAssembly;
+use crate::flow::read_group::{collapse_hmer_size, FlowOrderReadGroups};
+use crate::flow::{EngineMode, FlowConfig};
+use crate::graph::adaptive_pruner::{prune_adaptive, AdaptivePruning};
 use crate::graph::chain_pruner::prune_low_weight_chains;
 use crate::graph::kbest::find_best_haplotypes;
 use crate::graph::read_threading::ReadThreadingGraph;
@@ -188,6 +198,15 @@ impl HaplotypeSet {
     }
 }
 
+/// The `ChainPruner` a `ReadThreadingAssembler` runs on each read-threading graph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChainPrunerKind {
+    /// `LowWeightChainPruner(pruneFactor)`.
+    LowWeight(u32),
+    /// `AdaptiveChainPruner` (`--adaptive-pruning`).
+    Adaptive(AdaptivePruning),
+}
+
 /// GATK's `ReadThreadingAssembler` (seq-graph mode).
 #[derive(Clone, Debug)]
 pub struct ReadThreadingAssembler {
@@ -195,7 +214,9 @@ pub struct ReadThreadingAssembler {
     dont_increase_kmer_sizes_for_cycles: bool,
     allow_non_unique_kmers_in_ref: bool,
     num_pruning_samples: usize,
+    /// The prune factor of dangling-end recovery (and of the low-weight pruner).
     prune_factor: u32,
+    chain_pruner: ChainPrunerKind,
     num_best_haplotypes_per_graph: usize,
     min_matching_bases_to_dangling_end_recovery: i32,
     recover_dangling_branches: bool,
@@ -217,6 +238,7 @@ impl ReadThreadingAssembler {
             allow_non_unique_kmers_in_ref: false,
             num_pruning_samples: 1,
             prune_factor: 2,
+            chain_pruner: ChainPrunerKind::LowWeight(2),
             num_best_haplotypes_per_graph: DEFAULT_NUM_PATHS_PER_GRAPH,
             min_matching_bases_to_dangling_end_recovery: -1,
             recover_dangling_branches: true,
@@ -225,6 +247,54 @@ impl ReadThreadingAssembler {
             just_return_raw_graph: false,
             min_base_quality_to_use_in_assembly: MIN_BASE_QUALITY_SCORE,
         }
+    }
+
+    /// `hcArgs.createReadThreadingAssembler()` under `--flow-mode ADVANCED` with `cfg`'s values:
+    /// as [`ReadThreadingAssembler::normal_mode`], but the minimum base quality is
+    /// `cfg.min_base_quality` (`setMinBaseQualityToUseInAssembly(minBaseQualityScore)`, 0 under
+    /// the mode), and with `cfg.adaptive_pruning` the pruner is `AdaptiveChainPruner(0.001,
+    /// cfg.pruning_lod_threshold, 9.210340371976184, 100)` with prune factor 0
+    /// (`useAdaptivePruning ? 0 : minPruneFactor`, which dangling-end recovery also gets: it then
+    /// follows every edge); without it, `LowWeightChainPruner(2)` and prune factor 2.
+    pub fn flow_mode(cfg: &FlowConfig) -> Self {
+        let (prune_factor, chain_pruner) = if cfg.adaptive_pruning {
+            (
+                0,
+                ChainPrunerKind::Adaptive(AdaptivePruning::with_lod(cfg.pruning_lod_threshold)),
+            )
+        } else {
+            (2, ChainPrunerKind::LowWeight(2))
+        };
+        ReadThreadingAssembler {
+            prune_factor,
+            chain_pruner,
+            min_base_quality_to_use_in_assembly: cfg.min_base_quality,
+            ..Self::normal_mode()
+        }
+    }
+
+    /// The assembler of `mode`: [`ReadThreadingAssembler::normal_mode`] or
+    /// [`ReadThreadingAssembler::flow_mode`].
+    pub fn for_mode(mode: &EngineMode) -> Self {
+        match mode.flow() {
+            None => Self::normal_mode(),
+            Some(cfg) => Self::flow_mode(cfg),
+        }
+    }
+
+    /// The chain pruner it runs.
+    pub fn chain_pruner(&self) -> ChainPrunerKind {
+        self.chain_pruner
+    }
+
+    /// The prune factor dangling-end recovery gets.
+    pub fn prune_factor(&self) -> u32 {
+        self.prune_factor
+    }
+
+    /// The minimum base quality a kmer's bases need to be threaded.
+    pub fn min_base_quality(&self) -> u8 {
+        self.min_base_quality_to_use_in_assembly
     }
 
     /// The `@VisibleForTesting` constructor `(maxAllowedPaths, kmerSizes, pruneFactor)`: no kmer
@@ -248,6 +318,7 @@ impl ReadThreadingAssembler {
             allow_non_unique_kmers_in_ref: true,
             num_pruning_samples: 1,
             prune_factor,
+            chain_pruner: ChainPrunerKind::LowWeight(prune_factor),
             num_best_haplotypes_per_graph: max_allowed_paths,
             min_matching_bases_to_dangling_end_recovery: 3,
             recover_dangling_branches: true,
@@ -310,14 +381,19 @@ impl ReadThreadingAssembler {
         ref_haplotype: &Haplotype,
     ) -> Result<Vec<AssemblyResult>, HcError> {
         let samples = sample_names(reads, header);
-        Ok(self.assemble_traced(reads, &samples, ref_haplotype)?.0)
+        Ok(self
+            .assemble_traced(reads, &samples, ref_haplotype, &mut false)?
+            .0)
     }
 
+    /// `assemble`, with the kmer trace; `pruner_ties` is set when the adaptive pruner stopped at
+    /// its variant cap with tied chains on one of the graphs.
     fn assemble_traced(
         &self,
         reads: &[HcRead],
         samples: &[String],
         ref_haplotype: &Haplotype,
+        pruner_ties: &mut bool,
     ) -> Result<(Vec<AssemblyResult>, KmerTrace), HcError> {
         let mut results = Vec::new();
         let mut trace = Vec::new();
@@ -329,6 +405,7 @@ impl ReadThreadingAssembler {
                 k,
                 self.dont_increase_kmer_sizes_for_cycles,
                 self.allow_non_unique_kmers_in_ref,
+                pruner_ties,
             )?;
             trace.push((k, outcome));
             results.extend(result);
@@ -346,6 +423,7 @@ impl ReadThreadingAssembler {
                     k,
                     last_attempt,
                     last_attempt,
+                    pruner_ties,
                 )?;
                 trace.push((k, outcome));
                 results.extend(result);
@@ -356,7 +434,9 @@ impl ReadThreadingAssembler {
         Ok((results, trace))
     }
 
-    /// `createGraph`: the outcome, and the result unless GATK returns `null`.
+    /// `createGraph`: the outcome, and the result unless GATK returns `null`; `pruner_ties` is
+    /// set when the adaptive pruner stopped at its variant cap with tied chains.
+    #[allow(clippy::too_many_arguments)]
     fn create_graph(
         &self,
         reads: &[HcRead],
@@ -365,6 +445,7 @@ impl ReadThreadingAssembler {
         kmer_size: usize,
         allow_low_complexity_graphs: bool,
         allow_non_unique_kmers_in_ref: bool,
+        pruner_ties: &mut bool,
     ) -> Result<(KmerOutcome, Option<AssemblyResult>), HcError> {
         if ref_bases.len() < kmer_size {
             // happens in cases where the assembled region is just too small
@@ -393,7 +474,12 @@ impl ReadThreadingAssembler {
         }
         rtgraph.build_graph_if_necessary()?;
         // prune before the cycle check (pruneBeforeCycleCounting: no legacy cycle detection)
-        prune_low_weight_chains(&mut rtgraph, self.prune_factor);
+        match &self.chain_pruner {
+            ChainPrunerKind::LowWeight(factor) => prune_low_weight_chains(&mut rtgraph, *factor),
+            ChainPrunerKind::Adaptive(p) => {
+                *pruner_ties |= prune_adaptive(&mut rtgraph, p)?.tied_at_cut_off;
+            }
+        }
         if rtgraph.has_cycles() {
             return Ok((KmerOutcome::Cycle, None));
         }
@@ -447,11 +533,33 @@ impl ReadThreadingAssembler {
         &self,
         region_reads: Vec<HcRead>,
         header: &sam::Header,
-        mut ref_haplotype: Haplotype,
+        ref_haplotype: Haplotype,
         full_reference_with_padding: Vec<u8>,
         padded_reference_loc: (i32, i32),
         padded_span: (usize, i32, i32),
     ) -> Result<AssemblyResultSet, HcError> {
+        self.run_local_assembly_traced(
+            region_reads,
+            header,
+            ref_haplotype,
+            full_reference_with_padding,
+            padded_reference_loc,
+            padded_span,
+        )
+        .map(|(set, _)| set)
+    }
+
+    /// [`ReadThreadingAssembler::run_local_assembly`], and whether the adaptive pruner stopped
+    /// at its variant cap with tied chains on one of the kmer graphs.
+    fn run_local_assembly_traced(
+        &self,
+        region_reads: Vec<HcRead>,
+        header: &sam::Header,
+        mut ref_haplotype: Haplotype,
+        full_reference_with_padding: Vec<u8>,
+        padded_reference_loc: (i32, i32),
+        padded_span: (usize, i32, i32),
+    ) -> Result<(AssemblyResultSet, bool), HcError> {
         let loc_size = i64::from(padded_reference_loc.1) - i64::from(padded_reference_loc.0) + 1;
         if full_reference_with_padding.len() as i64 != loc_size {
             return Err(err(
@@ -473,8 +581,9 @@ impl ReadThreadingAssembler {
         };
         set.add(ref_haplotype.clone())?;
 
+        let mut pruner_ties = false;
         let (results, kmer_outcomes) =
-            self.assemble_traced(&corrected, &samples, &ref_haplotype)?;
+            self.assemble_traced(&corrected, &samples, &ref_haplotype, &mut pruner_ties)?;
         let mut graphs = Vec::new();
         for result in results {
             if result.status == AssemblyStatus::AssembledSomeVariation {
@@ -491,7 +600,7 @@ impl ReadThreadingAssembler {
             .iter()
             .position(|h| h.is_ref)
             .expect("the reference haplotype is always in the set");
-        Ok(AssemblyResultSet {
+        let set = AssemblyResultSet {
             haplotypes: set.haplotypes,
             ref_index,
             full_reference_with_padding,
@@ -501,7 +610,8 @@ impl ReadThreadingAssembler {
             kmer_outcomes,
             failed_cigars,
             skipped_paths,
-        })
+        };
+        Ok((set, pruner_ties))
     }
 
     /// `findBestPaths` into the result set; returns (failed cigars, skipped paths).
@@ -700,13 +810,46 @@ pub fn assemble_reads(
     region: &AssemblyRegion,
     header: &sam::Header,
 ) -> Result<AssemblyResultSet, HcError> {
+    assemble_reads_with(region, header, &EngineMode::Normal, None).map(|(set, _)| set)
+}
+
+/// `AssemblyBasedCallerUtils.assembleReads` in `mode`. `Normal` is [`assemble_reads`] (and gives
+/// no [`FlowAssembly`]). `Flow`: the region finalised as `finalize_region_in` does, then (as
+/// GATK, after the reference haplotype is made and before assembly) the collapse size from the
+/// header's read groups (`determineFlowAssemblyColapseHmer`: its read-group errors are raised
+/// here, at every assembled region) and whether the padded span's reference needs collapsing,
+/// then [`ReadThreadingAssembler::flow_mode`]'s `runLocalAssembly`.
+pub fn assemble_reads_in(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+) -> Result<(AssemblyResultSet, Option<FlowAssembly>), HcError> {
+    let groups = mode
+        .flow()
+        .map(|_| FlowOrderReadGroups::from_header(header));
+    assemble_reads_with(region, header, mode, groups.as_ref())
+}
+
+/// [`assemble_reads_in`] with the header's flow-order read groups (`Some` in flow mode).
+pub(crate) fn assemble_reads_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+    groups: Option<&FlowOrderReadGroups>,
+) -> Result<(AssemblyResultSet, Option<FlowAssembly>), HcError> {
     let contig_ref: &[u8] = &region.contig_ref;
     if contig_ref.is_empty() {
         return Err(err(
             "the assembly region has no reference (its contig_ref is empty)".to_string(),
         ));
     }
-    let reads = finalize_region(region)?;
+    let reads = match (mode.flow(), groups) {
+        (Some(_), Some(groups)) => finalize_region_with(region, mode, groups)?,
+        (Some(_), None) => {
+            finalize_region_with(region, mode, &FlowOrderReadGroups::from_header(header))?
+        }
+        (None, _) => finalize_region(region)?,
+    };
     let contig_len = contig_ref.len() as i32;
     let (start, end) = (region.padded_start, region.padded_end);
     if start < 1 || end > contig_len || end < start {
@@ -725,12 +868,21 @@ pub fn assemble_reads(
     ref_haplotype.location = Some((region.span.contig, start, end));
     ref_haplotype.alignment_start_hap_wrt_ref = alignment_start;
     ref_haplotype.set_cigar(&[(CigarOp::Match, ref_haplotype.len() as u32)])?;
-    ReadThreadingAssembler::normal_mode().run_local_assembly(
+    // the collapse size (--flow-assembly-collapse-hmer-size -1 under the mode; 0, unread, in
+    // normal mode)
+    let collapse_size = match mode.flow() {
+        Some(_) => Some(collapse_hmer_size(header)?),
+        None => None,
+    };
+    let (set, pruner_ties) = ReadThreadingAssembler::for_mode(mode).run_local_assembly_traced(
         reads,
         header,
         ref_haplotype,
         full_reference_with_padding,
         (pad_left, pad_right),
         (region.span.contig, start, end),
-    )
+    )?;
+    let flow = collapse_size
+        .map(|size| FlowAssembly::new(size, &set.reference_haplotype().bases, pruner_ties));
+    Ok((set, flow))
 }

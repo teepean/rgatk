@@ -1,0 +1,12 @@
+#track graphType=line
+Chromosome	Start	End	Feature	AssemblyRegions
+flowA	799	800	end-marker	0.00000
+flowA	799	862	size=63	-1.00000
+flowA	862	863	end-marker	0.00000
+flowA	862	937	size=75	1.00000
+flowA	937	938	end-marker	0.00000
+flowA	937	1056	size=119	-1.00000
+flowA	1056	1057	end-marker	0.00000
+flowA	1056	1142	size=86	1.00000
+flowA	1142	1143	end-marker	0.00000
+flowA	1142	1200	size=58	-1.00000
