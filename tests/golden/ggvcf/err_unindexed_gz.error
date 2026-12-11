@@ -1,0 +1,2 @@
+A USER ERROR has occurred: An index is required but was not found for file drivingVariantFile:tests/golden/ggvcf/inputs/qd_draws.noindex.g.vcf.gz. Support for unindexed block-compressed files has been temporarily disabled. Try running IndexFeatureFile on the input.
+

@@ -1,5 +1,7 @@
-// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java and Event.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, FeatureDataSource.java, ReferenceContext.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java and Event.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The BadArgument message reproduces Barclay 5.0.0 CommandLineException.BadArgumentValue (Copyright Broad Institute; BSD 3-Clause, see NOTICE).
+// The VcfInput message follows htsjdk 4.2.0 AbstractVCFCodec.java generateException (MIT licence, Copyright (c) The Broad Institute).
+// The GvcfMerge messages reproduce GATK 4.6.2.0 AlleleSubsettingUtils.java, RMSMappingQuality.java and UserException.java (Apache License 2.0, as above).
 //! Error type shared by the rgatk-hc modules; later tasks add variants.
 
 use std::path::PathBuf;
@@ -139,4 +141,48 @@ pub enum HcError {
     /// reproduced.
     #[error("{0}")]
     Gvcf(String),
+    /// GATK's `UserException.MissingIndex` for a block-compressed feature file without an index
+    /// (`FeatureDataSource.java:336-340`); `path` is the `-V` value, printed as GATK prints the
+    /// driving `FeatureInput` (`drivingVariantFile:<path>`).
+    #[error(
+        "An index is required but was not found for file drivingVariantFile:{path}. Support for \
+         unindexed block-compressed files has been temporarily disabled. Try running \
+         IndexFeatureFile on the input."
+    )]
+    MissingFeatureIndex { path: String },
+    /// `IOUtils.assertFileIsReadable` (`UserException.CouldNotReadInputFile(Path, String)`): the
+    /// `-V` file is missing, not a regular file or not readable; `uri` is its absolute `file:` URI.
+    #[error("Couldn't read file {uri}. Error was: {reason}")]
+    CouldNotReadInputFile { uri: String, reason: &'static str },
+    /// `ReferenceContext.setWindow` (`ReferenceContext.java:376-393`): a gVCF record on a contig
+    /// the reference lacks.
+    #[error("Given reference file does not have data at the requested contig({contig})!")]
+    ReferenceLacksContig { contig: String },
+    /// A gVCF whose header names other than one sample (rgatk's own message; GATK genotypes any
+    /// number, rgatk only HaplotypeCaller's single-sample output).
+    #[error(
+        "the gVCF header has {} samples ({}); rgatk GenotypeGVCFs supports single-sample gVCFs",
+        samples.len(),
+        samples.join(", ")
+    )]
+    GvcfSamples { samples: Vec<String> },
+    /// A GATK failure in GenotypeGVCFs' merge of a gVCF record (`ReferenceConfidenceVariantContextMerger`,
+    /// `AlleleSubsettingUtils.getIndexesOfRelevantAllelesForGVCF`,
+    /// `RMSMappingQuality.parseRawDataString`): a `UserException` (`UserException.BadInput` with
+    /// its `Bad input: ` prefix), message reproduced, or a Java runtime exception GATK would throw
+    /// at a value htsjdk left as text, described.
+    #[error("{0}")]
+    GvcfMerge(String),
+    /// A gVCF that cannot be read as htsjdk's `AbstractVCFCodec` reads it, or holds what rgatk
+    /// does not genotype (htsjdk's `generateException` wording; `line` is 1-based, 0 for the
+    /// header as a whole).
+    #[error(
+        "The provided VCF file is malformed at approximately line number {line}: {message} ({})",
+        path.display()
+    )]
+    VcfInput {
+        path: PathBuf,
+        line: u64,
+        message: String,
+    },
 }

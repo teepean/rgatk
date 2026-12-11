@@ -10,6 +10,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ArgAction;
+use rgatk::gatk_args::{
+    check_tmp_dir, java_double, log_level, parse_bool, parse_threads, stringency,
+};
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
@@ -29,47 +32,10 @@ const NULL: &str = "null";
 /// (`AnnotationOptions::exclude_qual_by_depth`).
 const QUAL_BY_DEPTH: &str = "QualByDepth";
 
-/// A boolean as `cli_compat::normalize_gatk_tool` spells it.
-fn parse_bool(s: &str) -> Result<bool, String> {
-    match s {
-        "true" => Ok(true),
-        "false" => Ok(false),
-        _ => Err(format!("expected true or false, got {s:?}")),
-    }
-}
-
 /// A Java `int` (`Integer.valueOf`; null is refused, as for GATK's primitive fields).
 fn java_int(s: &str) -> Result<i32, String> {
     s.parse::<i32>()
         .map_err(|_| format!("expected an integer, got {s:?}"))
-}
-
-/// A Java `double` (`Double.valueOf`: surrounding whitespace, a sign, `NaN`, `Infinity`, a
-/// decimal with an optional exponent and an `f`/`d` suffix; hexadecimal is not accepted here).
-/// Null is refused, as for GATK's primitive fields.
-fn java_double(s: &str) -> Result<f64, String> {
-    let bad = || format!("expected a number, got {s:?}");
-    let t = s.trim_matches(|c: char| c <= ' ');
-    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
-    match unsigned {
-        "NaN" => return Ok(f64::NAN),
-        "Infinity" => {
-            return Ok(if t.starts_with('-') {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            })
-        }
-        _ => {}
-    }
-    let number = t.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(t);
-    if !number
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
-    {
-        return Err(bad());
-    }
-    number.parse::<f64>().map_err(|_| bad())
 }
 
 /// `--sample-ploidy`: GATK fails on a ploidy below 1 ("does not support negative ploidy" for 0).
@@ -80,22 +46,6 @@ fn parse_ploidy(s: &str) -> Result<usize, String> {
             .filter(|&p| p >= 1)
             .ok_or_else(|| format!("expected a ploidy of 1 or more, got {s:?}"))
     })
-}
-
-/// htsjdk `Log.LogLevel`.
-fn log_level(s: &str) -> Result<String, String> {
-    match s {
-        "ERROR" | "WARNING" | "INFO" | "DEBUG" => Ok(s.to_string()),
-        _ => Err(format!("expected ERROR, WARNING, INFO or DEBUG, got {s:?}")),
-    }
-}
-
-/// htsjdk `ValidationStringency` (case sensitive, as Barclay converts enums).
-fn stringency(s: &str) -> Result<String, String> {
-    match s {
-        "STRICT" | "LENIENT" | "SILENT" => Ok(s.to_string()),
-        _ => Err(format!("expected STRICT, LENIENT or SILENT, got {s:?}")),
-    }
 }
 
 /// `--emit-ref-confidence`: GATK's `ReferenceConfidenceMode` values (case sensitive, as Barclay
@@ -109,14 +59,6 @@ fn parse_erc(s: &str) -> Result<bool, String> {
         )),
         _ => Err(format!("expected NONE, BP_RESOLUTION or GVCF, got {s:?}")),
     }
-}
-
-/// `--RGATK_THREADS`: a positive number of threads.
-fn parse_threads(s: &str) -> Result<Threads, String> {
-    s.parse::<usize>()
-        .ok()
-        .and_then(Threads::new)
-        .ok_or_else(|| format!("expected a number of threads, 1 or more, got {s:?}"))
 }
 
 /// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.6.2.0
@@ -250,16 +192,8 @@ impl HaplotypeCallerArgs {
             excluded.push(a);
         }
         // GATK: CommandLineProgram.instanceMainPostParseArgs (UserException.BadTempDir).
-        if let Some(dir) = self.tmp_dir.as_ref().filter(|d| d.as_os_str() != NULL) {
-            let usable = std::fs::metadata(dir)
-                .map(|m| m.is_dir() && !m.permissions().readonly())
-                .unwrap_or(false);
-            if !usable {
-                return Err(format!(
-                    "--tmp-dir {}: must be an existing directory with read/write access",
-                    dir.display()
-                ));
-            }
+        if let Some(dir) = &self.tmp_dir {
+            check_tmp_dir(dir)?;
         }
         // HaplotypeCallerEngine.validateAndInitializeArgs.
         if self.floor_blocks && !self.emit_ref_confidence {
@@ -372,26 +306,12 @@ mod tests {
         assert_eq!(clap_longs, table);
     }
 
+    /// The spellings themselves are `rgatk_java::jparse`'s tests; this checks the wrapper.
     #[test]
     fn java_number_spellings() {
-        for (s, v) in [
-            ("5", 5.0),
-            ("+0.5", 0.5),
-            (".5", 0.5),
-            ("5.", 5.0),
-            ("1e3", 1000.0),
-            ("2.5E-1", 0.25),
-            ("10d", 10.0),
-            ("1.5F", 1.5),
-            (" 7 ", 7.0),
-            ("-Infinity", f64::NEG_INFINITY),
-        ] {
-            assert_eq!(java_double(s), Ok(v), "{s}");
-        }
+        assert_eq!(java_double(" 7 "), Ok(7.0));
         assert!(java_double("NaN").unwrap().is_nan());
-        for s in [
-            "", "inf", "nan", "infinity", "soon", "1,5", "null", "0x10", "1_000",
-        ] {
+        for s in ["", "inf", "1,5", "null", "0x10"] {
             assert!(java_double(s).is_err(), "{s}");
         }
         assert_eq!(parse_ploidy("+1"), Ok(1));

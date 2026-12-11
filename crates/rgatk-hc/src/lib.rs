@@ -1,4 +1,4 @@
-//! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal mode) in Rust.
+//! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal and GVCF modes) and GenotypeGVCFs in Rust.
 
 pub mod activity;
 pub mod af_calculator;
@@ -20,6 +20,7 @@ pub mod gatk_math;
 pub mod genotype_counts;
 pub mod genotype_likelihoods;
 pub mod genotyping;
+pub mod ggvcf;
 pub mod graph;
 pub mod gvcf;
 pub mod haplotype;
@@ -50,6 +51,7 @@ pub use activity::{is_active, ActivityKind, ActivityState};
 pub use downsample::{DownsampleEvent, PositionalDownsampler};
 pub use error::HcError;
 pub use filters::{failing_hc_filter, passes_hc_filters, HcReadFilter};
+pub use ggvcf::{run_genotype_gvcfs, GgvcfRunConfig, GgvcfRunSummary, GgvcfTuning};
 pub use intervals::{padded, parse_intervals, whole_contigs, Interval};
 pub use pileup::{LocusIterator, LocusPoll, PileupElement};
 pub use profile::{BandPassActivityProfile, RegionSpan};

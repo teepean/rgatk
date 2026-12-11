@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypingEngine.java, HaplotypeCallerGenotypingEngine.java, HaplotypeCallerEngine.java, AlleleSubsettingUtils.java, GATKVariantContextUtils.java and AlignmentUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypingEngine.java, HaplotypeCallerGenotypingEngine.java, HaplotypeCallerEngine.java, MinimalGenotypingEngine.java, GenotypeGVCFsEngine.java (createMinimalArgs), AlleleSubsettingUtils.java, GATKVariantContextUtils.java and AlignmentUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `gq_log10_from_likelihoods` ports htsjdk 4.2.0 GenotypeLikelihoods.java and GeneralUtils.java,
 // the GQ of `genotype_log10_p_error` htsjdk GenotypeBuilder.java (Copyright The Broad Institute;
 // MIT License).
@@ -39,6 +39,12 @@
 //! - step 6: a most likely genotype containing `<NON_REF>` becomes hom-ref with all-zero PLs
 //!   (its GQ is still the margin of that genotype, `makeGenotypeCall`), and `MLEAC`/`MLEAF` cover
 //!   `<NON_REF>`.
+//!
+//! GenotypeGVCFs ([`CallingMode::GenotypeGvcfs`]: its sites have no `<NON_REF>`) runs steps 1-6
+//! as normal mode does, threshold 30 and no `annotateAllSitesWithPLs`, except that step 6 assigns
+//! with `PREFER_PLS` ([`CallingMode::assignment_method`]: all-zero PLs keep the original alleles)
+//! and the subset genotype keeps its phased flag and FORMAT attributes ([`subset_alleles`]). The
+//! ploidy is the genotype's own.
 //!
 //! GATK records the call's deletions (`recordDeletions`) inside `calculateGenotypes`, after step 5;
 //! here the ordered stage does it ([`crate::output_stage::OutputStage::emit_region`]) from the
@@ -88,6 +94,10 @@ pub enum CallingMode {
     Normal,
     /// `-ERC GVCF`: `<NON_REF>` on every event, threshold -0.0, every allele kept.
     Gvcf,
+    /// GenotypeGVCFs' engine (`GenotypeGVCFsEngine.createMinimalArgs(false)`): threshold 30,
+    /// `annotateAllSitesWithPLs` false, `PREFER_PLS`. Its sites never carry `<NON_REF>` (the
+    /// merger removed it).
+    GenotypeGvcfs,
 }
 
 impl CallingMode {
@@ -95,7 +105,7 @@ impl CallingMode {
     /// `HaplotypeCallerEngine.validateAndInitializeArgs` whatever the user gave).
     pub fn standard_confidence_for_calling(self) -> f64 {
         match self {
-            CallingMode::Normal => STANDARD_CONFIDENCE_FOR_CALLING,
+            CallingMode::Normal | CallingMode::GenotypeGvcfs => STANDARD_CONFIDENCE_FOR_CALLING,
             CallingMode::Gvcf => -0.0,
         }
     }
@@ -106,19 +116,36 @@ impl CallingMode {
     }
 
     /// `HaplotypeCallerGenotypingEngine.forceKeepAllele(allele)`: `<NON_REF>`, or any allele
-    /// with a reference-confidence mode.
+    /// with a reference-confidence mode. GenotypeGVCFs (`MinimalGenotypingEngine.forceKeepAllele`:
+    /// `annotateAllSitesWithPLs`, false) keeps only `<NON_REF>`, which its sites never have.
     pub fn force_keep_allele(self, allele: &Allele) -> bool {
-        allele.is_non_ref() || self != CallingMode::Normal
+        allele.is_non_ref() || self == CallingMode::Gvcf
+    }
+
+    /// `--genotype-assignment-method`: `PREFER_PLS` for GenotypeGVCFs, HaplotypeCaller's default
+    /// `USE_PLS_TO_ASSIGN` otherwise.
+    pub fn assignment_method(self) -> GenotypeAssignmentMethod {
+        match self {
+            CallingMode::GenotypeGvcfs => GenotypeAssignmentMethod::PreferPls,
+            CallingMode::Normal | CallingMode::Gvcf => GenotypeAssignmentMethod::UsePlsToAssign,
+        }
     }
 }
 
-/// `GenotypeAssignmentMethod`: the two methods normal-mode calling uses.
+/// `GenotypeAssignmentMethod`: the methods HaplotypeCaller and GenotypeGVCFs use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GenotypeAssignmentMethod {
-    /// `USE_PLS_TO_ASSIGN` (the default `--genotype-assignment-method`).
+    /// `USE_PLS_TO_ASSIGN` (HaplotypeCaller's default `--genotype-assignment-method`).
     UsePlsToAssign,
-    /// `BEST_MATCH_TO_ORIGINAL` (the max-alt-alleles reduction).
+    /// `BEST_MATCH_TO_ORIGINAL` (the max-alt-alleles reduction, the merger's informative
+    /// genotypes).
     BestMatchToOriginal,
+    /// `PREFER_PLS` (GenotypeGVCFs): `USE_PLS_TO_ASSIGN`, except that non-informative (or absent)
+    /// likelihoods keep the original alleles.
+    PreferPls,
+    /// `SET_TO_NO_CALL` (the merger's non-informative genotypes): a no-call, every other field
+    /// kept.
+    SetToNoCall,
 }
 
 /// `GenotypingEngine.passesCallThreshold`: `conf >= 30`.
@@ -258,11 +285,17 @@ fn is_no_call(g: &Genotype) -> bool {
     !g.alleles.is_empty() && g.alleles.iter().all(Option::is_none)
 }
 
-/// `GATKVariantContextUtils.makeGenotypeCall` for the two methods HaplotypeCaller uses: sets the
-/// alleles (indexes into `alleles_to_use`) and, for `USE_PLS_TO_ASSIGN` with alternates, the GQ
-/// of `gb`. With `USE_PLS_TO_ASSIGN`, a most likely genotype containing `<NON_REF>` becomes
-/// hom-ref with all-zero PLs (GVCF mode); the GQ that follows (`log10PError(gq)` after the
-/// `log10PError(0)`) is still that genotype's margin.
+/// `GATKVariantContextUtils.makeGenotypeCall` for the methods of [`GenotypeAssignmentMethod`]:
+/// sets the alleles (indexes into `alleles_to_use`) and, for `USE_PLS_TO_ASSIGN` / `PREFER_PLS`
+/// with alternates, the GQ of `gb`.
+///
+/// Except for `SET_TO_NO_CALL`, an original hom-ref or no-call with GQ 0 first becomes a no-call,
+/// and with DP 0 too is stripped to its GT (`noPL().noDP().noAD().noGQ().noAttributes()`: the
+/// FORMAT attributes `MIN_DP`, `SB`, `PGT`, `PID` and `PS` go as well). With `USE_PLS_TO_ASSIGN`,
+/// a most likely genotype containing `<NON_REF>` becomes hom-ref with all-zero PLs (GVCF mode);
+/// the GQ that follows (`log10PError(gq)` after the `log10PError(0)`) is still that genotype's
+/// margin. `PREFER_PLS` keeps the original alleles (`bestMatchToOriginalGT`) when the likelihoods
+/// are absent or not informative, else assigns as `USE_PLS_TO_ASSIGN`.
 pub fn make_genotype_call(
     ploidy: usize,
     gb: &mut Genotype,
@@ -272,46 +305,64 @@ pub fn make_genotype_call(
     original: &Genotype,
     original_alleles: &[Allele],
 ) -> Result<(), HcError> {
-    if (is_hom_ref(original) || is_no_call(original)) && original.gq == Some(0) {
+    if method != GenotypeAssignmentMethod::SetToNoCall
+        && (is_hom_ref(original) || is_no_call(original))
+        && original.gq == Some(0)
+    {
         gb.alleles = vec![None; ploidy];
         if original.dp == Some(0) {
             gb.pl = None;
             gb.dp = None;
             gb.ad = None;
             gb.gq = None;
+            gb.min_dp = None;
+            gb.sb = None;
+            gb.pgt = None;
+            gb.pid = None;
+            gb.ps = None;
             return Ok(());
         }
     }
     match method {
-        GenotypeAssignmentMethod::UsePlsToAssign => match genotype_likelihoods {
-            None => {
-                gb.alleles = best_match_to_original_gt(original, original_alleles, alleles_to_use)
-            }
-            Some(gls) => {
-                let max_likelihood_index = max_element_index(gls);
-                let allele_counts = GenotypeAlleleCounts::from_index(ploidy, max_likelihood_index)?;
-                let gq = gq_log10_from_likelihoods(max_likelihood_index, gls);
-                let final_alleles = allele_counts.allele_indices();
-                let non_ref = alleles_to_use.iter().position(Allele::is_non_ref);
-                if non_ref.is_some_and(|n| final_alleles.contains(&n)) {
-                    // the reference is allelesToUse's first reference allele
-                    let reference = alleles_to_use
-                        .iter()
-                        .position(Allele::is_reference)
-                        .ok_or_else(|| err("no reference allele to assign (makeGenotypeCall)"))?;
-                    gb.alleles = vec![Some(reference); ploidy];
-                    gb.pl = Some(vec![0; gls.len()]);
-                    gb.gq = genotype_log10_p_error(0.0);
-                } else if max_likelihood_index == 0 && gq > SUM_GL_THRESH_NOCALL {
-                    gb.alleles = vec![None; ploidy];
-                } else {
-                    gb.alleles = final_alleles.into_iter().map(Some).collect();
+        GenotypeAssignmentMethod::SetToNoCall => gb.alleles = vec![None; ploidy],
+        GenotypeAssignmentMethod::UsePlsToAssign | GenotypeAssignmentMethod::PreferPls => {
+            match genotype_likelihoods {
+                Some(gls)
+                    if method == GenotypeAssignmentMethod::UsePlsToAssign
+                        || is_informative(gls) =>
+                {
+                    let max_likelihood_index = max_element_index(gls);
+                    let allele_counts =
+                        GenotypeAlleleCounts::from_index(ploidy, max_likelihood_index)?;
+                    let gq = gq_log10_from_likelihoods(max_likelihood_index, gls);
+                    let final_alleles = allele_counts.allele_indices();
+                    let non_ref = alleles_to_use.iter().position(Allele::is_non_ref);
+                    if non_ref.is_some_and(|n| final_alleles.contains(&n)) {
+                        // the reference is allelesToUse's first reference allele
+                        let reference = alleles_to_use
+                            .iter()
+                            .position(Allele::is_reference)
+                            .ok_or_else(|| {
+                                err("no reference allele to assign (makeGenotypeCall)")
+                            })?;
+                        gb.alleles = vec![Some(reference); ploidy];
+                        gb.pl = Some(vec![0; gls.len()]);
+                        gb.gq = genotype_log10_p_error(0.0);
+                    } else if max_likelihood_index == 0 && gq > SUM_GL_THRESH_NOCALL {
+                        gb.alleles = vec![None; ploidy];
+                    } else {
+                        gb.alleles = final_alleles.into_iter().map(Some).collect();
+                    }
+                    if alleles_to_use.len() > 1 {
+                        gb.gq = genotype_log10_p_error(gq);
+                    }
                 }
-                if alleles_to_use.len() > 1 {
-                    gb.gq = genotype_log10_p_error(gq);
+                _ => {
+                    gb.alleles =
+                        best_match_to_original_gt(original, original_alleles, alleles_to_use)
                 }
             }
-        },
+        }
         GenotypeAssignmentMethod::BestMatchToOriginal => {
             let pl0 = original.pl.as_ref().map(|p| p[0]);
             if original.gq == Some(0) && (pl0.is_none() || pl0 == Some(0)) {
@@ -327,6 +378,8 @@ pub fn make_genotype_call(
 /// `AlleleSubsettingUtils.subsetAlleles` for one genotype of `ploidy` (no allele-length
 /// annotations): the PLs re-derived from the GLs (`-PL/10`) of the kept genotypes scaled to a
 /// maximum of 0, the GQ kept only if the genotype had one, the call by `method`, the AD subset.
+/// The phased flag and the FORMAT attributes (`MIN_DP`, `SB`, `PGT`, `PID`, `PS`) are copied
+/// unchanged (`new GenotypeBuilder(g)` and the extended attributes; SB is not re-subset).
 /// `alleles_to_keep[0]` must be the reference.
 pub fn subset_alleles(
     g: &Genotype,
@@ -363,14 +416,19 @@ pub fn subset_alleles(
         new_log10_gq = -0.1 * gq as f64;
     }
 
-    // new GenotypeBuilder(g).noPL().noGQ().noAttributes()
+    // new GenotypeBuilder(g).noPL().noGQ().noAttributes().attributes(g's extended attributes)
     let mut gb = Genotype {
         alleles: g.alleles.clone(),
         pl: None,
         ad: g.ad.clone(),
         dp: g.dp,
         gq: None,
-        ..Default::default()
+        min_dp: g.min_dp,
+        sb: g.sb.clone(),
+        phased: g.phased,
+        pgt: g.pgt.clone(),
+        pid: g.pid.clone(),
+        ps: g.ps,
     };
     if new_log10_gq != f64::NEG_INFINITY && g.gq.is_some() {
         gb.gq = genotype_log10_p_error(new_log10_gq);
@@ -540,7 +598,7 @@ pub fn calculate_genotypes_vc(
         let is_non_ref_which_is_lone_alt_allele =
             alternative_allele_count == 1 && allele.is_non_ref();
         let is_plausible = af.passes_threshold(i - 1, threshold);
-        let is_spurious_spanning_deletion = allele.is_span_del()
+        let is_spurious_spanning_deletion = allele.is_spanning_deletion()
             && !upstream_deletions.is_vc_covered_by_deletion(vc.contig, vc.start);
         let to_output =
             (is_plausible || mode.force_keep_allele(allele) || is_non_ref_which_is_lone_alt_allele)
@@ -590,7 +648,7 @@ pub fn calculate_genotypes_vc(
         ploidy,
         &vc.alleles,
         &output_alleles,
-        GenotypeAssignmentMethod::UsePlsToAssign,
+        mode.assignment_method(),
     )?;
 
     // composeCallAttributes: MLEAC, MLEAF = min(1, AC / AN)

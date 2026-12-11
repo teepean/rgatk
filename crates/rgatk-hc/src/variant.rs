@@ -22,6 +22,9 @@ fn err(msg: impl Into<String>) -> HcError {
     HcError::Variant(msg.into())
 }
 
+/// `GATKVCFConstants.SPANNING_DELETION_SYMBOLIC_ALLELE_DEPRECATED`.
+pub const SPAN_DEL_SYMBOLIC_DEPRECATED: &[u8] = b"<*:DEL>";
+
 /// `Allele.SPAN_DEL_STRING`.
 pub const SPAN_DEL_STRING: &[u8] = b"*";
 /// `Allele.NON_REF_STRING`: the symbolic `<NON_REF>` allele of reference-confidence output.
@@ -136,6 +139,11 @@ impl Allele {
     /// `equals(Allele.SPAN_DEL)`.
     pub fn is_span_del(&self) -> bool {
         !self.is_ref && self.bases == SPAN_DEL_STRING
+    }
+
+    /// `GATKVCFConstants.isSpanningDeletion`: `*` or the deprecated symbolic `<*:DEL>`.
+    pub fn is_spanning_deletion(&self) -> bool {
+        self.is_span_del() || (!self.is_ref && self.bases == SPAN_DEL_SYMBOLIC_DEPRECATED)
     }
 
     /// `length()`: 0 for a symbolic allele, else the number of bases.

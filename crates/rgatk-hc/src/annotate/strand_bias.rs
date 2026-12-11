@@ -192,6 +192,48 @@ pub fn strand_odds_ratio(
     Some(InfoValue::Str(sor_value(calculate_sor(&table))))
 }
 
+/// `StrandBiasTest.getContingencyTableFromSB` for the one sample: the genotype's `SB`
+/// (`[refF, refR, altF, altR]`) counts only when its sum exceeds `min_count`.
+pub fn table_from_sb(sb: &[i32], min_count: i32) -> Table {
+    let mut table = [[0i32; 2]; 2];
+    if sb.len() < 4 {
+        return table;
+    }
+    let sum = sb[..4].iter().fold(0i32, |a, &x| a.wrapping_add(x));
+    if sum > min_count {
+        table[0][0] = sb[0];
+        table[0][1] = sb[1];
+        table[1][0] = sb[2];
+        table[1][1] = sb[3];
+    }
+    table
+}
+
+/// `FisherStrand.annotate` from the genotype's FORMAT `SB` (GenotypeGVCFs, no likelihoods): absent
+/// without alternates or without `SB`; the table needs more than 2 reads.
+pub fn fisher_strand_from_sb(vc: &VariantContext) -> Result<Option<InfoValue>, HcError> {
+    let Some(sb) = vc.genotype.as_ref().and_then(|g| g.sb.as_ref()) else {
+        return Ok(None);
+    };
+    if !is_variant(vc) {
+        return Ok(None);
+    }
+    let table = table_from_sb(sb, FS_MIN_COUNT);
+    let p = p_value_for_contingency_table(&table)?;
+    Ok(Some(InfoValue::Str(fisher_strand_value(p)?)))
+}
+
+/// `StrandOddsRatio.annotate` from the genotype's FORMAT `SB`: absent without alternates or
+/// without `SB`; any table counts.
+pub fn strand_odds_ratio_from_sb(vc: &VariantContext) -> Option<InfoValue> {
+    let sb = vc.genotype.as_ref().and_then(|g| g.sb.as_ref())?;
+    if !is_variant(vc) {
+        return None;
+    }
+    let table = table_from_sb(sb, SOR_MIN_COUNT);
+    Some(InfoValue::Str(sor_value(calculate_sor(&table))))
+}
+
 /// `StrandBiasBySample.annotate`: for a called genotype, `getContingencyTable(likelihoods, vc, 0,
 /// [sample])` flattened `[0][0], [0][1], [1][0], [1][1]`; nothing for a genotype that is not
 /// called. A `<NON_REF>` alternate allele never matches a read's best allele.

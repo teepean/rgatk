@@ -12,6 +12,7 @@ no Java or C library dependency, using every core.
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
 | `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The real-data gate passed at 1, 2, 3 and 10 threads on 6 cases, the whole genome included (1,777,261 identical records; rgatk 3,927 s at 10 threads against GATK's 18,962 s, peak footprint 974 MiB against 4,078 MiB; timings on a shared machine): `docs/superpowers/results/2026-12-hc-threads-gate.md`. Not ported: `--flow-mode ADVANCED`. |
 | `HaplotypeCaller -ERC GVCF` (wgsextract-cli's gVCF) | **Done.** `rgatk HaplotypeCaller -ERC GVCF` (see Usage) gives GATK's GVCF: the same header (apart from `##GATKCommandLine`) and the same records, reference blocks included, at any thread count (plan 6). It covers the reference-confidence model, `<NON_REF>` genotyping and annotations, the block combiner with `-GQB` bands and `--floor-blocks`, physical phasing and the spanning-deletion queue. Checked on 89 synthetic goldens and 71.2 million real-data records, the whole genome included (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). Ploidy 1 and 2 only. |
+| `GenotypeGVCFs` (single-sample HaplotypeCaller gVCF) | **Done.** `rgatk GenotypeGVCFs` / `gatk GenotypeGVCFs` (see Usage) gives GATK's VCF from a single-sample HaplotypeCaller gVCF: the same header (apart from its own `##GATKCommandLine`) and the same records, at any thread count (plan 7). It covers the merger, re-genotyping, the spanning-deletion queue across records, the annotations with the QD fix-ups in GATK's random-number order, and GATK's errors. Checked on the synthetic oracle goldens at 1, 2, 3 and 8 threads and on 6 real-data gVCFs at 1 and 10 threads, the whole genome included (1,777,249 identical records; rgatk 5.5 s at 10 threads against GATK's 130 s): `docs/superpowers/results/2026-12-ggvcf-gate.md`. Tested at ploidy 1 and 2; not ported: multi-sample input, `gendb://`, `-all-sites` and the interval options. |
 
 What "checked against GATK" means for HaplotypeCaller so far:
 
@@ -163,6 +164,15 @@ jobs ran on the machine, so conservative; rgatk at 10 threads, peak memory footp
 On Linux x86-64 (Ryzen 9 9950X, 32 threads, idle box) the Ultima chr20 VCF takes **179.2 s**, 671 MiB
 (GATK with GKL: 1,039 s), against 245.7 s before the performance work.
 
+**GenotypeGVCFs** (`docs/superpowers/results/2026-12-ggvcf-gate.md`). On the plan-6 GATK gVCFs;
+the output is identical to GATK's. Measured on the Mac with no other JVM or build running (a shared
+desktop machine); rgatk the median of 3 runs, GATK one run; wall time and peak memory footprint:
+
+| Run | Records | GATK GenotypeGVCFs | rgatk, 1 thread | rgatk, 10 threads |
+|---|---:|---:|---:|---:|
+| Private WGS CRAM, whole genome (58.7 M gVCF records) | 1,777,249 | 130.1 s, 1,297 MiB | 22.6 s, 30 MiB | **5.49 s** (23.7x), 55 MiB |
+| Private WGS CRAM, chr20 | 38,092 | 8.68 s, 1,238 MiB | 0.54 s, 4 MiB | **0.15 s**, 25 MiB |
+
 ## Usage (MarkDuplicates)
 
 Build (Rust toolchain from `rust-toolchain.toml`; no C or Java toolchain needed):
@@ -294,6 +304,43 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   or temporary files). A failed run that writes BGZF directly to a device or FIFO with N > 1 ends
   that output without its last block and the BGZF end-of-file block. Exit codes as for
   MarkDuplicates (0, 1 runtime error, 2 usage error, 130 interrupted).
+
+## Usage (GenotypeGVCFs)
+
+Joint genotyping of one single-sample HaplotypeCaller gVCF (`-ERC GVCF`). The command line
+wgsextract-cli uses works unchanged with `gatk` a symlink to `rgatk` (or with `rgatk` in its
+place):
+
+    gatk GenotypeGVCFs --java-options -Xmx4g -R hs37d5.fa -V raw.g.vcf.gz -O out.vcf.gz --tmp-dir tmpdir
+
+- **Input**: the gVCF in `-V` (one value; a block-compressed file needs its `.tbi`, as in GATK; a
+  `gendb://` workspace, a multi-sample or sites-only gVCF are refused) and the reference with its
+  `.fai` and `.dict`. **Output**: `-O` ending in `.gz` (also `.gzip`, `.bgz`, `.bgzf`) is
+  BGZF-compressed with a `.tbi` (`--create-output-variant-index false`: none), anything else plain
+  VCF; `.bcf` is refused. The header is GATK's (the input's HaplotypeCaller lines kept, the
+  `##GVCFBlock` lines dropped) and the records equal GATK's, apart from the `##GATKCommandLine`
+  line (`--add-output-vcf-command-line false` drops it and `##source=GenotypeGVCFs`, as GATK does).
+- **Options**: GATK syntax, as for HaplotypeCaller. Implemented: `-R`, `-V`, `-O`,
+  `--create-output-variant-index`, `--add-output-vcf-command-line`, `--arguments_file`. Accepted
+  with no effect: `--tmp-dir` (must exist, as in GATK), `--verbosity`, `--QUIET`,
+  `--use-jdk-deflater`, `--use-jdk-inflater`, `--read-validation-stringency`,
+  `--seconds-between-progress-updates`. Every other GATK GenotypeGVCFs option is accepted at its
+  default value and refused by name otherwise (`-L`, `-all-sites`, `-stand-call-conf`, `-ploidy`,
+  `--dbsnp`, `-A`, ...). `rgatk GenotypeGVCFs --help` lists the options.
+- **Threads, errors, exit codes**: as for HaplotypeCaller (`--RGATK_THREADS`, left out of
+  `##GATKCommandLine`; the records are the same for any count; a failed or interrupted run leaves
+  no output; exit 0, 1 runtime error, 2 usage error, 130 interrupted).
+
+## Known differences from GATK (GenotypeGVCFs)
+
+- When a record's contig is missing from the reference, GATK leaves a partial output file (the
+  records before it); rgatk leaves none.
+- Records past the end of their contig, and non-IUPAC reference bases within 10 bases of a
+  record, are not checked (GATK fails on the latter).
+- Block (`<NON_REF>`-only) lines are never decoded, so a malformed block line passes.
+- FORMAT and GT rules stricter than htsjdk's fail loudly (a FORMAT key HaplotypeCaller never
+  writes, a multi-sample or sites-only gVCF).
+- Exit codes follow rgatk: 1 for runtime errors, 2 for usage errors.
 
 ## Known differences from GATK (MarkDuplicates)
 

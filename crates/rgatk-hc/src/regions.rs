@@ -277,7 +277,7 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
 /// downsampler has drawn from the run's generator for every read pulled so far, and has drawn
 /// nothing for later reads: a consumer that draws (HaplotypeCaller's QD fix-up) for region i
 /// before its next return, or (threads) before any later downsampler draw, draws in GATK's order.
-pub type RegionSink<'a> = dyn FnMut(AssemblyRegion, u64) -> Result<(), HcError> + 'a;
+pub type RegionSink<'a> = crate::par::Sink<'a, AssemblyRegion>;
 
 /// Regions of one shard on their way out: fills each loaded region with its reads and hands
 /// the previous one to the sink (`AssemblyRegionIterator.next` / `fillNextAssemblyRegionWithReads`).

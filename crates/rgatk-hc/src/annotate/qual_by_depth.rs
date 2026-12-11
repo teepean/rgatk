@@ -71,8 +71,8 @@ impl QdValue {
 
 /// `getDepth(genotypes, likelihoods)` for the one genotype: a het or hom-var genotype adds its
 /// AD total when non-zero (and to the AD-restricted depth when the non-reference part exceeds 1),
-/// otherwise the likelihoods' evidence count; the AD-restricted depth wins when positive.
-pub fn depth(g: &Genotype, likelihoods: &AlleleLikelihoods<Allele>) -> i32 {
+/// otherwise `fallback()`; the AD-restricted depth wins when positive.
+fn depth_with(g: &Genotype, fallback: impl FnOnce() -> i32) -> i32 {
     let mut depth = 0i32;
     let mut ad_restricted = 0i32;
     if matches!(genotype_type(g), GenotypeType::Het | GenotypeType::HomVar) {
@@ -89,13 +89,23 @@ pub fn depth(g: &Genotype, likelihoods: &AlleleLikelihoods<Allele>) -> i32 {
             }
         }
         if !counted {
-            depth = depth.wrapping_add(likelihoods.evidence_count() as i32);
+            depth = depth.wrapping_add(fallback());
         }
     }
     if ad_restricted > 0 {
         depth = ad_restricted;
     }
     depth
+}
+
+/// `getDepth` with the likelihoods: the fallback is the likelihoods' evidence count.
+pub fn depth(g: &Genotype, likelihoods: &AlleleLikelihoods<Allele>) -> i32 {
+    depth_with(g, || likelihoods.evidence_count() as i32)
+}
+
+/// `getDepth` with `likelihoods == null` (GenotypeGVCFs): the fallback is FORMAT DP, 0 when absent.
+pub fn depth_without_likelihoods(g: &Genotype) -> i32 {
+    depth_with(g, || g.dp.unwrap_or(0))
 }
 
 /// `QualByDepth.annotate` up to `fixTooHighQD`: [`QdValue::None`] without QUAL, without a
@@ -109,6 +119,20 @@ pub fn qd_value(vc: &VariantContext, likelihoods: &AlleleLikelihoods<Allele>) ->
         return QdValue::None;
     };
     let depth = depth(g, likelihoods);
+    if depth == 0 {
+        return QdValue::None;
+    }
+    let qual = if q == 0.0 { -0.0 } else { q };
+    QdValue::of(qual / depth as f64)
+}
+
+/// `QualByDepth.annotate` with null likelihoods (GenotypeGVCFs) up to `fixTooHighQD`: as
+/// [`qd_value`] with the depth of [`depth_without_likelihoods`] (AD, else FORMAT DP).
+pub fn qd_value_without_likelihoods(vc: &VariantContext) -> QdValue {
+    let (Some(q), Some(g)) = (vc.qual, vc.genotype.as_ref()) else {
+        return QdValue::None;
+    };
+    let depth = depth_without_likelihoods(g);
     if depth == 0 {
         return QdValue::None;
     }
