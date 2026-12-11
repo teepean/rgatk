@@ -189,6 +189,18 @@ pub fn dir_names(dir: &Path) -> Vec<String> {
 ///
 /// Returns the golden records checked, summed over the cases, for one thread count.
 pub fn check_ggvcf_cases(threads: &[usize], tuning: rgatk_hc::ggvcf::GgvcfTuning) -> usize {
+    check_ggvcf_cases_with(threads, tuning, None)
+}
+
+/// A hook run on the worker before each chunk of records ([`rgatk_hc::ggvcf::run_genotype_gvcfs_with_hook`]).
+pub type ChunkHook<'a> = dyn Fn(u64) -> Result<(), rgatk_hc::HcError> + Sync + 'a;
+
+/// [`check_ggvcf_cases`], every run with `hook` when one is given.
+pub fn check_ggvcf_cases_with(
+    threads: &[usize],
+    tuning: rgatk_hc::ggvcf::GgvcfTuning,
+    hook: Option<&ChunkHook<'_>>,
+) -> usize {
     let mut total = 0;
     for case in ggvcf_cases() {
         let dir = tempfile::tempdir().unwrap();
@@ -197,7 +209,10 @@ pub fn check_ggvcf_cases(threads: &[usize], tuning: rgatk_hc::ggvcf::GgvcfTuning
         for &n in threads {
             let output = out_dir.join(format!("{}.t{n}.vcf", case.name));
             let config = ggvcf_config(&case, &dir.path().join("ref"), output.clone(), n, tuning);
-            let ran = rgatk_hc::ggvcf::run_genotype_gvcfs(&config);
+            let ran = match hook {
+                None => rgatk_hc::ggvcf::run_genotype_gvcfs(&config),
+                Some(hook) => rgatk_hc::ggvcf::run_genotype_gvcfs_with_hook(&config, hook),
+            };
             match case.expect.strip_prefix("fail:") {
                 None => {
                     let summary =

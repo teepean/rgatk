@@ -31,6 +31,12 @@
 //! annotation there, and nothing else in the ordered stage draws), so the reader owns the
 //! generator outright: its draws do not wait, and an [`RngTurn`] asked to draw panics.
 //!
+//! GenotypeGVCFs ([`crate::ggvcf`]) runs its chunks of gVCF records through the same function:
+//! its reader never draws (there are no reads, so no downsampler) and its ordered stage draws the
+//! QD fix-ups ([`RngMode::Barrier`]). Its jobs need nothing from each other or from the reader
+//! once handed out, so everything below holds for them as for regions: the reader waits only for
+//! room.
+//!
 //! The reader runs ahead of the ordered stage within a [`Window`]. Every result is weighed when
 //! it is produced (its [`ResultBytes`] and the cost of its slot: by its worker, or by the reader
 //! for a bypassed region) and counts as waiting until the ordered stage takes it; the reader
@@ -95,7 +101,7 @@ use rgatk_common::threads::Threads;
 use rgatk_java::random::JavaRandom;
 
 use crate::help::{HelpCounts, Helpers, Next, QueueWaits, WorkQueue};
-use crate::regions::{AssemblyRegion, RegionRunStats, RegionSink, RunRandom};
+use crate::regions::{AssemblyRegion, RegionRunStats, RunRandom};
 use crate::HcError;
 
 /// How long the calling thread waits for a result before it looks at the cancel flag again.
@@ -442,17 +448,22 @@ impl Drop for RngTurn<'_> {
     }
 }
 
-/// The workers' queue: region jobs, numbered in region order.
-type Jobs = WorkQueue<(u64, AssemblyRegion)>;
+/// The consumer of a [`run_ordered`] reader's jobs, each with its index in traversal order (0, 1,
+/// 2, ... over the whole run): HaplotypeCaller's regions ([`crate::regions::RegionSink`]), or
+/// GenotypeGVCFs' chunks of records.
+pub type Sink<'a, J> = dyn FnMut(J, u64) -> Result<(), HcError> + 'a;
+
+/// The workers' queue: jobs (HaplotypeCaller's regions), numbered in region order.
+type Jobs<J = AssemblyRegion> = WorkQueue<(u64, J)>;
 
 /// Stops the shared generator and the workers' queue when dropped, so a panic on the calling
 /// thread also wakes the reader and the workers before the scope joins them.
-struct StopOnDrop<'a> {
+struct StopOnDrop<'a, J: Send> {
     shared: &'a SharedRandom,
-    queue: &'a Jobs,
+    queue: &'a Jobs<J>,
 }
 
-impl Drop for StopOnDrop<'_> {
+impl<J: Send> Drop for StopOnDrop<'_, J> {
     fn drop(&mut self) {
         self.shared.stop();
         self.queue.stop();
@@ -506,8 +517,9 @@ enum Stop {
     Panic(Caught),
 }
 
-/// What the reader or a worker sends the calling thread, at an index in region order.
-enum Slot<R> {
+/// What the reader or a worker sends the calling thread, at an index in region order; `S` is
+/// what the traversal returns at its end (HaplotypeCaller's [`RegionRunStats`]).
+enum Slot<R, S = RegionRunStats> {
     /// A region's result from the region stage, by a worker.
     Done(Result<Waiting<R>, HcError>),
     /// A bypassed region's result, from the reader.
@@ -515,7 +527,7 @@ enum Slot<R> {
     /// A panic on the reader or a worker.
     Panicked(Caught),
     /// The end of the traversal, at the index after the last region handed out.
-    End(Result<RegionRunStats, HcError>),
+    End(Result<S, HcError>),
 }
 
 /// A result on its way to the ordered stage, with its weight (its [`ResultBytes`] and its slot):
@@ -526,17 +538,27 @@ struct Waiting<R> {
 }
 
 impl<R: ResultBytes> Waiting<R> {
-    /// What a waiting result costs the run beyond its own [`ResultBytes`]: its `(u64, Slot<R>)`
-    /// entry, first in the channel, then in the calling thread's pending map, whose B-tree nodes,
-    /// filled in region order, run about half full. So about twice the entry: 144 bytes for a
-    /// VCF result, whose 72-byte entry costs 111–137 bytes in all (measured with a counting
-    /// allocator). It makes the waiting bytes honest for the many small results of VCF mode.
-    const SLOT_OVERHEAD: usize = 2 * size_of::<(u64, Slot<R>)>();
+    /// What a waiting result costs the run beyond its own [`ResultBytes`], in a run whose
+    /// traversal returns `S`: its `(u64, Slot<R, S>)` entry, first in the channel, then in the
+    /// calling thread's pending map, whose B-tree nodes, filled in region order, run about half
+    /// full. So about twice the entry: 144 bytes for a VCF result, whose 72-byte entry costs
+    /// 111–137 bytes in all (measured with a counting allocator). It makes the waiting bytes
+    /// honest for the many small results of VCF mode.
+    const fn slot_overhead<S>() -> usize {
+        2 * size_of::<(u64, Slot<R, S>)>()
+    }
 
-    /// `result`, weighed once, on the thread that produced it.
-    fn new(result: R) -> Self {
-        let bytes = result.result_bytes() + Self::SLOT_OVERHEAD;
+    /// `result`, weighed once, on the thread that produced it, in a run whose traversal returns
+    /// `S`.
+    fn weighed<S>(result: R) -> Self {
+        let bytes = result.result_bytes() + Self::slot_overhead::<S>();
         Waiting { result, bytes }
+    }
+
+    /// `result` weighed in a HaplotypeCaller run (its traversal returns [`RegionRunStats`]).
+    #[cfg(test)]
+    fn new(result: R) -> Self {
+        Self::weighed::<RegionRunStats>(result)
     }
 }
 
@@ -703,13 +725,14 @@ impl Window {
 /// The traversal `read` on a reader thread, `work` (the region stage) on `threads` worker
 /// threads, and `ordered` (the ordered stage and the output) on the calling thread in region
 /// order, with `rng` as the run's one generator, drawn from as `mode` says (see the module
-/// documentation). Returns the traversal's statistics, the generator after the run and what the
-/// threads did.
+/// documentation). Returns what the traversal returned (HaplotypeCaller's statistics), the
+/// generator after the run and what the threads did.
 ///
-/// `read` gets the reader's [`RunRandom`] and the sink to hand regions to (it is
-/// `find_regions`); `ordered` gets each region's result with its [`RngTurn`]. `bypass` is called
-/// on the reader for each region: `Some(result)` for a region whose `work` result is known
-/// without working (it must equal what `work` would return), which then goes to `ordered`
+/// The jobs `J` are HaplotypeCaller's regions, or GenotypeGVCFs' chunks of records: the rules
+/// below, written for regions, hold for any job. `read` gets the reader's [`RunRandom`] and the
+/// sink to hand jobs to (it is `find_regions`); `ordered` gets each job's result with its
+/// [`RngTurn`]. `bypass` is called on the reader for each region: `Some(result)` for a region
+/// whose `work` result is known without working (it must equal what `work` would return), which then goes to `ordered`
 /// without a worker. `work` gets the region and the [`Helpers`] of the run's workers, with which
 /// it may share its units ([`crate::help::run_chunks`]). At most [`pool_window`] regions are
 /// with the workers, and the reader runs ahead of `ordered` as far as `window` lets it: the
@@ -721,7 +744,7 @@ impl Window {
 /// thread when its turn comes, and dropped if an earlier error ends the run first. `cancel` is
 /// polled (`Interrupted`).
 #[allow(clippy::too_many_arguments)]
-pub fn run_ordered<R, Read, Bypass, Work, Ordered>(
+pub fn run_ordered<J, S, R, Read, Bypass, Work, Ordered>(
     threads: Threads,
     cancel: &CancelFlag,
     rng: JavaRandom,
@@ -731,18 +754,20 @@ pub fn run_ordered<R, Read, Bypass, Work, Ordered>(
     bypass: Bypass,
     work: Work,
     mut ordered: Ordered,
-) -> Result<(RegionRunStats, JavaRandom, PoolStats), HcError>
+) -> Result<(S, JavaRandom, PoolStats), HcError>
 where
+    J: Send,
+    S: Send,
     R: Send + ResultBytes,
-    Read: FnOnce(&mut dyn RunRandom, &mut RegionSink<'_>) -> Result<RegionRunStats, HcError> + Send,
-    Bypass: Fn(&AssemblyRegion) -> Option<R> + Send,
-    Work: Fn(&AssemblyRegion, &Helpers<'_>) -> Result<R, HcError> + Sync,
+    Read: FnOnce(&mut dyn RunRandom, &mut Sink<'_, J>) -> Result<S, HcError> + Send,
+    Bypass: Fn(&J) -> Option<R> + Send,
+    Work: Fn(&J, &Helpers<'_>) -> Result<R, HcError> + Sync,
     Ordered: FnMut(R, RngTurn<'_>) -> Result<(), HcError>,
 {
     let pool_limit = pool_window(threads);
     let shared = SharedRandom::with_mode(rng, mode);
     let shared = &shared;
-    let queue = Jobs::new();
+    let queue = Jobs::<J>::new();
     let queue = &queue;
     let head = Head::new();
     let head = &head;
@@ -750,7 +775,7 @@ where
     // The calling thread's waits for results: how many, and how long in all.
     let (mut ordered_waits, mut ordered_wait) = (0u64, Duration::ZERO);
     let result = std::thread::scope(|scope| {
-        let (done_tx, done_rx) = mpsc::channel::<(u64, Slot<R>)>();
+        let (done_tx, done_rx) = mpsc::channel::<(u64, Slot<R, S>)>();
         // Declared last, dropped first: stops the generator and the queue before anything else
         // goes.
         let stop_on_drop = StopOnDrop { shared, queue };
@@ -760,7 +785,7 @@ where
             let handed_out = Cell::new(0u64);
             let mut handle = shared.reader(&handed_out);
             let outcome = {
-                let mut sink = |region: AssemblyRegion, index: u64| -> Result<(), HcError> {
+                let mut sink = |region: J, index: u64| -> Result<(), HcError> {
                     debug_assert_eq!(index, handed_out.get());
                     if cancel.is_cancelled() || shared.is_stopped() {
                         return Err(HcError::Interrupted);
@@ -768,7 +793,7 @@ where
                     if let Some(r) = bypass(&region) {
                         drop(region);
                         // Room in the window; the result waits from here on.
-                        let r = Waiting::new(r);
+                        let r = Waiting::weighed::<S>(r);
                         if !shared.enter_waiting(index, window, r.bytes) {
                             return Err(HcError::Interrupted);
                         }
@@ -821,7 +846,9 @@ where
                     job_done = true;
                     // A panic is handed on as the region's outcome: raised if its turn comes,
                     // dropped if the run stops before.
-                    let slot = match catch_quietly(|| work(&region, &helpers).map(Waiting::new)) {
+                    let slot = match catch_quietly(|| {
+                        work(&region, &helpers).map(Waiting::weighed::<S>)
+                    }) {
                         Ok(r) => Slot::Done(r),
                         Err(panic) => Slot::Panicked(panic),
                     };
@@ -841,7 +868,7 @@ where
         }
         drop(done_tx);
 
-        let mut pending: BTreeMap<u64, Slot<R>> = BTreeMap::new();
+        let mut pending: BTreeMap<u64, Slot<R, S>> = BTreeMap::new();
         let mut next = 0u64;
         // The reader always sends its end before it finishes, and every region before it is sent
         // by a worker first: not reached.

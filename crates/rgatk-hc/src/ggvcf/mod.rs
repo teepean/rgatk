@@ -20,4 +20,7 @@ pub mod reader;
 pub mod run;
 pub mod stage;
 
-pub use run::{run_genotype_gvcfs, GgvcfRunConfig, GgvcfRunSummary, GgvcfTuning};
+pub use run::{
+    run_genotype_gvcfs, run_genotype_gvcfs_with_hook, ChunkHook, GgvcfRunConfig, GgvcfRunSummary,
+    GgvcfTuning,
+};

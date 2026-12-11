@@ -89,12 +89,20 @@ fn header(vcf: &[u8]) -> Vec<String> {
 }
 
 /// rgatk GenotypeGVCFs writes every golden byte for byte (header and records), and fails every
-/// `fail:` case with GATK's text, leaving no output behind.
+/// `fail:` case with GATK's text, leaving no output behind: at 1, 2, 3 and 8 threads, with chunks
+/// of one record (so a deletion and the `*` it covers are in different chunks, Review Focus 1),
+/// two records and the default.
 #[test]
 fn ggvcf_matches_gatk_goldens() {
-    let written = check_ggvcf_cases(&[1], GgvcfTuning::default());
-    // the records of the 101 ok goldens
-    assert_eq!(written, 259);
+    for chunk_records in [1, 2, GgvcfTuning::default().chunk_records] {
+        let tuning = GgvcfTuning {
+            chunk_records,
+            ..GgvcfTuning::default()
+        };
+        let written = check_ggvcf_cases(&[1, 2, 3, 8], tuning);
+        // the records of the 101 ok goldens
+        assert_eq!(written, 259, "chunks of {chunk_records}");
+    }
 }
 
 #[test]

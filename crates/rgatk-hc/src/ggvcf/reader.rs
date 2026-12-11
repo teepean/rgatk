@@ -21,6 +21,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use noodles::bgzf;
+use rgatk_common::cancel::CancelFlag;
 use rgatk_common::dictionary::{validate_dictionaries, DictContig, SequenceDictionary};
 
 use super::header::{InfoType, InputHeader};
@@ -76,6 +77,8 @@ pub struct GvcfReader {
     line_number: u64,
     blocks_skipped: u64,
     buf: Vec<u8>,
+    /// Polled by [`GvcfReader::next_line`] on the lines it scans ([`GvcfReader::set_cancel`]).
+    cancel: Option<CancelFlag>,
 }
 
 impl GvcfReader {
@@ -134,6 +137,7 @@ impl GvcfReader {
             line_number: 0,
             blocks_skipped: 0,
             buf: Vec::with_capacity(256),
+            cancel: None,
         };
 
         let mut lines = Vec::new();
@@ -191,6 +195,14 @@ impl GvcfReader {
         &self.header
     }
 
+    /// From now on [`GvcfReader::next_line`] polls `cancel` every
+    /// [`rgatk_common::cancel::CHECK_INTERVAL`] lines it scans, blocks included (a whole-genome
+    /// gVCF can hold long runs of blocks between two variant lines), and returns
+    /// [`HcError::Interrupted`] once it is set.
+    pub fn set_cancel(&mut self, cancel: CancelFlag) {
+        self.cancel = Some(cancel);
+    }
+
     /// The block records skipped so far.
     pub fn blocks_skipped(&self) -> u64 {
         self.blocks_skipped
@@ -200,13 +212,21 @@ impl GvcfReader {
     /// first, blocks included: a contig the reference lacks is
     /// [`HcError::ReferenceLacksContig`] (GATK's `ReferenceContext` at that record), and one the
     /// header does not declare is [`HcError::VcfInput`]. Lines starting `#` after the header are
-    /// skipped, as htsjdk skips them.
+    /// skipped, as htsjdk skips them. With a cancel flag ([`GvcfReader::set_cancel`]) a
+    /// cancelled run is [`HcError::Interrupted`].
     pub fn next_line(&mut self) -> Result<Option<RawRecord>, HcError> {
         loop {
             if !self.read_line()? {
                 return Ok(None);
             }
             let line_number = self.line_number;
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.is_cancelled_every(line_number))
+            {
+                return Err(HcError::Interrupted);
+            }
             let (contig, start, block) = {
                 let line = std::str::from_utf8(&self.buf).map_err(|_| {
                     self.input_error(line_number, "the line is not valid UTF-8".into())
