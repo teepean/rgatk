@@ -12,6 +12,7 @@ no Java or C library dependency, using every core.
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
 | `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The real-data gate passed at 1, 2, 3 and 10 threads on 6 cases, the whole genome included (1,777,261 identical records; rgatk 3,927 s at 10 threads against GATK's 18,962 s, peak footprint 974 MiB against 4,078 MiB; timings on a shared machine): `docs/superpowers/results/2026-12-hc-threads-gate.md`. Not ported: `--flow-mode ADVANCED`. |
 | `HaplotypeCaller -ERC GVCF` (wgsextract-cli's gVCF) | **Done.** `rgatk HaplotypeCaller -ERC GVCF` (see Usage) gives GATK's GVCF: the same header (apart from `##GATKCommandLine`) and the same records, reference blocks included, at any thread count (plan 6). It covers the reference-confidence model, `<NON_REF>` genotyping and annotations, the block combiner with `-GQB` bands and `--floor-blocks`, physical phasing and the spanning-deletion queue. Checked on 89 synthetic goldens and 71.2 million real-data records, the whole genome included (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). Ploidy 1 and 2 only. |
+| `GenotypeGVCFs` (single-sample HaplotypeCaller gVCF) | **Command line done.** `rgatk GenotypeGVCFs` / `gatk GenotypeGVCFs` (see Usage) runs the plan-7 genotyper on worker threads; options follow HaplotypeCaller's classes. |
 
 What "checked against GATK" means for HaplotypeCaller so far:
 
@@ -294,6 +295,32 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   or temporary files). A failed run that writes BGZF directly to a device or FIFO with N > 1 ends
   that output without its last block and the BGZF end-of-file block. Exit codes as for
   MarkDuplicates (0, 1 runtime error, 2 usage error, 130 interrupted).
+
+## Usage (GenotypeGVCFs)
+
+Joint genotyping of one single-sample HaplotypeCaller gVCF (`-ERC GVCF`). The command line
+wgsextract-cli uses works unchanged with `gatk` a symlink to `rgatk` (or with `rgatk` in its
+place):
+
+    gatk GenotypeGVCFs --java-options -Xmx4g -R hs37d5.fa -V raw.g.vcf.gz -O out.vcf.gz --tmp-dir tmpdir
+
+- **Input**: the gVCF in `-V` (one value; a block-compressed file needs its `.tbi`, as in GATK; a
+  `gendb://` workspace, a multi-sample or sites-only gVCF are refused) and the reference with its
+  `.fai` and `.dict`. **Output**: `-O` ending in `.gz` (also `.gzip`, `.bgz`, `.bgzf`) is
+  BGZF-compressed with a `.tbi` (`--create-output-variant-index false`: none), anything else plain
+  VCF; `.bcf` is refused. The header is GATK's (the input's HaplotypeCaller lines kept, the
+  `##GVCFBlock` lines dropped) and the records equal GATK's, apart from the `##GATKCommandLine`
+  line (`--add-output-vcf-command-line false` drops it and `##source=GenotypeGVCFs`, as GATK does).
+- **Options**: GATK syntax, as for HaplotypeCaller. Implemented: `-R`, `-V`, `-O`,
+  `--create-output-variant-index`, `--add-output-vcf-command-line`, `--arguments_file`. Accepted
+  with no effect: `--tmp-dir` (must exist, as in GATK), `--verbosity`, `--QUIET`,
+  `--use-jdk-deflater`, `--use-jdk-inflater`, `--read-validation-stringency`,
+  `--seconds-between-progress-updates`. Every other GATK GenotypeGVCFs option is accepted at its
+  default value and refused by name otherwise (`-L`, `-all-sites`, `-stand-call-conf`, `-ploidy`,
+  `--dbsnp`, `-A`, ...). `rgatk GenotypeGVCFs --help` lists the options.
+- **Threads, errors, exit codes**: as for HaplotypeCaller (`--RGATK_THREADS`, left out of
+  `##GATKCommandLine`; the records are the same for any count; a failed or interrupted run leaves
+  no output; exit 0, 1 runtime error, 2 usage error, 130 interrupted).
 
 ## Known differences from GATK (MarkDuplicates)
 

@@ -1,0 +1,5 @@
+# GenotypeGVCFs arguments
+-R {REF}
+-V {GVCF}   -O {OUT}
+
+--add-output-vcf-command-line	false

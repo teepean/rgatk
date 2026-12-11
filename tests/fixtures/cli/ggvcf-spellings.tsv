@@ -1,0 +1,36 @@
+# GenotypeGVCFs command lines: scripts/oracle/make-cli-spellings.sh ggvcf runs each through the GATK
+# oracle (`gatk GenotypeGVCFs <args>`) and records its exit status and VCF in
+# tests/golden/cli/ggvcf-spellings.exit.tsv; crates/rgatk/tests/ggvcf_cli.rs runs rgatk as `gatk`.
+# case<TAB>expect<TAB>args... (one argv token per field). expect: ok (GATK runs it; rgatk's VCF
+# equals GATK's), usage (rgatk exits 2: a value it does not reproduce; GATK's own verdict is
+# recorded for the record), fail (GATK fails; rgatk fails, leaving no output), ext:<case> (an rgatk
+# extension GATK refuses; rgatk's VCF equals GATK's for <case>). Placeholders: see
+# make-cli-spellings.sh.
+base	ok	-R	{REF}	-V	{GVCF}	-O	{OUT}
+long	ok	--reference	{REF}	--variant	{GVCF}	--output	{OUT}
+single_dash_long	ok	-reference	{REF}	-variant	{GVCF}	-output	{OUT}
+double_dash_short	ok	--R	{REF}	--V	{GVCF}	--O	{OUT}
+long_equals	ext:base	--reference={REF}	--variant={GVCF}	--output={OUT}
+short_equals	ext:base	-R={REF}	-V={GVCF}	-O={OUT}
+rgatk_threads	ext:base	-R	{REF}	-V	{GVCF}	-O	{OUT}	--RGATK_THREADS	2
+legacy_syntax	fail	R={REF}	V={GVCF}	O={OUT}
+wrong_case_long	fail	--Reference	{REF}	-V	{GVCF}	-O	{OUT}
+unknown_option	fail	-R	{REF}	-V	{GVCF}	-O	{OUT}	--not-an-option	1
+positional	fail	-R	{REF}	-V	{GVCF}	-O	{OUT}	extra
+scalar_twice	fail	-R	{REF}	-V	{GVCF}	-V	{GVCF}	-O	{OUT}
+missing_output	fail	-R	{REF}	-V	{GVCF}
+missing_reference	fail	-V	{GVCF}	-O	{OUT}
+ovi_false	ok	-R	{REF}	-V	{GVCF}	-O	{OUTGZ}	-OVI	false
+no_cmdline	ok	-R	{REF}	-V	{GVCF}	-O	{OUT}	--add-output-vcf-command-line	false
+tmp_dir	ok	-R	{REF}	-V	{GVCF}	-O	{OUT}	--tmp-dir	{TMP}
+tmp_dir_missing	fail	-R	{REF}	-V	{GVCF}	-O	{OUT}	--tmp-dir	{DIR}/missing
+args_file	ok	--arguments_file	{ARGS_FILE}
+plain_input	ok	-R	{REF}	-V	{GVCF_PLAIN}	-O	{OUT}
+default_given	ok	-R	{REF}	-V	{GVCF}	-O	{OUT}	-stand-call-conf	30.0
+all_sites	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	-all-sites
+intervals	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	-L	chrA
+stand_call_conf	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	-stand-call-conf	20
+sample_ploidy	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	-ploidy	1
+dbsnp	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	--dbsnp	{DIR}/missing.vcf
+annotation	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	-A	FisherStrand
+only_output_calls_starting	usage	-R	{REF}	-V	{GVCF}	-O	{OUT}	--only-output-calls-starting-in-intervals
