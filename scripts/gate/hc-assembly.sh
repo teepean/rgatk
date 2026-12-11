@@ -106,7 +106,7 @@ elif [ "${SKIP_GATK:-}" != 0 ] && gatk_done; then
   echo "GATK: reusing $OUTDIR/gatk.{state,haplotypes.tsv,log}"
 else
   echo "GATK: running (GATK_XMX=$GATK_XMX${GATK_EXTRA:+, extra: $GATK_EXTRA})"
-  rm -f "$OUTDIR/gatk.haplotypes.tsv"
+  rm -f "${OUTDIR:?}/gatk.haplotypes.tsv"
   printf '%s\n' "$CMD_LINE" >"$OUTDIR/gatk.cmd"
   "$ROOT/scripts/lib/time-l" "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null >"$OUTDIR/gatk.log" 2>&1
   rc=$?
@@ -118,7 +118,7 @@ else
   echo "exit=$rc" >>"$OUTDIR/gatk.log"
   [ "$rc" -eq 0 ] || { echo "GATK failed (exit $rc), see $OUTDIR/gatk.log" >&2; echo "GATE FAIL"; exit 1; }
   if [ "${KEEP_BAMOUT:-}" != 1 ] && [ "$STATE_ONLY" != 1 ]; then
-    rm -f "$OUTDIR/gatk.bam" "$OUTDIR/gatk.bai" "$OUTDIR/gatk.bam.bai"
+    rm -f "${OUTDIR:?}/gatk.bam" "${OUTDIR:?}/gatk.bai" "${OUTDIR:?}/gatk.bam.bai"
   fi
 fi
 
@@ -174,7 +174,7 @@ else
   flatten "$a" >"$OUTDIR/gatk.state.flat"
   flatten "$b" >"$OUTDIR/rgatk.state.flat"
   nd="$(diff "$OUTDIR/gatk.state.flat" "$OUTDIR/rgatk.state.flat" | grep -c '^<')"
-  rm -f "$OUTDIR/gatk.state.flat" "$OUTDIR/rgatk.state.flat"
+  rm -f "${OUTDIR:?}/gatk.state.flat" "${OUTDIR:?}/rgatk.state.flat"
   echo "state: DIFFER at line $d$ended; first differing region: $span; differing regions: $nd of GATK's"
 fi
 a="$OUTDIR/gatk.haplotypes.tsv" b="$OUTDIR/rgatk.haplotypes.tsv"
