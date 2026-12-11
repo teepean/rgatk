@@ -10,8 +10,8 @@ mod common;
 
 use common::{fixture, Fnv64, XorShift64, SEED};
 use rgatk_hc::pairhmm::{
-    compute_likelihoods, match_to_match_prob, qual_to_error_prob, qual_to_prob, HmmRead, PairHmm,
-    INITIAL_CONDITION, INITIAL_CONDITION_LOG10,
+    available_levels, compute_likelihoods, compute_likelihoods_at, match_to_match_prob,
+    qual_to_error_prob, qual_to_prob, HmmRead, PairHmm, INITIAL_CONDITION, INITIAL_CONDITION_LOG10,
 };
 use rgatk_hc::HcError;
 use rgatk_java::jmath;
@@ -560,4 +560,58 @@ fn batch_panics_on_a_wrong_out_length() {
     let haps = reg.hap_refs();
     let mut out = vec![0.0; reg.reads.len() * haps.len() + 1];
     let _ = compute_likelihoods(&mut PairHmm::new(), &haps, &reg.reads, &mut out);
+}
+
+/// One pair through `compute_likelihoods_at` (one read, one haplotype per call).
+fn run_at(level: rgatk_hc::pairhmm::Level, hmm: &mut PairHmm, c: &Case) -> Result<f64, HcError> {
+    let read = HmmRead {
+        bases: c.read.clone(),
+        quals: c.q.clone(),
+        ins_gop: c.ins.clone(),
+        del_gop: c.del.clone(),
+        gcp: c.gcp.clone(),
+    };
+    let mut out = [0.0];
+    compute_likelihoods_at(level, hmm, &[&c.hap], std::slice::from_ref(&read), &mut out)?;
+    Ok(out[0])
+}
+
+#[test]
+fn probe_and_digest_at_every_level() {
+    let d = digests();
+    let (n, want) = d["pairhmm"].clone();
+    let (n_inf, _) = d["pairhmm_neginf"].clone();
+    for &level in available_levels() {
+        let mut hmm = PairHmm::new();
+        let mut cases = 0;
+        for f in probe() {
+            if f[0] != "case" {
+                continue;
+            }
+            let c = Case {
+                hap: f[1].as_bytes().to_vec(),
+                read: f[2].as_bytes().to_vec(),
+                q: hex_bytes(&f[3]),
+                ins: hex_bytes(&f[4]),
+                del: hex_bytes(&f[5]),
+                gcp: vec![10u8; f[2].len()],
+            };
+            let res = run_at(level, &mut hmm, &c).unwrap();
+            assert!(same(res, hexf(&f[7])), "{level:?} probe case {cases}");
+            cases += 1;
+        }
+        assert_eq!(cases, 400);
+
+        let mut g = XorShift64::new(SEED);
+        let mut fnv = Fnv64::new();
+        let mut neg_inf = 0;
+        for _ in 0..n {
+            let r = run_at(level, &mut hmm, &gen_case(&mut g)).unwrap();
+            neg_inf += usize::from(r == f64::NEG_INFINITY);
+            fnv.f64(r);
+        }
+        assert_eq!(neg_inf, n_inf, "{level:?}");
+        assert_eq!(format!("{:016x}", fnv.finish()), want, "{level:?} digest");
+    }
+    common::report_levels("PairHMM probe and GATK digest");
 }

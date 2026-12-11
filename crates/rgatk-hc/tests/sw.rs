@@ -12,8 +12,9 @@ use rgatk_hc::cigar_utils::{
     calculate_cigar, get_bases_covering_ref_interval, left_align_indels, trim_cigar_by_bases,
     trim_cigar_by_reference,
 };
+use rgatk_hc::pairhmm::available_levels;
 use rgatk_hc::sw::{
-    align, SwOverhang, SwParameters, ALIGNMENT_TO_BEST_HAPLOTYPE, NEW_SW_PARAMETERS,
+    align, align_at, SwOverhang, SwParameters, ALIGNMENT_TO_BEST_HAPLOTYPE, NEW_SW_PARAMETERS,
     ORIGINAL_DEFAULT, STANDARD_NGS,
 };
 
@@ -1067,12 +1068,24 @@ fn explicit_values_match_gatk() {
                 let ps: usize = f[1].parse().unwrap();
                 let oh: usize = f[2].parse().unwrap();
                 let (r, a) = (f[3].as_bytes(), f[4].as_bytes());
-                let got = match align(r, a, &PARAMS[ps], OVERHANGS[oh]) {
-                    Ok(x) => format!("{}\t{}", x.offset, cigar_string(&x.cigar)),
-                    Err(_) => "EXC".to_string(),
-                };
-                (f[5..].join("\t"), got)
+                let want = f[5..].join("\t");
+                // every matrix kernel this CPU has; the first that differs is reported
+                let mut got = String::new();
+                for &level in available_levels() {
+                    got = match align_at(level, r, a, &PARAMS[ps], OVERHANGS[oh]) {
+                        Ok(x) => format!("{}\t{}", x.offset, cigar_string(&x.cigar)),
+                        Err(_) => "EXC".to_string(),
+                    };
+                    if got != want {
+                        got = format!("{level:?}: {got}");
+                        break;
+                    }
+                }
+                (want, got)
             }
+            // `calculate_cigar` (cigar_utils.rs) aligns through `align`, so only at the default
+            // level; its alignments are covered at every level by the `sw` rows above, the
+            // digests and tests/sw_lanes.rs
             "calcCigar" => {
                 let oh: usize = f[1].parse().unwrap();
                 let got = match calculate_cigar(
@@ -1140,6 +1153,31 @@ fn sw_digest_matches_gatk() {
         }
     }
     assert_eq!(format!("{:016x}", d.finish()), want);
+}
+
+/// The `sw` digest through every matrix kernel this CPU has (`align` uses the best one). The
+/// `calculate_cigar` digest below goes through `align`, so only the default level.
+#[test]
+fn sw_digest_at_every_level() {
+    let (n, want) = digests()["sw"].clone();
+    for &level in available_levels() {
+        let mut g = XorShift64::new(SEED);
+        let mut d = Fnv64::new();
+        for _ in 0..n {
+            let (r, a) = gen_pair(&mut g, 400);
+            let ps = rnd(&mut g, 3) as usize;
+            let oh = rnd(&mut g, 4) as usize;
+            match align_at(level, &r, &a, &PARAMS[ps], OVERHANGS[oh]) {
+                Ok(x) => {
+                    d.i64(x.offset as i64);
+                    fold_cigar(&mut d, &x.cigar);
+                }
+                Err(_) => d.i64(EXC_BITS),
+            }
+        }
+        assert_eq!(format!("{:016x}", d.finish()), want, "{level:?}");
+    }
+    common::report_levels("Smith-Waterman GATK digest");
 }
 
 #[test]
