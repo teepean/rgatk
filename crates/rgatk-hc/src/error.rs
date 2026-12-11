@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, FeatureDataSource.java, ReferenceContext.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java, Event.java, QualityUtils.java and IntToDoubleFunctionCache.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, FeatureDataSource.java, ReferenceContext.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java, Event.java, QualityUtils.java, IntToDoubleFunctionCache.java, FlowBasedReadUtils.java and SamplePartitioner.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The BadArgument message reproduces Barclay 5.0.0 CommandLineException.BadArgumentValue (Copyright Broad Institute; BSD 3-Clause, see NOTICE).
 // The VcfInput message follows htsjdk 4.2.0 AbstractVCFCodec.java generateException (MIT licence, Copyright (c) The Broad Institute).
 // The GvcfMerge messages reproduce GATK 4.6.2.0 AlleleSubsettingUtils.java, RMSMappingQuality.java and UserException.java (Apache License 2.0, as above).
@@ -120,6 +120,12 @@ pub enum HcError {
     /// (`GATKVariantContextUtils.simpleMerge`, `determineReferenceAllele`), message reproduced.
     #[error("{0}")]
     Variant(String),
+    /// A GATK failure of `--flow-mode ADVANCED` on its flow inputs (the read groups' `PL`, `FO`
+    /// and `mc`, the reads' flow tags), raised where GATK raises it; the text contains GATK's
+    /// message (`FlowBasedReadUtils.ReadGroupInfo`'s `RuntimeException`, `Integer.parseInt`'s
+    /// `NumberFormatException`, `SamplePartitioner`'s `IllegalStateException`).
+    #[error("{0}")]
+    Flow(String),
     /// The run was cancelled (Ctrl-C / SIGTERM, `rgatk_common::cancel`), or a thread of the run
     /// was told to stop because an earlier error or panic ended it (that error is the one
     /// returned).

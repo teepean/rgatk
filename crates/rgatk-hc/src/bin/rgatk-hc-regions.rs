@@ -1,7 +1,8 @@
-//! rgatk-hc-regions: developer tool running HaplotypeCaller's stages (normal mode).
+//! rgatk-hc-regions: developer tool running HaplotypeCaller's stages.
 //!
 //! rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] [-L interval]...
 //!     [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] [--threads N]
+//!     [--flow-mode ADVANCED]
 //!     [--assembly-region-out regions.igv] [--region-reads-out regions.tsv]
 //!     [--downsample-events-out events.tsv] [--debug-assembly-region-state FILE]
 //!     [--haplotypes-out haplotypes.tsv]
@@ -35,6 +36,11 @@
 //! `--assembly-region-out`, `--region-reads-out`, `--debug-assembly-region-state` and
 //! `--haplotypes-out` are written in region order on one thread only: with `--threads` above 1
 //! they are an error.
+//!
+//! `--flow-mode ADVANCED` (no other value is accepted) runs the front end as HaplotypeCaller's
+//! flow mode does with none of the mode's options given (`FlowConfig::ADVANCED`): reads of
+//! mapping quality 1 and above pass the filters, and `isActive` counts bases of quality 1 and
+//! above. Flow-mode calling is not ported yet, so with `-O` it is an error.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -47,12 +53,13 @@ use rgatk_common::reference;
 use rgatk_common::threads::Threads;
 use rgatk_hc::assembly_out::AssemblyWriter;
 use rgatk_hc::call_region::AnnotationOptions;
-use rgatk_hc::chunked::{find_regions_chunked, FrontEnd};
+use rgatk_hc::chunked::{find_regions_chunked_in, FrontEnd};
+use rgatk_hc::flow::{EngineMode, FlowConfig};
 use rgatk_hc::par::{self, RngMode};
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
 use rgatk_hc::run::{report_chunks, run_haplotype_caller, run_with_observer, HcRunConfig, Tuning};
 use rgatk_hc::{
-    find_regions, parse_intervals, whole_contigs_in_reads_order, AssemblyRegion, HcError,
+    find_regions_in, parse_intervals, whole_contigs_in_reads_order_in, AssemblyRegion, HcError,
     ReadSource, ReaderHooks,
 };
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
@@ -61,7 +68,7 @@ const USAGE: &str = "usage: rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-in
 [-L interval]... [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] [--threads N] \
 [--assembly-region-out regions.igv] \
 [--region-reads-out regions.tsv] [--downsample-events-out events.tsv] \
-[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv]\n\
+[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv] [--flow-mode ADVANCED]\n\
 without -O, --threads above 1 runs the front end alone on that many threads";
 
 #[derive(Default)]
@@ -79,6 +86,8 @@ struct Args {
     vcf_out: Option<PathBuf>,
     exclude_qd: bool,
     threads: usize,
+    /// `--flow-mode ADVANCED`.
+    flow: Option<FlowConfig>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -122,12 +131,24 @@ fn parse_args() -> Result<Args, String> {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| format!("--threads: not a positive number: {v}"))?;
             }
+            "--flow-mode" => {
+                let v = value()?;
+                if v != "ADVANCED" {
+                    return Err(format!("--flow-mode: only ADVANCED is accepted, not {v}"));
+                }
+                args.flow = Some(FlowConfig::ADVANCED);
+            }
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
     if args.reference.is_none() || args.input.is_none() {
         return Err(USAGE.to_string());
+    }
+    if args.flow.is_some() && args.vcf_out.is_some() {
+        return Err(
+            "--flow-mode ADVANCED with -O: flow-mode calling is not ported yet".to_string(),
+        );
     }
     let debug_outputs = args.igv_out.is_some()
         || args.reads_out.is_some()
@@ -153,6 +174,7 @@ fn create(path: &PathBuf) -> Result<BufWriter<File>, HcError> {
 }
 
 fn run(args: Args) -> Result<(), HcError> {
+    let mode = EngineMode::of(args.flow);
     let ref_path = args.reference.clone().expect("checked");
     let input = args.input.clone().expect("checked");
     let reference = reference::open_gatk(&ref_path)?;
@@ -212,7 +234,7 @@ fn run(args: Args) -> Result<(), HcError> {
                 cancel: CancelFlag::new(),
                 gvcf: None,
                 tuning: Tuning::default(),
-                flow: None,
+                flow: args.flow,
             };
             let summary = if debug_outputs {
                 run_with_observer(&config, &mut observe)?
@@ -229,7 +251,7 @@ fn run(args: Args) -> Result<(), HcError> {
         None => {
             let mut source = ReadSource::open(&input, args.read_index.as_deref(), &reference)?;
             let intervals = if args.intervals.is_empty() {
-                whole_contigs_in_reads_order(&mut source, &reference)?
+                whole_contigs_in_reads_order_in(&mut source, &reference, &mode)?
             } else {
                 parse_intervals(&args.intervals, &reference.dictionary())?
             };
@@ -246,11 +268,12 @@ fn run(args: Args) -> Result<(), HcError> {
                     RngMode::Barrier,
                     tuning.window,
                     |rng, sink, side| {
-                        find_regions_chunked(
+                        find_regions_chunked_in(
                             &mut source,
                             &reference,
                             &intervals,
                             args.sample_ploidy,
+                            &mode,
                             rng,
                             sink,
                             &FrontEnd {
@@ -268,11 +291,12 @@ fn run(args: Args) -> Result<(), HcError> {
                 report_chunks(&chunks);
                 stats
             } else {
-                find_regions(
+                find_regions_in(
                     &mut source,
                     &reference,
                     &intervals,
                     args.sample_ploidy,
+                    &mode,
                     &mut rng,
                     &mut |region, _| observe(&region, &header),
                 )?

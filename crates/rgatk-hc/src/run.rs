@@ -49,8 +49,8 @@ use crate::call_region::{
     call_region_with, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext,
     VcfCaller,
 };
-use crate::chunked::{find_regions_chunked, ChunkStats, Chunking, FrontEnd};
-use crate::flow::FlowConfig;
+use crate::chunked::{find_regions_chunked_in, ChunkStats, Chunking, FrontEnd};
+use crate::flow::{EngineMode, FlowConfig};
 use crate::gvcf::output::GvcfCaller;
 use crate::gvcf::region::{
     call_region_gvcf_with, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY,
@@ -61,8 +61,8 @@ use crate::par::PoolStats;
 use crate::read_likelihood_engine::LikelihoodSplit;
 use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
 use crate::{
-    find_regions, par, parse_intervals, whole_contigs_in_reads_order, DownsampleEvent, HcError,
-    ReadSource,
+    find_regions_in, par, parse_intervals, whole_contigs_in_reads_order_in, DownsampleEvent,
+    HcError, ReadSource,
 };
 
 /// What a HaplotypeCaller run reads, writes and how.
@@ -98,7 +98,8 @@ pub struct HcRunConfig {
     pub gvcf: Option<GvcfOptions>,
     /// How the threads share the work; no effect on the output.
     pub tuning: Tuning,
-    /// `--flow-mode ADVANCED` with its resolved values; `None` is normal mode.
+    /// `--flow-mode ADVANCED` with its resolved values; `None` is normal mode. The front end
+    /// (read filters, `isActive`) follows it, on one thread and on several.
     pub flow: Option<FlowConfig>,
 }
 
@@ -321,11 +322,12 @@ fn run(
             par::RngMode::Barrier,
             config.tuning.window,
             |rng, sink, side| {
-                find_regions_chunked(
+                find_regions_chunked_in(
                     &mut source,
                     &reference,
                     &intervals,
                     ploidy,
+                    &EngineMode::of(config.flow),
                     rng,
                     sink,
                     &FrontEnd {
@@ -375,7 +377,7 @@ fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
     let reference = reference::open_gatk(&config.reference)?;
     let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
     let intervals = if config.intervals.is_empty() {
-        whole_contigs_in_reads_order(&mut source, &reference)?
+        whole_contigs_in_reads_order_in(&mut source, &reference, &EngineMode::of(config.flow))?
     } else {
         parse_intervals(&config.intervals, &reference.dictionary())?
     };
@@ -428,11 +430,12 @@ fn serial<R>(
     stage: &dyn Fn(&AssemblyRegion, &Helpers<'_>) -> Result<R, HcError>,
     ordered: &mut dyn FnMut(R) -> Result<(), HcError>,
 ) -> Result<RegionRunStats, HcError> {
-    find_regions(
+    find_regions_in(
         source,
         reference,
         intervals,
         config.ploidy,
+        &EngineMode::of(config.flow),
         rng,
         &mut |region, _index| {
             if config.cancel.is_cancelled() {
@@ -546,11 +549,12 @@ fn run_gvcf(
             par::RngMode::ReaderOnly,
             config.tuning.window,
             |rng, sink, side| {
-                find_regions_chunked(
+                find_regions_chunked_in(
                     &mut source,
                     &reference,
                     &intervals,
                     ploidy,
+                    &EngineMode::of(config.flow),
                     rng,
                     sink,
                     &FrontEnd {

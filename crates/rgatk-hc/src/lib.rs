@@ -56,15 +56,15 @@ pub mod vcf_out;
 pub use activity::{is_active, ActivityKind, ActivityState};
 pub use downsample::{DownsampleEvent, PositionalDownsampler};
 pub use error::HcError;
-pub use filters::{failing_hc_filter, passes_hc_filters, HcReadFilter};
+pub use filters::{failing_hc_filter, failing_hc_filter_in, passes_hc_filters, HcReadFilter};
 pub use ggvcf::{run_genotype_gvcfs, GgvcfRunConfig, GgvcfRunSummary, GgvcfTuning};
 pub use intervals::{padded, parse_intervals, whole_contigs, Interval};
 pub use pileup::{LocusIterator, LocusPoll, PileupElement};
 pub use profile::{BandPassActivityProfile, RegionSpan};
 pub use reads::{iupac_transform, CigarOp, HcRead, ReadSource};
 pub use regions::{
-    find_regions, whole_contigs_in_reads_order, AssemblyRegion, CellRandom, RegionRunStats,
-    RegionSink, RunRandom,
+    find_regions, find_regions_in, whole_contigs_in_reads_order, whole_contigs_in_reads_order_in,
+    AssemblyRegion, CellRandom, RegionRunStats, RegionSink, RunRandom,
 };
 #[doc(hidden)]
 pub use regions::{find_regions_traced, ReaderHooks, TraceEvent};

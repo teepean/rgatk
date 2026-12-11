@@ -9,7 +9,8 @@
 //! `IUPACReadTransformer(strict = true)` (`HaplotypeCallerEngine.makeStandardHCReadTransformer`).
 //!
 //! The caller applies, in GATK's order: `iupac_transform` to every queried read (filtered or
-//! not), then `filters::passes_hc_filters`, then the `downsample::PositionalDownsampler`.
+//! not), then `filters::failing_hc_filter_in` (the mode's mapping-quality minimum), then the
+//! `downsample::PositionalDownsampler`.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -154,6 +155,12 @@ impl ReadSource {
     /// error (oracle cases bam_extra, bam_extra_reads, bam_extra_mq0). The BAM index answers "none"
     /// without decoding when it has no chunk for the contig.
     pub fn has_filtered_reads(&mut self, id: usize) -> Result<bool, HcError> {
+        self.has_filtered_reads_in(id, crate::filters::HC_MIN_MAPPING_QUALITY)
+    }
+
+    /// [`ReadSource::has_filtered_reads`] with the mapping-quality filter's minimum at `min_mq`
+    /// ([`crate::failing_hc_filter_in`]).
+    pub fn has_filtered_reads_in(&mut self, id: usize, min_mq: u8) -> Result<bool, HcError> {
         if let Source::Bam { index, .. } = &self.source {
             let chunks = index.query(id, noodles::core::region::Interval::from(..));
             if chunks.is_ok_and(|c| c.is_empty()) {
@@ -170,7 +177,7 @@ impl ReadSource {
         for read in self.query_reads_contig(id, &whole)? {
             let mut read = read?;
             crate::iupac_transform(&mut read)?;
-            if crate::passes_hc_filters(&read, &header) {
+            if crate::failing_hc_filter_in(&read, &header, min_mq).is_none() {
                 return Ok(true);
             }
         }

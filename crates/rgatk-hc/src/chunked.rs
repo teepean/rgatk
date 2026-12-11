@@ -67,7 +67,10 @@ use std::time::{Duration, Instant};
 
 use rgatk_common::reference::Reference;
 
-use crate::activity_chunk::{chunk_job, ActivityChunk, ChunkOutcome, ChunkSlot, PositionActivity};
+use crate::activity_chunk::{
+    chunk_job_with_mbq, ActivityChunk, ChunkOutcome, ChunkSlot, PositionActivity,
+};
+use crate::flow::EngineMode;
 use crate::par::{RngMode, SideJobs};
 use crate::read_front::{Phase, Point, ReadFront};
 use crate::regions::{
@@ -75,7 +78,7 @@ use crate::regions::{
     TraceEvent, ASSEMBLY_REGION_PADDING,
 };
 use crate::{
-    iupac_transform, padded, passes_hc_filters, DownsampleEvent, HcError, HcRead, Interval,
+    failing_hc_filter_in, iupac_transform, padded, DownsampleEvent, HcError, HcRead, Interval,
     ReadSource,
 };
 
@@ -147,12 +150,43 @@ pub struct ChunkStats {
 /// ([`ReaderHooks::contig_len_cap`]); in [`RngMode::Barrier`] its trace receives a
 /// [`TraceEvent::Draw`] for each start group's first drawing submit, as the sequential reader's
 /// does (no other event).
+///
+/// This is normal mode: [`find_regions_chunked_in`] with [`EngineMode::Normal`].
 #[allow(clippy::too_many_arguments)]
 pub fn find_regions_chunked(
     source: &mut ReadSource,
     reference: &Reference,
     intervals: &[Interval],
     sample_ploidy: usize,
+    rng: &mut dyn RunRandom,
+    sink: &mut RegionSink<'_>,
+    front: &FrontEnd<'_>,
+    hooks: &mut ReaderHooks<'_>,
+) -> Result<(RegionRunStats, ChunkStats), HcError> {
+    find_regions_chunked_in(
+        source,
+        reference,
+        intervals,
+        sample_ploidy,
+        &EngineMode::Normal,
+        rng,
+        sink,
+        front,
+        hooks,
+    )
+}
+
+/// [`find_regions_chunked`] under `mode`, as [`crate::regions::find_regions_in`] is
+/// [`find_regions`](crate::find_regions) under it: the reader's filters keep reads of mapping
+/// quality at least `mode.read_filter_min_mq()`, and every chunk job computes `isActive` with
+/// `mode.min_base_quality()`.
+#[allow(clippy::too_many_arguments)]
+pub fn find_regions_chunked_in(
+    source: &mut ReadSource,
+    reference: &Reference,
+    intervals: &[Interval],
+    sample_ploidy: usize,
+    mode: &EngineMode,
     rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
     front: &FrontEnd<'_>,
@@ -195,13 +229,15 @@ pub fn find_regions_chunked(
                 None => None,
             },
             hooks.contig_len_cap,
+            mode,
         )?;
     }
     Ok((stats, chunk_stats))
 }
 
 /// One shard: the setup in `run_shard`'s order (contig check, contig length, intervals,
-/// reference, query), then the reader loop (module documentation).
+/// reference, query), then the reader loop (module documentation). `engine` gives the filters'
+/// mapping-quality minimum and the chunk jobs' base-quality minimum.
 #[allow(clippy::too_many_arguments)]
 fn run_shard_chunked(
     source: &mut ReadSource,
@@ -218,7 +254,9 @@ fn run_shard_chunked(
     mode: RngMode,
     trace: Option<&mut (dyn FnMut(TraceEvent) + Send + '_)>,
     contig_len_cap: Option<usize>,
+    engine: &EngineMode,
 ) -> Result<(), HcError> {
+    let (min_mq, mbq) = (engine.read_filter_min_mq(), engine.min_base_quality());
     let contig = shard[0].contig;
     let header = source.header().clone();
     let reads_id = source
@@ -240,7 +278,9 @@ fn run_shard_chunked(
         Err(e) => Some(Err(e)),
         Ok(mut read) => match iupac_transform(&mut read) {
             Err(e) => Some(Err(e)),
-            Ok(()) => passes_hc_filters(&read, &header).then_some(Ok(read)),
+            Ok(()) => failing_hc_filter_in(&read, &header, min_mq)
+                .is_none()
+                .then_some(Ok(read)),
         },
     });
     let first = intervals[0].start;
@@ -260,6 +300,7 @@ fn run_shard_chunked(
         ref_len,
         name,
         ploidy: sample_ploidy,
+        mbq,
         side,
         chunking,
         mode,
@@ -318,6 +359,8 @@ struct ShardReader<'s, 'r, 't> {
     ref_len: usize,
     name: &'r str,
     ploidy: usize,
+    /// `isActive`'s `--min-base-quality-score`, which every chunk job carries.
+    mbq: u8,
     side: SideJobs<'r>,
     chunking: Chunking,
     /// Who draws: in [`RngMode::Barrier`] the cutter catches up before a draw.
@@ -552,13 +595,16 @@ impl ShardReader<'_, '_, '_> {
         for read in keep.into_iter().rev() {
             self.live.push_front(read);
         }
-        let (job, slot) = chunk_job(ActivityChunk {
-            start: a,
-            end: b - 1,
-            reads,
-            contig_ref: Arc::clone(&self.contig_ref),
-            ploidy: self.ploidy,
-        });
+        let (job, slot) = chunk_job_with_mbq(
+            ActivityChunk {
+                start: a,
+                end: b - 1,
+                reads,
+                contig_ref: Arc::clone(&self.contig_ref),
+                ploidy: self.ploidy,
+            },
+            self.mbq,
+        );
         // A push refused (the run stopped) leaves `Dropped` in the slot, seen when it is taken.
         self.side.push(job);
         self.inflight.push_back(InFlight { start: a, slot });

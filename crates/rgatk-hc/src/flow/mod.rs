@@ -13,6 +13,8 @@
 //! each hidden one at the mode's value only (`rgatk::hc_options::HC_MODES`). So the visible ones
 //! that can differ are the fields of [`FlowConfig`]; the others are the constants below.
 
+pub mod read_group;
+
 /// `--dynamic-read-disqualification-threshold` under the mode (GATK's default is 1.0).
 pub const DYNAMIC_DISQUALIFICATION_THRESHOLD: f64 = 10.0;
 
