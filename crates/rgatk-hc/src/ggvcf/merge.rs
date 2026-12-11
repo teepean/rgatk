@@ -27,9 +27,6 @@ pub const DEPTH_KEY: &str = "DP";
 /// ECNTH.
 const STALE_KEYS: [&str; 8] = ["AC", "AF", "AN", "MLEAC", "MLEAF", "END", "ECNT", "ECNTH"];
 
-/// `GATKVCFConstants.SPANNING_DELETION_SYMBOLIC_ALLELE_DEPRECATED`.
-const SPAN_DEL_SYMBOLIC_DEPRECATED: &[u8] = b"<*:DEL>";
-
 fn merge_err(msg: impl Into<String>) -> HcError {
     HcError::GvcfMerge(msg.into())
 }
@@ -88,9 +85,7 @@ fn target_alleles(alleles: &[Allele]) -> Vec<Allele> {
             out.push(a.clone());
         }
     }
-    let saw_spanning_deletion = alleles
-        .iter()
-        .any(|a| a.is_span_del() || (!a.is_ref && a.bases == SPAN_DEL_SYMBOLIC_DEPRECATED));
+    let saw_spanning_deletion = alleles.iter().any(Allele::is_spanning_deletion);
     if saw_spanning_deletion && t == VcType::Mixed && !out.contains(&Allele::span_del()) {
         out.push(Allele::span_del());
     }
@@ -188,8 +183,9 @@ fn merge_genotype(
 /// genotype's `getBestDepthValue` (`MIN_DP`, else DP, else 0).
 fn vc_depth(info: &[(String, InfoText)], g: &Genotype) -> Result<i32, HcError> {
     match info.iter().find(|(k, _)| k == DEPTH_KEY).map(|(_, v)| v) {
-        // htsjdk's missing value (`DP=` or a bare `DP` of a non-Flag key): the default 0
-        Some(InfoText::Value(v)) if v == "." => Ok(0),
+        // htsjdk's shared missing-value constant (`DP=` or a bare `DP` of a non-Flag key) is the
+        // default 0; a literal `DP=.` is parsed by `Integer.parseInt` and fails
+        Some(InfoText::Missing) => Ok(0),
         Some(InfoText::Value(v)) => parse_int(v).ok_or_else(|| {
             merge_err(format!(
                 "INFO DP value {v} is not an integer (GATK: NumberFormatException: For input \
@@ -226,6 +222,7 @@ fn parse_numeric(header: &InputHeader, key: &str, text: &str) -> Option<Num> {
 /// htsjdk's attribute object's `toString()`: a value as is, a list as `[a, b]`, a flag `true`.
 fn info_to_string(v: &InfoText) -> String {
     match v {
+        InfoText::Missing => ".".to_owned(),
         InfoText::Value(s) => s.clone(),
         InfoText::List(l) => format!("[{}]", l.join(", ")),
         InfoText::Flag => "true".to_owned(),

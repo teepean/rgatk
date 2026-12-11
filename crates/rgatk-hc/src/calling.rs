@@ -598,7 +598,7 @@ pub fn calculate_genotypes_vc(
         let is_non_ref_which_is_lone_alt_allele =
             alternative_allele_count == 1 && allele.is_non_ref();
         let is_plausible = af.passes_threshold(i - 1, threshold);
-        let is_spurious_spanning_deletion = allele.is_span_del()
+        let is_spurious_spanning_deletion = allele.is_spanning_deletion()
             && !upstream_deletions.is_vc_covered_by_deletion(vc.contig, vc.start);
         let to_output =
             (is_plausible || mode.force_keep_allele(allele) || is_non_ref_which_is_lone_alt_allele)

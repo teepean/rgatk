@@ -43,9 +43,13 @@ pub struct RawRecord {
 }
 
 /// An INFO value as htsjdk decodes it: one value is a `String`, a comma list a `List<String>`,
-/// a bare key of a Flag (or undeclared) key `true`.
+/// a bare key of a Flag (or undeclared) key `true`. `k=` and a bare key of a declared non-Flag
+/// key are htsjdk's shared missing-value constant ([`InfoText::Missing`]), which reads as text
+/// `.` but is not an ordinary string: `getAttributeAsInt` gives it the default, where a literal
+/// `.` ([`InfoText::Value`]) is parsed and fails.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InfoText {
+    Missing,
     Value(String),
     List(Vec<String>),
     Flag,
@@ -99,6 +103,7 @@ impl GvcfReader {
         reference: &[(String, u64)],
         decompress_threads: usize,
     ) -> Result<GvcfReader, HcError> {
+        assert_file_is_readable(path)?;
         if has_block_compressed_extension(path) {
             let mut tbi = path.as_os_str().to_owned();
             tbi.push(".tbi");
@@ -447,7 +452,7 @@ fn parse_info(field: &str, header: &InputHeader) -> Result<Vec<(String, InfoText
                 let value = if value.contains(',') {
                     InfoText::List(value.split(',').map(str::to_owned).collect())
                 } else if value.is_empty() {
-                    InfoText::Value(".".to_owned())
+                    InfoText::Missing
                 } else if value == "0" && is_flag(key) {
                     continue;
                 } else {
@@ -456,7 +461,7 @@ fn parse_info(field: &str, header: &InputHeader) -> Result<Vec<(String, InfoText
                 (key, value)
             }
             None => match header.info_types.get(item) {
-                Some(t) if *t != InfoType::Flag => (item, InfoText::Value(".".to_owned())),
+                Some(t) if *t != InfoType::Flag => (item, InfoText::Missing),
                 _ => (item, InfoText::Flag),
             },
         };
@@ -551,4 +556,27 @@ fn parse_genotype(format: &str, sample: &str, n_alleles: usize) -> Result<Genoty
         }
     }
     Ok(g)
+}
+
+/// `IOUtils.assertFileIsReadable(Path)`: exists, is a regular file, is readable; the message
+/// carries the absolute path as a `file:` URI (`Path.toAbsolutePath().toUri()`).
+fn assert_file_is_readable(path: &Path) -> Result<(), HcError> {
+    let fail = |reason: &'static str| {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let text = abs.to_string_lossy().replace('\\', "/").replace(' ', "%20");
+        let uri = if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        };
+        HcError::CouldNotReadInputFile { uri, reason }
+    };
+    let meta = std::fs::metadata(path).map_err(|_| fail("It doesn't exist."))?;
+    if !meta.is_file() {
+        return Err(fail("It isn't a regular file"));
+    }
+    if File::open(path).is_err() {
+        return Err(fail("It is not readable, check the file permissions"));
+    }
+    Ok(())
 }

@@ -17,7 +17,7 @@
 //! order.
 
 use super::annotate::annotate_and_clean;
-use super::genotype::{has_span_del, is_spanning_deletion, passes_gate_one, regenotype, Genotyped};
+use super::genotype::{has_span_del, passes_gate_one, regenotype, Genotyped};
 use super::header::InputHeader;
 use super::merge::merge_record;
 use super::reader::{decode_record, RawRecord};
@@ -235,5 +235,5 @@ impl OrderedStage {
 /// `GATKVariantContextUtils.isSpanningDeletionOnly`: exactly one alternate allele, and it is a
 /// spanning deletion.
 fn is_spanning_deletion_only(vc: &VariantContext) -> bool {
-    vc.alleles.len() == 2 && is_spanning_deletion(&vc.alleles[1])
+    vc.alleles.len() == 2 && vc.alleles[1].is_spanning_deletion()
 }

@@ -491,8 +491,18 @@ fn spellings_match_gatk() {
         let problem = match c.expect.as_str() {
             "ok" if oracle_exit != 0 => Some(format!("oracle exited {oracle_exit}")),
             "ok" if code != Some(0) => Some(format!("rgatk exited {code:?}: {}", stderr(&o))),
-            "ok" => (case_md5(dir.path()) != oracle_md5)
-                .then(|| "VCF differs from the oracle's".to_string()),
+            "ok" => {
+                let ovi_false = c.tokens.windows(2).any(|w| {
+                    matches!(w[0].as_str(), "-OVI" | "--create-output-variant-index")
+                        && w[1] == "false"
+                });
+                if ovi_false && dir.path().join("out.vcf.gz.tbi").exists() {
+                    Some("a .tbi was written with -OVI false".to_string())
+                } else {
+                    (case_md5(dir.path()) != oracle_md5)
+                        .then(|| "VCF differs from the oracle's".to_string())
+                }
+            }
             "usage" => (code != Some(2))
                 .then(|| format!("rgatk must exit 2, exited {code:?}: {}", stderr(&o))),
             "fail" if oracle_exit == 0 => Some("the oracle ran it".to_string()),

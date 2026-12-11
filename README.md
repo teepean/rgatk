@@ -331,6 +331,17 @@ place):
   `##GATKCommandLine`; the records are the same for any count; a failed or interrupted run leaves
   no output; exit 0, 1 runtime error, 2 usage error, 130 interrupted).
 
+## Known differences from GATK (GenotypeGVCFs)
+
+- When a record's contig is missing from the reference, GATK leaves a partial output file (the
+  records before it); rgatk leaves none.
+- Records past the end of their contig, and non-IUPAC reference bases within 10 bases of a
+  record, are not checked (GATK fails on the latter).
+- Block (`<NON_REF>`-only) lines are never decoded, so a malformed block line passes.
+- FORMAT and GT rules stricter than htsjdk's fail loudly (a FORMAT key HaplotypeCaller never
+  writes, a multi-sample or sites-only gVCF).
+- Exit codes follow rgatk: 1 for runtime errors, 2 for usage errors.
+
 ## Known differences from GATK (MarkDuplicates)
 
 The duplicate flags, records and metrics equal GATK 4.6.2.0's on the test corpus and on real Ultima

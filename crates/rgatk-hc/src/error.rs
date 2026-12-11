@@ -150,6 +150,10 @@ pub enum HcError {
          IndexFeatureFile on the input."
     )]
     MissingFeatureIndex { path: String },
+    /// `IOUtils.assertFileIsReadable` (`UserException.CouldNotReadInputFile(Path, String)`): the
+    /// `-V` file is missing, not a regular file or not readable; `uri` is its absolute `file:` URI.
+    #[error("Couldn't read file {uri}. Error was: {reason}")]
+    CouldNotReadInputFile { uri: String, reason: &'static str },
     /// `ReferenceContext.setWindow` (`ReferenceContext.java:376-393`): a gVCF record on a contig
     /// the reference lacks.
     #[error("Given reference file does not have data at the requested contig({contig})!")]

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use common::ggvcfcases::{dir_names, ggvcf_case, ggvcf_config, ggvcf_golden, records};
 use rgatk_hc::ggvcf::stage::{OrderedStage, RecordOutcome};
-use rgatk_hc::ggvcf::{run_genotype_gvcfs, GgvcfTuning};
+use rgatk_hc::ggvcf::{run_genotype_gvcfs, run_genotype_gvcfs_with_hook, GgvcfTuning};
 use rgatk_hc::variant::{Allele, Genotype, InfoValue, VariantContext};
 use rgatk_hc::HcError;
 use rgatk_java::jformat::format_fixed;
@@ -164,6 +164,49 @@ fn cancelled_run_leaves_nothing() {
     }
 }
 
+/// The partial-chunk rule: a reader error (a contig the reference lacks) comes after every
+/// record read before it, so a worker error on the chunk that holds those records wins over it.
+/// With the default chunks that chunk is the partial one handed out just before the error.
+#[test]
+fn partial_chunk_error_precedes_reader_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let case = ggvcf_case("err_missing_contig");
+    // without a hook the reader's error is the run's
+    let config = ggvcf_config(
+        &case,
+        &dir.path().join("ref"),
+        out.join("o.vcf"),
+        2,
+        GgvcfTuning::default(),
+    );
+    let e = run_genotype_gvcfs(&config).unwrap_err();
+    assert!(matches!(e, HcError::ReferenceLacksContig { .. }), "{e:?}");
+    for threads in [1usize, 2, 8] {
+        let config = ggvcf_config(
+            &case,
+            &dir.path().join("ref"),
+            out.join("o.vcf"),
+            threads,
+            GgvcfTuning::default(),
+        );
+        let e = run_genotype_gvcfs_with_hook(&config, &|k| {
+            if k == 0 {
+                Err(HcError::Usage("hook error on chunk 0".to_string()))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert!(
+            e.to_string().contains("hook error on chunk 0"),
+            "{threads} threads: {e:?}"
+        );
+        assert_eq!(dir_names(&out), Vec::<String>::new());
+    }
+}
+
 /// A deferred `*` record (finished in the ordered stage against the live deletion queue) draws
 /// its QD fix-up in its file position: between the deletion before it and the SNV after it.
 #[test]
@@ -190,39 +233,50 @@ fn deferred_star_draws_in_file_order() {
     }
     let input = dir.path().join("in.g.vcf");
     fs::write(&input, text).unwrap();
-    let output = dir.path().join("o.vcf");
-    let mut config = ggvcf_config(
-        &case,
-        &dir.path().join("ref"),
-        output.clone(),
-        1,
-        GgvcfTuning::default(),
-    );
-    config.variant = input;
-    let summary = run_genotype_gvcfs(&config).unwrap();
-    assert_eq!(summary.deferred, 1);
-    assert_eq!(summary.records_read, 3);
-    assert_eq!(summary.records_written, 3);
-    let vcf = fs::read(&output).unwrap();
-    let got: Vec<(String, String, String)> = records(&vcf)
-        .iter()
-        .map(|l| {
-            let f: Vec<&str> = l.split('\t').collect();
-            let qd = f[7]
-                .split(';')
-                .find_map(|kv| kv.strip_prefix("QD="))
-                .unwrap();
-            (f[1].to_string(), f[4].to_string(), qd.to_string())
-        })
-        .collect();
-    let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let mut draw = || format_fixed(30.0 + 3.0 * rng.next_gaussian(), 2);
-    let want = [
-        ("100".to_string(), "T".to_string(), draw()),
-        ("102".to_string(), "*,A".to_string(), draw()),
-        ("500".to_string(), "A".to_string(), draw()),
-    ];
-    assert_eq!(got, want);
+    for threads in [1usize, 2, 8] {
+        for chunk_records in [1usize, 1024] {
+            let tuning = GgvcfTuning {
+                chunk_records,
+                ..GgvcfTuning::default()
+            };
+            let output = dir.path().join(format!("o-{threads}-{chunk_records}.vcf"));
+            let mut config = ggvcf_config(
+                &case,
+                &dir.path().join("ref"),
+                output.clone(),
+                threads,
+                tuning,
+            );
+            config.variant = input.clone();
+            let summary = run_genotype_gvcfs(&config).unwrap();
+            assert_eq!(
+                summary.deferred, 1,
+                "{threads} threads, chunks of {chunk_records}"
+            );
+            assert_eq!(summary.records_read, 3);
+            assert_eq!(summary.records_written, 3);
+            let vcf = fs::read(&output).unwrap();
+            let got: Vec<(String, String, String)> = records(&vcf)
+                .iter()
+                .map(|l| {
+                    let f: Vec<&str> = l.split('\t').collect();
+                    let qd = f[7]
+                        .split(';')
+                        .find_map(|kv| kv.strip_prefix("QD="))
+                        .unwrap();
+                    (f[1].to_string(), f[4].to_string(), qd.to_string())
+                })
+                .collect();
+            let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
+            let mut draw = || format_fixed(30.0 + 3.0 * rng.next_gaussian(), 2);
+            let want = [
+                ("100".to_string(), "T".to_string(), draw()),
+                ("102".to_string(), "*,A".to_string(), draw()),
+                ("500".to_string(), "A".to_string(), draw()),
+            ];
+            assert_eq!(got, want, "{threads} threads, chunks of {chunk_records}");
+        }
+    }
 }
 
 fn biallelic(start: i32, alt: &[u8]) -> VariantContext {
@@ -269,4 +323,68 @@ fn spanning_deletion_only_draws_then_drops() {
         .take(RecordOutcome::Failed(HcError::Interrupted))
         .unwrap_err();
     assert!(matches!(e, HcError::Interrupted));
+}
+
+/// `GATKVCFConstants.isSpanningDeletion` matches `*` and the deprecated `<*:DEL>`, and only as
+/// alternate alleles; the queue-reading `*` check of the ordered stage follows it.
+#[test]
+fn deprecated_symbolic_spanning_deletion() {
+    let star = Allele::create(b"*", false).unwrap();
+    let dep = Allele::create(b"<*:DEL>", false).unwrap();
+    let snv = Allele::create(b"A", false).unwrap();
+    let non_ref = Allele::create(b"<NON_REF>", false).unwrap();
+    assert!(star.is_spanning_deletion());
+    assert!(dep.is_spanning_deletion());
+    assert!(!snv.is_spanning_deletion());
+    assert!(!non_ref.is_spanning_deletion());
+    let reference = Allele::create(b"G", true).unwrap();
+    let vc = VariantContext::new(0, 10, 10, vec![reference, dep, non_ref]).unwrap();
+    assert!(rgatk_hc::ggvcf::genotype::has_span_del(&vc));
+}
+
+/// htsjdk turns `DP=` and a bare `DP` of a non-Flag key into its missing-value constant, which
+/// `getAttributeAsInt(DP, 0)` reads as the default 0 (the record then drops at gate 1); a literal
+/// `DP=.` is an ordinary string, `Integer.parseInt(".")` throws and GATK fails the run.
+#[test]
+fn info_dp_missing_forms_and_literal_dot() {
+    let dir = tempfile::tempdir().unwrap();
+    let case = ggvcf_case("qd_draws");
+    let fixture = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ggvcf/qd_draws.g.vcf"),
+    )
+    .unwrap();
+    let header: String = fixture
+        .lines()
+        .filter(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let line = |dp: &str| {
+        format!("chrA\t500\t.\tG\tA,<NON_REF>\t1985.06\t.\t{dp};RAW_MQandDP=144000,40\tGT:AD:DP:GQ:PL:SB\t1/1:0,10,0:10:99:2000,150,0,2000,150,2000:0,0,20,20\n")
+    };
+    for threads in [1usize, 2] {
+        for (dp, ok) in [("DP=", true), ("DP", true), ("DP=.", false)] {
+            let input = dir.path().join("in.g.vcf");
+            fs::write(&input, format!("{header}{}", line(dp))).unwrap();
+            let output = dir
+                .path()
+                .join(format!("o-{threads}-{ok}-{}.vcf", dp.len()));
+            let mut config = ggvcf_config(
+                &case,
+                &dir.path().join("ref"),
+                output.clone(),
+                threads,
+                GgvcfTuning::default(),
+            );
+            config.variant = input;
+            let result = run_genotype_gvcfs(&config);
+            if ok {
+                let summary = result.unwrap_or_else(|e| panic!("{dp}: {e}"));
+                assert_eq!(summary.records_written, 0, "{dp}: depth 0 drops at gate 1");
+            } else {
+                let e = result.unwrap_err().to_string();
+                assert!(e.contains("For input string: \".\""), "{dp}: {e}");
+                assert!(!output.exists());
+            }
+        }
+    }
 }

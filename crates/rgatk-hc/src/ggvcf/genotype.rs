@@ -42,18 +42,13 @@ pub enum Genotyped {
     },
 }
 
-/// `GATKVCFConstants.isSpanningDeletion`: `*` or the deprecated `<*:DEL>`.
-pub fn is_spanning_deletion(a: &Allele) -> bool {
-    a.is_span_del() || (!a.is_ref && a.bases == b"<*:DEL>")
-}
-
 /// `GATKVariantContextUtils.isProperlyPolymorphic(vc)`.
 fn is_properly_polymorphic(vc: &VariantContext) -> bool {
     let alts = vc.alternate_alleles();
     match alts.len() {
         0 => false,
-        1 => !(is_spanning_deletion(&alts[0]) || alts[0].is_symbolic()),
-        _ => !(is_spanning_deletion(&alts[0]) && alts[1].is_non_ref()),
+        1 => !(alts[0].is_spanning_deletion() || alts[0].is_symbolic()),
+        _ => !(alts[0].is_spanning_deletion() && alts[1].is_non_ref()),
     }
 }
 
@@ -75,7 +70,7 @@ fn is_polymorphic_in_samples(vc: &VariantContext) -> bool {
 
 /// Some allele of `merged` is `*`: its call reads the upstream-deletion queue.
 pub fn has_span_del(merged: &VariantContext) -> bool {
-    merged.alleles.iter().any(Allele::is_span_del)
+    merged.alleles.iter().any(Allele::is_spanning_deletion)
 }
 
 /// Gate 1 (`regenotypeVC`): `isVariant() && getAttributeAsInt(DP, 0) > 0`.

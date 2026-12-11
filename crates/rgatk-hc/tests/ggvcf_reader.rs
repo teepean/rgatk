@@ -310,8 +310,8 @@ fn info_and_format_edge_rules() {
     assert_eq!(
         d1.info,
         vec![
-            ("DP".to_string(), InfoText::Value(".".into())),
-            ("E".to_string(), InfoText::Value(".".into())),
+            ("DP".to_string(), InfoText::Missing),
+            ("E".to_string(), InfoText::Missing),
             ("U".to_string(), InfoText::Flag),
         ]
     );
@@ -332,6 +332,37 @@ fn info_and_format_edge_rules() {
         ]
     );
     assert_eq!(d2.genotype.alleles, vec![Some(1)]);
+}
+
+/// A missing `-V x.g.vcf.gz` is reported as GATK reports it (`IOUtils.assertFileIsReadable`,
+/// `UserException.CouldNotReadInputFile`), not as a missing index.
+#[test]
+fn missing_input_file_precedes_index_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nope.g.vcf.gz");
+    let e = GvcfReader::open(&path, &ref_asm_dict(), 0).err().unwrap();
+    assert!(matches!(e, HcError::CouldNotReadInputFile { .. }), "{e:?}");
+    let text = e.to_string();
+    assert!(
+        text.starts_with("Couldn't read file file:///")
+            || text.starts_with("Couldn't read file file:/"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("nope.g.vcf.gz. Error was: It doesn't exist."),
+        "{text}"
+    );
+    // a directory is not a regular file
+    let sub = dir.path().join("d.g.vcf.gz");
+    std::fs::create_dir(&sub).unwrap();
+    let e = GvcfReader::open(&sub, &ref_asm_dict(), 0)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.ends_with("d.g.vcf.gz. Error was: It isn't a regular file"),
+        "{e}"
+    );
 }
 
 /// Opens the reference and the gVCF and reads every line, as the run's start does.
