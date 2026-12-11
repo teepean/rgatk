@@ -61,9 +61,13 @@ pub enum HcError {
         samples.join(", ")
     )]
     MultipleSamples { samples: Vec<String> },
-    /// A contig of the reads header is not in the reference dictionary.
-    #[error("Contig {contig} of the reads is not present in the reference sequence dictionary")]
-    ContigNotInReference { contig: String },
+    /// A contig of the reads header with reads on it is not in the reference dictionary: GATK's
+    /// message when it fetches the contig (`dictionary` is the reference's names, in order).
+    #[error("Contig {contig} not present in the sequence dictionary [{}]", dictionary.join(", "))]
+    ContigNotInReference {
+        contig: String,
+        dictionary: Vec<String>,
+    },
     /// A GATK `IllegalArgumentException` / `IllegalStateException` from the CIGAR utilities
     /// (`CigarBuilder`, `AlignmentUtils`, `CigarUtils`), message reproduced.
     #[error("{0}")]

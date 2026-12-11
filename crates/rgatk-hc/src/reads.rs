@@ -148,10 +148,22 @@ impl fmt::Debug for ReadSource {
 }
 
 impl ReadSource {
+    /// Whether the reads may have records on the header's contig `id`: for BAM, whether the
+    /// index has any chunk for the whole contig; for CRAM, always.
+    pub fn may_have_reads(&self, id: usize) -> bool {
+        match &self.source {
+            Source::Bam { index, .. } => index
+                .query(id, noodles::core::region::Interval::from(..))
+                .map_or(true, |chunks| !chunks.is_empty()),
+            Source::Cram { .. } => true,
+        }
+    }
+
     /// Opens `input` (BAM or CRAM, told apart by content), with its index: `read_index` when
     /// given, else the one beside it as htsjdk finds it (`SamFiles.findIndex`). GATK needs an
     /// index to query by interval (`ReadsPathDataSource.java:255`, `raiseExceptionForMissingIndex`).
-    /// The header's `@SQ` lines are checked against `reference` (`Reference::verify_header_md5s`).
+    /// The header's dictionary is checked against `reference`'s as GATK checks it (names and
+    /// lengths; for CRAM the reference must hold every contig of the header). Nothing is hashed.
     pub fn open(
         input: &Path,
         read_index: Option<&Path>,
@@ -177,6 +189,7 @@ impl ReadSource {
                 .map(|f| BufReader::with_capacity(1 << 16, f))
                 .map_err(io_err)
         };
+        let is_cram = matches!(format, Format::Cram);
         let (header, source) = match format {
             Format::Bam => {
                 let mut reader = bam::io::Reader::new(file()?);
@@ -209,7 +222,22 @@ impl ReadSource {
                 )
             }
         };
-        reference.verify_header_md5s(&header)?;
+        // GATKTool.validateSequenceDictionaries: names and lengths only, the reference a superset
+        // of the reads for CRAM (SequenceDictionaryUtils.validateCRAMDictionaryAgainstReference).
+        let reference_dict = rgatk_common::dictionary::SequenceDictionary {
+            contigs: reference
+                .dictionary()
+                .into_iter()
+                .map(|(name, length)| rgatk_common::dictionary::DictContig { name, length })
+                .collect(),
+        };
+        rgatk_common::dictionary::validate_dictionaries(
+            "reference",
+            &reference_dict,
+            "reads",
+            &rgatk_common::dictionary::dictionary_from_sam_header(&header),
+            is_cram,
+        )?;
         Ok(ReadSource {
             path: input.to_path_buf(),
             header,

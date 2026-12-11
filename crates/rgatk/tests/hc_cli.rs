@@ -761,6 +761,12 @@ fn write_random_reference(dir: &Path, len: usize) -> Vec<u8> {
     }
     std::fs::write(dir.join("ref.fa"), fa).unwrap();
     std::fs::write(dir.join("ref.fa.fai"), format!("chr1\t{len}\t6\t60\t61\n")).unwrap();
+    // GATK, and rgatk HaplotypeCaller, need the reference's .dict.
+    std::fs::write(
+        dir.join("ref.dict"),
+        format!("@HD\tVN:1.0\tSO:unsorted\n@SQ\tSN:chr1\tLN:{len}\n"),
+    )
+    .unwrap();
     bases
 }
 
@@ -1111,4 +1117,115 @@ fn gvcf_bands_from_a_one_shot_arguments_file() {
         .count();
     assert_eq!(blocks, 5, "##GVCFBlock lines (65: the default bands)");
     assert!(text == gvcf_golden("allref.wgse.p2"));
+}
+
+/// The reference and dictionary cases of scripts/oracle/make-hc-dict-cases.sh: (case, reference,
+/// input, extra arguments), as the script runs them.
+const DICT_CASES: &[(&str, &str, &str, &[&str])] = &[
+    ("ok", "std/ref.fa", "std/reads.bam", &[]),
+    ("cram_ok", "std/ref.fa", "std/reads.cram", &[]),
+    ("no_dict", "nodict/ref.fa", "std/reads.bam", &[]),
+    ("no_fai", "nofai/ref.fa", "std/reads.bam", &[]),
+    ("dict_len", "dictlen/ref.fa", "std/reads.bam", &[]),
+    ("dict_order", "dictorder/ref.fa", "std/reads.bam", &[]),
+    ("bam_no_common", "std/ref.fa", "nocommon/reads.bam", &[]),
+    ("bam_len", "std/ref.fa", "len/reads.bam", &[]),
+    ("bam_extra", "std/ref.fa", "extra/reads.bam", &[]),
+    (
+        "bam_extra_L",
+        "std/ref.fa",
+        "extra/reads.bam",
+        &["-L", "chr1"],
+    ),
+    ("bam_extra_reads", "std/ref.fa", "extrareads/reads.bam", &[]),
+    ("bam_m5", "std/ref.fa", "m5/reads.bam", &[]),
+    ("cram_extra", "std/ref.fa", "cramextra/reads.cram", &[]),
+];
+
+/// `msg` with the repository root removed as the oracle script removes it from GATK's output
+/// (`file://<root>/` and `<root>/`), `\` as `/`.
+fn dict_relative(msg: &str, root: &Path) -> String {
+    let uri = format!("{}/", rgatk_common::dictionary::path_uri(root));
+    let plain = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+    msg.replace(&uri, "").replace(&plain, "").replace('\\', "/")
+}
+
+/// GATK accepts or refuses each reads/reference pair; rgatk does the same, with GATK's message
+/// (runtime errors exit 1, rgatk's convention) and, when accepted, GATK's records.
+#[test]
+fn reference_and_dictionary_checks_follow_gatk() {
+    let root = root().canonicalize().unwrap();
+    let fix = root.join("tests/fixtures/hc/dict");
+    for &(case, reference, input, extra) in DICT_CASES {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.vcf");
+        let mut args = strs(&[
+            "-R",
+            &s(&fix.join(reference)),
+            "-I",
+            &s(&fix.join(input)),
+            "-O",
+            &s(&out),
+        ]);
+        args.extend(strs(extra));
+        let o = rgatk_hc(dir.path(), &args);
+        let gatk_exit: i32 =
+            std::fs::read_to_string(root.join(format!("tests/golden/hc/dict/{case}.exit")))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+        if gatk_exit == 0 {
+            assert_eq!(o.status.code(), Some(0), "{case}: {}", stderr(&o));
+            let golden =
+                std::fs::read(root.join(format!("tests/golden/hc/dict/{case}.vcf"))).unwrap();
+            assert_eq!(
+                without_command_line(&std::fs::read(&out).unwrap()),
+                without_command_line(&golden),
+                "{case}"
+            );
+        } else {
+            assert_eq!(o.status.code(), Some(1), "{case}: {}", stderr(&o));
+            let error =
+                std::fs::read_to_string(root.join(format!("tests/golden/hc/dict/{case}.error")))
+                    .unwrap();
+            let message = error
+                .trim_end_matches('\n')
+                .strip_prefix("A USER ERROR has occurred: ")
+                .unwrap();
+            assert!(
+                dict_relative(&stderr(&o), &root).contains(message),
+                "{case}: rgatk said\n{}\nGATK said\n{message}",
+                stderr(&o)
+            );
+            assert!(names_in(dir.path()).is_empty(), "{case}");
+        }
+    }
+}
+
+/// A reference name without a FASTA extension: GATK fails (an IllegalArgumentException, exit 3);
+/// rgatk refuses it as a runtime error.
+#[test]
+fn reference_without_a_fasta_extension_is_refused() {
+    let root = root().canonicalize().unwrap();
+    let fix = root.join("tests/fixtures/hc/dict");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.vcf");
+    let o = rgatk_hc(
+        dir.path(),
+        &strs(&[
+            "-R",
+            &s(&fix.join("seqext/ref.seq")),
+            "-I",
+            &s(&fix.join("std/reads.bam")),
+            "-O",
+            &s(&out),
+        ]),
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("not a supported reference file type"),
+        "{}",
+        stderr(&o)
+    );
 }

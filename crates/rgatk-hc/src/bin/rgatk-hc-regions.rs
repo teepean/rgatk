@@ -146,7 +146,7 @@ fn create(path: &PathBuf) -> Result<BufWriter<File>, HcError> {
 fn run(args: Args) -> Result<(), HcError> {
     let ref_path = args.reference.clone().expect("checked");
     let input = args.input.clone().expect("checked");
-    let reference = reference::open(&ref_path)?;
+    let reference = reference::open_gatk(&ref_path)?;
     let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
     let mut igv = args.igv_out.as_ref().map(create).transpose()?;
     let mut reads_out = args.reads_out.as_ref().map(create).transpose()?;

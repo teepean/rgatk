@@ -292,8 +292,10 @@ fn not_bam_or_cram_is_an_error() {
     assert!(matches!(err, HcError::NotBamOrCram { .. }), "{err}");
 }
 
+/// GATK compares names and lengths only (tests/golden/hc/dict/bam_m5): a header `M5` that
+/// disagrees with the reference is accepted, and nothing is hashed.
 #[test]
-fn header_m5_must_match_the_reference() {
+fn header_m5_is_not_checked_as_gatk_does() {
     let dir = tempfile::tempdir().unwrap();
     let text = std::fs::read_to_string(fixture("reads.sam"))
         .unwrap()
@@ -307,9 +309,9 @@ fn header_m5_must_match_the_reference() {
         &bam_path,
         Some((&dir.path().join("badm5.bam.bai"), false)),
     );
-    let err = ReadSource::open(&bam_path, None, &reference()).unwrap_err();
-    assert!(matches!(err, HcError::Reference(_)), "{err}");
-    assert!(err.to_string().contains("chr1"), "{err}");
+    if let Err(e) = ReadSource::open(&bam_path, None, &reference()) {
+        panic!("a wrong M5 was refused: {e}");
+    }
 }
 
 #[test]
