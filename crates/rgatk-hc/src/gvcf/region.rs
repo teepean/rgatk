@@ -57,14 +57,15 @@ use noodles::sam;
 
 use super::{GvcfItem, PlVec, RefSite};
 use crate::call_region::{
-    finish_event, finish_genotyped_events, genotype_trimmed_region, AnnotationOptions,
-    FinishedCall, GenotypedRegion, PendingRecord,
+    finish_event, finish_genotyped_events, genotype_trimmed_region, records_heap_bytes,
+    AnnotationOptions, FinishedCall, GenotypedRegion, PendingRecord, RegionContext,
 };
 use crate::calling::CallingMode;
 use crate::error::HcError;
 use crate::events::EventMap;
 use crate::finalize::finalize_region;
 use crate::output_stage::{default_annotator, UpstreamDeletions};
+use crate::par::ResultBytes;
 use crate::phasing::phase_calls;
 use crate::reads::HcRead;
 use crate::refmodel::{
@@ -273,6 +274,50 @@ pub struct GvcfRegionOutput {
     pub items: Vec<GvcfPending>,
 }
 
+/// Its own size, its items' storage and their boxed parts: a finished call as in VCF mode, a
+/// deferred region's records (as in VCF mode), flanks, fallback and variant span.
+impl ResultBytes for GvcfRegionOutput {
+    fn result_bytes(&self) -> usize {
+        size_of::<Self>() + items_heap_bytes(&self.items)
+    }
+}
+
+/// An estimate of the heap GVCF items hold ([`ResultBytes`]): their storage and their boxed
+/// parts, a finished call as in VCF mode ([`FinishedCall::estimated_bytes`]), a deferred region
+/// as [`DeferredGvcfRegion::estimated_bytes`] says.
+fn items_heap_bytes(items: &Vec<GvcfPending>) -> usize {
+    let owned: usize = items
+        .iter()
+        .map(|item| match item {
+            GvcfPending::Site(_) => 0,
+            GvcfPending::Finished(call) => call.estimated_bytes(),
+            GvcfPending::Deletions { sizes, .. } => sizes.capacity() * size_of::<i32>(),
+            GvcfPending::Failed(_) => size_of::<HcError>(),
+            GvcfPending::Deferred(region) => region.estimated_bytes(),
+        })
+        .sum();
+    items.capacity() * size_of::<GvcfPending>() + owned
+}
+
+impl DeferredGvcfRegion {
+    /// An estimate of the bytes the region holds ([`ResultBytes`]): its size, its records as in
+    /// VCF mode ([`records_heap_bytes`]), the items of its flanks and fallback, its event maps'
+    /// storage, and its variant span's reference and 16 bytes per read.
+    fn estimated_bytes(&self) -> usize {
+        let section =
+            |items: &Result<Vec<GvcfPending>, HcError>| items.as_ref().map_or(0, items_heap_bytes);
+        let span = &self.variant_span;
+        size_of::<Self>()
+            + records_heap_bytes(&self.records)
+            + section(&self.left_flank)
+            + section(&self.right_flank)
+            + self.fallback.as_ref().map_or(0, section)
+            + self.event_maps.capacity() * size_of::<EventMap>()
+            + span.ref_bases.capacity()
+            + 16 * span.reads.len()
+    }
+}
+
 /// `callRegion` in GVCF mode for `region` (see the module documentation). `header` is the reads
 /// header; `ploidy` is `--sample-ploidy` (1 or 2); `options` the annotations (GVCF set). A
 /// region whose genotyped events carry a `*` allele is one [`GvcfPending::Deferred`] item.
@@ -283,6 +328,17 @@ pub fn call_region_gvcf(
     header: &sam::Header,
     ploidy: usize,
     options: AnnotationOptions,
+) -> Result<GvcfRegionOutput, HcError> {
+    call_region_gvcf_with(region, header, ploidy, options, &RegionContext::serial())
+}
+
+/// [`call_region_gvcf`] in the context `ctx` (the run's helpers): the same output.
+pub fn call_region_gvcf_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ploidy: usize,
+    options: AnnotationOptions,
+    ctx: &RegionContext<'_>,
 ) -> Result<GvcfRegionOutput, HcError> {
     if region.reads.is_empty() {
         // Not active, or no reads here: referenceModelForNoVariation(region, true) over no reads.
@@ -299,7 +355,7 @@ pub fn call_region_gvcf(
         ));
     };
     if let Some(t) = ra.trimmed.take_if(|t| t.reaches_genotyping) {
-        return call_genotyped_region(region, ra, t, ploidy, options);
+        return call_genotyped_region(region, ra, t, ploidy, options, ctx);
     }
     // Trimming found no variation; or no variation / no reads after the filters
     // (referenceModelForNoVariation(region, false): the region was finalised by assembleReads).
@@ -317,6 +373,7 @@ fn call_genotyped_region(
     t: TrimmedAssembly,
     ploidy: usize,
     options: AnnotationOptions,
+    ctx: &RegionContext<'_>,
 ) -> Result<GvcfRegionOutput, HcError> {
     // realigned: changeEvidence(realignReadsToTheirBestHaplotype(...)), the genotyping
     // likelihoods' reads (without the poorly modelled ones) realigned; the variant span's
@@ -327,7 +384,7 @@ fn call_genotyped_region(
         failed,
         event_maps,
         ..
-    } = genotype_trimmed_region(region, &ra, &t, ploidy, CallingMode::Gvcf)?;
+    } = genotype_trimmed_region(region, &ra, &t, ploidy, CallingMode::Gvcf, ctx)?;
     let records = finish_genotyped_events(events, failed, ploidy, options)?.records;
     let variant_span = VariantSpan {
         contig: region.span.contig,
@@ -802,6 +859,20 @@ mod tests {
         let e = region.finish(&mut queue).unwrap_err();
         assert!(matches!(e, HcError::Variant(_)), "{e}");
         assert_eq!(queue.len(), 2);
+    }
+
+    /// A GVCF output of 300 sites is estimated at its items' storage, and at most twice that.
+    #[test]
+    fn a_gvcf_output_is_estimated_by_its_items() {
+        let contig = b"ACGT".repeat(100);
+        let out = no_read_output(&region(false, 1, 300, &contig), 2);
+        assert_eq!(out.items.len(), 300);
+        let item = size_of::<GvcfPending>();
+        let bytes = out.result_bytes();
+        assert!(
+            (300 * item..=2 * 300 * item).contains(&bytes),
+            "{bytes} bytes for 300 items of {item}"
+        );
     }
 
     #[test]

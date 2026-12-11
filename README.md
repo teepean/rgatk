@@ -146,6 +146,23 @@ time and peak memory footprint. The whole genome's 1-thread run will be done on 
 | Ultima HG002 chr20:1-10 Mb (~30–40x) | 309,193 | 519 s, 1,079 MiB | 599 s, 87 MiB | **97 s**, 267 MiB |
 | Private WGS CRAM, whole genome | 58,749,130 | 22,580 s, 5,581 MiB | – | **2,941 s** (7.7x), 2,535 MiB |
 
+**HaplotypeCaller, after the performance work** (`docs/superpowers/results/2026-12-hc-performance.md`).
+Helpers for heavy regions, a memory-bounded read window and a BGZF writer pipeline, on top of the
+vectorised PairHMM. The output is identical to GATK's. Measured on the Mac (10 cores) while other
+jobs ran on the machine, so conservative; rgatk at 10 threads, peak memory footprint:
+
+| Run | GATK | rgatk, 10 threads |
+|---|---:|---:|
+| VCF, private WGS CRAM, whole genome | 18,962 s, 4,078 MiB | **1,426 s** (13.3x), 1,051 MiB |
+| VCF, Ultima HG002 chr20 | 5,578 s, 2,770 MiB | **412 s** (13.5x), 215 MiB |
+| VCF, private WGS CRAM, chr20 | 372 s, 3,845 MiB | **26.3 s**, 410 MiB |
+| GVCF, private WGS CRAM, whole genome | 22,580 s, 5,581 MiB | **1,701 s** (13.3x), 1,729 MiB |
+| GVCF, private WGS CRAM, X outside the PARs | 568 s, 2,985 MiB | **32.8 s**, 757 MiB |
+| GVCF, private WGS CRAM, chr20 | 417 s, 1,962 MiB | **27.9 s**, 590 MiB |
+
+On Linux x86-64 (Ryzen 9 9950X, 32 threads, idle box) the Ultima chr20 VCF takes **179.2 s**, 671 MiB
+(GATK with GKL: 1,039 s), against 245.7 s before the performance work.
+
 ## Usage (MarkDuplicates)
 
 Build (Rust toolchain from `rust-toolchain.toml`; no C or Java toolchain needed):
@@ -261,14 +278,21 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   is not one of HaplotypeCaller's defaults is refused, as GATK refuses it. `rgatk
   HaplotypeCaller --help` lists the options.
 - **Threads**: `--RGATK_THREADS N` (default all cores) runs N region workers besides a reader
-  thread and the writing thread; `1` runs everything on one thread. The VCF records are the same
-  for any count, and the option is left out of `##GATKCommandLine`. In GVCF mode,
-  `RGATK_HC_STATS=1` in the environment prints the ordered stage's busy time and share of the run
-  (combiner and writer) on stderr at the end.
+  thread and the writing thread; `1` runs everything on one thread. Workers that have no region
+  of their own help compute a heavy region's read likelihoods. With BGZF output and N > 1 the
+  records are encoded, compressed and written on threads of their own: an encoder, a writer and
+  N/4 compressors (1 to 4). The VCF records are the same for any count (and so are the `.gz` and
+  `.tbi` bytes, but for the date in `##GATKCommandLine`), and the option is left out of
+  `##GATKCommandLine`. `RGATK_HC_STATS=1` in the environment prints on stderr at the end: in
+  GVCF mode, the ordered stage's busy time and share of the run (combiner and writer); for any
+  run with N > 1, what the helpers did and how long the reader waited at downsampler draws, and
+  how often the workers slept (and how many of those wake-ups found nothing to do), and how often
+  and how long the reader and the ordered stage waited for room and for results.
 - **Errors and Ctrl-C**: the VCF is written to a hidden `.<name>.XXXXXX.tmp` beside `-O` and
   renamed into place on success; on an error or a signal nothing is left behind (except when `-O` is written directly, to a pipe
   or device, and after a second Ctrl-C, which ends the process at once and can leave the output
-  or temporary files). Exit codes as for
+  or temporary files). A failed run that writes BGZF directly to a device or FIFO with N > 1 ends
+  that output without its last block and the BGZF end-of-file block. Exit codes as for
   MarkDuplicates (0, 1 runtime error, 2 usage error, 130 interrupted).
 
 ## Known differences from GATK (MarkDuplicates)

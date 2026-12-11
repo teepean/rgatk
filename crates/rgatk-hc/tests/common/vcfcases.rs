@@ -11,6 +11,7 @@ use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
 use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
+use rgatk_hc::run::Tuning;
 use rgatk_hc::HcRunConfig;
 
 pub fn root() -> PathBuf {
@@ -169,6 +170,7 @@ pub fn config(case: &Case, dir: &Path, threads: usize) -> HcRunConfig {
         threads: Threads::new(threads).unwrap(),
         cancel: CancelFlag::new(),
         gvcf,
+        tuning: Tuning::default(),
     }
 }
 

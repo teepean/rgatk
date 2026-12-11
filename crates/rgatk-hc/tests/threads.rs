@@ -21,11 +21,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-use common::vcfcases::{case, cases, check_cases, config, golden, gvcf_case, gvcf_golden, Case};
+use common::vcfcases::{
+    case, cases, check_cases, config, golden, golden_exit, gvcf_case, gvcf_cases, gvcf_golden, Case,
+};
 use common::XorShift64;
 use rgatk_common::reference;
 use rgatk_hc::call_region::{call_region, AnnotationOptions, RegionCalls};
 use rgatk_hc::gvcf::region::{call_region_gvcf, GvcfPending, GvcfRegionOutput};
+use rgatk_hc::read_likelihood_engine::LikelihoodSplit;
 use rgatk_hc::run::{
     run_gvcf_with_region_stage, run_gvcf_with_region_stage_for_reads, run_with_active_region_stage,
     run_with_region_stage,
@@ -44,6 +47,103 @@ fn every_case_matches_its_golden_at_2_3_and_8_threads() {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert_eq!(total_records, 213, "golden records");
     }
+}
+
+/// Every VCF and GVCF case with every region's read likelihoods split into one read per unit
+/// (so idle workers compute most regions' likelihoods with their owner): GATK's bytes at 2, 3 and
+/// 8 threads.
+#[test]
+fn every_case_matches_its_golden_when_every_region_is_split() {
+    let dir = tempfile::tempdir().unwrap();
+    for (suite, cases, golden_records) in [("VCF", cases(), 213), ("GVCF", gvcf_cases(), 9911)] {
+        for threads in [2, 3, 8] {
+            let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
+                let mut config = config.clone();
+                config.tuning.split = LikelihoodSplit {
+                    min_work: 0,
+                    unit_work: 1,
+                };
+                run_haplotype_caller(&config)?;
+                Ok(fs::read(&config.output).unwrap())
+            });
+            assert!(failures.is_empty(), "{suite}: {}", failures.join("\n"));
+            assert_eq!(total_records, golden_records, "{suite} golden records");
+        }
+    }
+}
+
+/// Every VCF and GVCF case with a window budget of one byte (the reader hands out a region only
+/// when no result waits for the ordered stage, or every region handed out is finished): GATK's
+/// bytes at 3 threads.
+#[test]
+fn every_case_matches_its_golden_with_a_one_byte_window() {
+    let dir = tempfile::tempdir().unwrap();
+    for (suite, cases, golden_records) in [("VCF", cases(), 213), ("GVCF", gvcf_cases(), 9911)] {
+        let (failures, total_records) = check_cases(&cases, dir.path(), 3, |config| {
+            let mut config = config.clone();
+            config.tuning.window.result_bytes = 1;
+            run_haplotype_caller(&config)?;
+            Ok(fs::read(&config.output).unwrap())
+        });
+        assert!(failures.is_empty(), "{suite}: {}", failures.join("\n"));
+        assert_eq!(total_records, golden_records, "{suite} golden records");
+    }
+}
+
+/// The number of BGZF blocks in `bytes`, the EOF block included (each block's BSIZE field gives
+/// its length).
+fn bgzf_blocks(bytes: &[u8]) -> usize {
+    let (mut at, mut blocks) = (0, 0);
+    while at < bytes.len() {
+        at += u16::from_le_bytes([bytes[at + 16], bytes[at + 17]]) as usize + 1;
+        blocks += 1;
+    }
+    blocks
+}
+
+/// Every VCF and GVCF case written as BGZF (`.vcf.gz`, `.g.vcf.gz`) without the dated command
+/// line, at 1 thread (the synchronous writer) and at 3 and 8 (the writer pipeline, with 1 and 2
+/// compressors): the same `.gz` and `.tbi` bytes, or the same error.
+#[test]
+fn bgzf_bytes_are_the_same_at_every_thread_count() {
+    let all: Vec<Case> = cases().into_iter().chain(gvcf_cases()).collect();
+    let (mut compared, mut several_blocks) = (0, 0);
+    for case in &all {
+        let file = format!("{}.{}.gz", case.name, case.suite.ext());
+        let mut outcomes = Vec::new();
+        for threads in [1, 3, 8] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = config(case, dir.path(), threads);
+            config.output = dir.path().join(&file);
+            config.add_output_vcf_command_line = false;
+            let outcome = run_haplotype_caller(&config)
+                .map(|_| {
+                    let tbi = dir.path().join(format!("{file}.tbi"));
+                    (fs::read(&config.output).unwrap(), fs::read(tbi).unwrap())
+                })
+                .map_err(|e| e.to_string());
+            outcomes.push(outcome);
+        }
+        let name = &case.name;
+        assert!(
+            outcomes[1] == outcomes[0],
+            "{name}: 3 threads differ from 1"
+        );
+        assert!(
+            outcomes[2] == outcomes[0],
+            "{name}: 8 threads differ from 1"
+        );
+        assert_eq!(outcomes[0].is_ok(), golden_exit(case) == 0, "{name}");
+        if let Ok((gz, _)) = &outcomes[0] {
+            compared += 1;
+            if bgzf_blocks(gz) > 2 {
+                several_blocks += 1;
+            }
+        }
+    }
+    let expected = all.iter().filter(|c| golden_exit(c) == 0).count();
+    assert_eq!(compared, expected, "cases compared");
+    assert!(several_blocks > 0, "no case spans a block boundary");
 }
 
 /// The reads header of `case` (the region stage needs it).

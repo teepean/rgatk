@@ -14,6 +14,7 @@ use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
 use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
+use rgatk_hc::run::Tuning;
 use rgatk_hc::{run_haplotype_caller, HcError, HcRunConfig};
 
 use crate::cli_compat::ListsGiven;
@@ -301,6 +302,7 @@ impl HaplotypeCallerArgs {
             threads: self.rgatk_threads.unwrap_or_else(Threads::available),
             cancel: CancelFlag::new(),
             gvcf,
+            tuning: Tuning::default(),
         })
     }
 }
