@@ -16,6 +16,7 @@ use rgatk_hc::call_region::AnnotationOptions;
 use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
 use rgatk_hc::run::Tuning;
 use rgatk_hc::{run_haplotype_caller, HcError, HcRunConfig};
+use rgatk_java::jparse::parse_double;
 
 use crate::cli_compat::ListsGiven;
 use crate::signals::{install_cancel_handler, EXIT_INTERRUPTED};
@@ -44,32 +45,10 @@ fn java_int(s: &str) -> Result<i32, String> {
         .map_err(|_| format!("expected an integer, got {s:?}"))
 }
 
-/// A Java `double` (`Double.valueOf`: surrounding whitespace, a sign, `NaN`, `Infinity`, a
-/// decimal with an optional exponent and an `f`/`d` suffix; hexadecimal is not accepted here).
+/// A Java `double` (`Double.valueOf`, [`rgatk_java::jparse::parse_double`]: no hexadecimal).
 /// Null is refused, as for GATK's primitive fields.
 fn java_double(s: &str) -> Result<f64, String> {
-    let bad = || format!("expected a number, got {s:?}");
-    let t = s.trim_matches(|c: char| c <= ' ');
-    let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
-    match unsigned {
-        "NaN" => return Ok(f64::NAN),
-        "Infinity" => {
-            return Ok(if t.starts_with('-') {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            })
-        }
-        _ => {}
-    }
-    let number = t.strip_suffix(['f', 'F', 'd', 'D']).unwrap_or(t);
-    if !number
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
-    {
-        return Err(bad());
-    }
-    number.parse::<f64>().map_err(|_| bad())
+    parse_double(s).ok_or_else(|| format!("expected a number, got {s:?}"))
 }
 
 /// `--sample-ploidy`: GATK fails on a ploidy below 1 ("does not support negative ploidy" for 0).
@@ -372,26 +351,12 @@ mod tests {
         assert_eq!(clap_longs, table);
     }
 
+    /// The spellings themselves are `rgatk_java::jparse`'s tests; this checks the wrapper.
     #[test]
     fn java_number_spellings() {
-        for (s, v) in [
-            ("5", 5.0),
-            ("+0.5", 0.5),
-            (".5", 0.5),
-            ("5.", 5.0),
-            ("1e3", 1000.0),
-            ("2.5E-1", 0.25),
-            ("10d", 10.0),
-            ("1.5F", 1.5),
-            (" 7 ", 7.0),
-            ("-Infinity", f64::NEG_INFINITY),
-        ] {
-            assert_eq!(java_double(s), Ok(v), "{s}");
-        }
+        assert_eq!(java_double(" 7 "), Ok(7.0));
         assert!(java_double("NaN").unwrap().is_nan());
-        for s in [
-            "", "inf", "nan", "infinity", "soon", "1,5", "null", "0x10", "1_000",
-        ] {
+        for s in ["", "inf", "1,5", "null", "0x10"] {
             assert!(java_double(s).is_err(), "{s}");
         }
         assert_eq!(parse_ploidy("+1"), Ok(1));

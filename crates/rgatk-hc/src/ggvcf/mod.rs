@@ -3,6 +3,11 @@
 //! - [`header`]: the input gVCF's header and the output header GATK builds from it.
 //! - [`reader`]: the gVCF reader (GATK's startup checks, the per-record contig checks, block
 //!   records skipped) and htsjdk's decoding of a record.
+//! - [`merge`]: the merger's handling of one record (`<NON_REF>` removed, PL/AD cut, GT rules,
+//!   INFO re-typed).
+//! - [`genotype`]: the re-genotyping of a merged record, up to the annotations.
 
+pub mod genotype;
 pub mod header;
+pub mod merge;
 pub mod reader;
