@@ -293,6 +293,26 @@ impl LikelihoodSplit {
     }
 }
 
+/// The units the matrix of [`compute_read_likelihoods_with`] is computed in: `split`'s, or with
+/// no helpers (one thread, or [`compute_read_likelihoods`]) one unit of every read, as there is
+/// nobody to share it with (the PairHMM gets the whole region in one call).
+fn matrix_units(
+    helpers: &Helpers<'_>,
+    split: LikelihoodSplit,
+    read_lengths: impl IntoIterator<Item = usize>,
+    haplotype_bases: usize,
+) -> Vec<Range<usize>> {
+    let split = if helpers.is_none() {
+        LikelihoodSplit {
+            min_work: u64::MAX,
+            unit_work: u64::MAX,
+        }
+    } else {
+        split
+    };
+    split.units(read_lengths, haplotype_bases)
+}
+
 /// `PairHMMLikelihoodCalculationEngine.computeReadLikelihoods(haplotypes, ..., reads, true)` in
 /// normal mode: the likelihood of every read given every haplotype (alleles are the haplotypes'
 /// indexes; the reference index is the first reference haplotype), normalised and with the
@@ -313,7 +333,8 @@ pub fn compute_read_likelihoods(
 /// [`compute_read_likelihoods`] with the run's idle workers: the reads' qualities are prepared
 /// here first (their errors come first), then the matrix is computed in the units of `split`
 /// ([`run_chunks`]: the first error in (read, haplotype) order, whoever computed it), then
-/// normalised and filtered here. Equal to [`compute_read_likelihoods`] bit for bit.
+/// normalised and filtered here. With [`Helpers::none`] the matrix is one unit whatever `split`
+/// says. Equal to [`compute_read_likelihoods`] bit for bit.
 pub fn compute_read_likelihoods_with(
     haplotypes: &[Haplotype],
     reads: &[Arc<HcRead>],
@@ -332,7 +353,9 @@ pub fn compute_read_likelihoods_with(
         .collect::<Result<_, _>>()?;
     // PairHMM.computeLog10Likelihoods: reads outer, haplotypes inner
     let h = haplotypes.len();
-    let units = Arc::new(split.units(
+    let units = Arc::new(matrix_units(
+        helpers,
+        split,
         processed.iter().map(|r| r.bases.len()),
         haplotypes.iter().map(|hap| hap.bases.len()).sum(),
     ));
@@ -362,4 +385,37 @@ pub fn compute_read_likelihoods_with(
         log10_min_true_likelihood(read.quals.len(), DEFAULT_EXPECTED_ERROR_RATE_PER_BASE, true)
     })?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::help::WorkQueue;
+
+    /// With no helpers (one thread, `compute_read_likelihoods`) the matrix is one unit whatever
+    /// the split says; with a run's helpers it is cut as the split says.
+    #[test]
+    fn the_matrix_is_split_only_with_helpers() {
+        let every_read = LikelihoodSplit {
+            min_work: 0,
+            unit_work: 1,
+        };
+        let reads = [5, 5, 5];
+        let one: Vec<Range<usize>> = std::iter::once(0..3).collect();
+        assert_eq!(matrix_units(&Helpers::none(), every_read, reads, 10), one);
+        let huge = [100_000; 300];
+        let default = LikelihoodSplit::default();
+        assert_eq!(
+            matrix_units(&Helpers::none(), default, huge, 10_000).len(),
+            1
+        );
+        assert!(matrix_units(&Helpers::none(), every_read, [], 10).is_empty());
+        let queue = WorkQueue::<()>::new();
+        let helpers = queue.helpers();
+        assert_eq!(
+            matrix_units(&helpers, every_read, reads, 10),
+            vec![0..1, 1..2, 2..3]
+        );
+        assert_eq!(matrix_units(&helpers, default, huge, 10_000).len(), 300);
+    }
 }

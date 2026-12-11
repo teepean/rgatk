@@ -113,7 +113,8 @@ pub struct RegionContext<'a> {
 }
 
 impl RegionContext<'static> {
-    /// No helpers, the default split: everything on the calling thread.
+    /// No helpers: everything on the calling thread, and the read likelihoods not split (with no
+    /// helpers [`compute_read_likelihoods_with`] ignores the split).
     pub fn serial() -> Self {
         RegionContext {
             helpers: Helpers::none(),

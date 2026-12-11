@@ -93,7 +93,8 @@ pub struct HcRunConfig {
 /// every path.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tuning {
-    /// Where a region's read likelihoods are split into units that idle workers help compute.
+    /// Where a region's read likelihoods are split into units that idle workers help compute (a
+    /// run on one thread never splits).
     pub split: LikelihoodSplit,
 }
 
@@ -351,9 +352,10 @@ fn summary(stats: RegionRunStats, records: usize) -> HcRunSummary {
     }
 }
 
-/// One thread: each region through `observer`, the region stage `stage` (without helpers) and
-/// the ordered stage `ordered` as the traversal hands it out, `rng` being the downsampler's
-/// generator.
+/// One thread: each region through `observer`, the region stage `stage` and the ordered stage
+/// `ordered` as the traversal hands it out, `rng` being the downsampler's generator. The stage
+/// gets no helpers, so no region's read likelihoods are split, whatever `config.tuning` says
+/// ([`crate::read_likelihood_engine::compute_read_likelihoods_with`]).
 #[allow(clippy::too_many_arguments)]
 fn serial<R>(
     config: &HcRunConfig,
@@ -512,9 +514,9 @@ fn report_pool(pool: Option<&PoolStats>) {
     eprintln!(
         "RGATK_HC_STATS helpers: {} regions shared, {} units, {} run by helpers; reader waited \
          {:.3}s at downsampler draws",
-        pool.regions_shared,
-        pool.units,
-        pool.units_by_helpers,
+        pool.helpers.regions_shared,
+        pool.helpers.units,
+        pool.helpers.units_by_helpers,
         pool.reader_wait.as_secs_f64()
     );
 }

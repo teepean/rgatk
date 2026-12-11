@@ -7,7 +7,8 @@
 //! The pools are real runs: [`run_ordered`] with `workers` worker threads and a few synthetic
 //! regions, whose region stage calls `run_chunks` with the helpers it is given. A region that runs
 //! alone has `workers - 1` helpers. Every pool runs under a watchdog, so a deadlock fails the test
-//! instead of hanging it.
+//! instead of hanging it. A panic of a shared unit is printed once, by the calling thread when its
+//! region's turn comes, and not at all when an earlier error ends the run.
 
 mod common;
 
@@ -15,6 +16,7 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::ThreadId;
@@ -24,7 +26,7 @@ use common::XorShift64;
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::haplotype::Haplotype;
-use rgatk_hc::help::{run_chunks, Helpers};
+use rgatk_hc::help::{run_chunks, HelpCounts, Helpers};
 use rgatk_hc::likelihoods::AlleleLikelihoods;
 use rgatk_hc::par::{run_ordered, PoolStats, RngMode};
 use rgatk_hc::read_likelihood_engine::{
@@ -101,6 +103,33 @@ fn panic_message(payload: &(dyn Any + Send)) -> Option<String> {
         .downcast_ref::<String>()
         .cloned()
         .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+}
+
+/// A count that threads raise and wait on.
+#[derive(Default)]
+struct Gate {
+    count: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl Gate {
+    /// One more.
+    fn open(&self) {
+        *self.count.lock().unwrap() += 1;
+        self.cv.notify_all();
+    }
+
+    /// Waits until the count is at least `until`: an error naming `what` after `timeout`.
+    fn wait(&self, until: usize, timeout: Duration, what: &str) -> Result<(), HcError> {
+        let (n, wait) = self
+            .cv
+            .wait_timeout_while(self.count.lock().unwrap(), timeout, |n| *n < until)
+            .unwrap();
+        if wait.timed_out() {
+            return Err(HcError::Internal(format!("{what}: {} of {until}", *n)));
+        }
+        Ok(())
+    }
 }
 
 /// A short pause, so that units overlap and helpers take some of them.
@@ -212,30 +241,16 @@ fn run_chunks_equals_sequential() {
 #[test]
 fn the_owner_finishes_with_no_helper() {
     const WORKERS: usize = 4;
-    type Gate = (Mutex<usize>, Condvar);
-    let started: Arc<Gate> = Arc::new((Mutex::new(0), Condvar::new()));
-    let released: Arc<Gate> = Arc::new((Mutex::new(0), Condvar::new()));
+    let started = Arc::new(Gate::default());
+    let released = Arc::new(Gate::default());
     let (values, ran, owner) = watched(move || {
         let (out, _) = pool(WORKERS, WORKERS, &CancelFlag::new(), |i, h| {
-            let wait = |(count, cv): &Gate, until: usize, what: &str| {
-                let (n, wait) = cv
-                    .wait_timeout_while(count.lock().unwrap(), WATCHDOG, |n| *n < until)
-                    .unwrap();
-                if wait.timed_out() {
-                    return Err(HcError::Internal(format!("{what}: {} of {until}", *n)));
-                }
-                Ok(())
-            };
-            let open = |(count, cv): &Gate| {
-                *count.lock().unwrap() += 1;
-                cv.notify_all();
-            };
             if i > 0 {
-                open(&started);
-                wait(&released, 1, "the barrier was never released")?;
+                started.open();
+                released.wait(1, WATCHDOG, "the barrier was never released")?;
                 return Ok(None);
             }
-            wait(&started, WORKERS - 1, "the other regions did not start")?;
+            started.wait(WORKERS - 1, WATCHDOG, "the other regions did not start")?;
             let ran = Arc::new(Mutex::new(Vec::new()));
             let record = Arc::clone(&ran);
             let values = run_chunks(h, 50, move |u| {
@@ -243,7 +258,7 @@ fn the_owner_finishes_with_no_helper() {
                 record.lock().unwrap().push(std::thread::current().id());
                 Ok(u * 2)
             });
-            open(&released);
+            released.open();
             let ran = ran.lock().unwrap().clone();
             Ok(Some((values, ran, std::thread::current().id())))
         })
@@ -283,8 +298,12 @@ fn idle_workers_run_units() {
     );
     let by_helpers = ran.iter().filter(|&&t| t != owner).count() as u64;
     assert_eq!(
-        (stats.regions_shared, stats.units, stats.units_by_helpers),
-        (1, 32, by_helpers)
+        stats.helpers,
+        HelpCounts {
+            regions_shared: 1,
+            units: 32,
+            units_by_helpers: by_helpers
+        }
     );
     assert_eq!(
         stats.reader_wait,
@@ -293,22 +312,41 @@ fn idle_workers_run_units() {
     );
 }
 
-/// Two workers each own a split region at the same time (no worker is idle to help): both
-/// regions finish, with every value.
+/// Two workers each own a split region at the same time: both have taken their region before
+/// either publishes its units, and neither returns to the queue before both are done, so no
+/// worker is ever idle to help. Both regions finish, with every value, every unit run by its
+/// region's owner.
 #[test]
 fn all_workers_own_split_regions() {
-    let (out, _) = watched(|| {
+    let started = Arc::new(Gate::default());
+    let finished = Arc::new(Gate::default());
+    let (out, stats) = watched(move || {
         pool(2, 2, &CancelFlag::new(), |i, h| {
-            run_chunks(h, 16, move |u| {
+            started.open();
+            started.wait(2, WATCHDOG, "the other region did not start")?;
+            let owner = std::thread::current().id();
+            let values = run_chunks(h, 16, move |u| {
                 std::thread::sleep(Duration::from_millis(10));
-                Ok((i, u))
-            })
+                Ok((i, u, std::thread::current().id() == owner))
+            });
+            finished.open();
+            finished.wait(2, WATCHDOG, "the other region did not finish")?;
+            values
         })
         .unwrap()
     });
-    let expected: Vec<Vec<(usize, usize)>> =
-        (0..2).map(|i| (0..16).map(|u| (i, u)).collect()).collect();
+    let expected: Vec<Vec<(usize, usize, bool)>> = (0..2)
+        .map(|i| (0..16).map(|u| (i, u, true)).collect())
+        .collect();
     assert_eq!(out, expected);
+    assert_eq!(
+        stats.helpers,
+        HelpCounts {
+            regions_shared: 2,
+            units: 32,
+            units_by_helpers: 0
+        }
+    );
 }
 
 // ---------------------------------------------------------------- split read likelihoods
@@ -417,16 +455,27 @@ fn assert_same(split: &AlleleLikelihoods<usize>, whole: &AlleleLikelihoods<usize
 }
 
 /// 40 generated regions through `compute_read_likelihoods_with`, split into one read per unit,
-/// with 0, 1 and 7 helpers: each equals `compute_read_likelihoods` (values, evidence order and
-/// filtered evidence).
+/// with 0, 1 and 7 helpers: each equals the never-split computation (values, evidence order and
+/// filtered evidence), which `compute_read_likelihoods` equals too.
 #[test]
 fn split_likelihoods_equal_unsplit() {
     let mut rng = XorShift64::new(common::SEED);
     let regions: Arc<Vec<_>> = Arc::new((0..40).map(|i| generated_region(&mut rng, i)).collect());
+    // The oracle is never split, whatever the region's size.
+    let never = LikelihoodSplit {
+        min_work: u64::MAX,
+        unit_work: u64::MAX,
+    };
     let whole: Vec<AlleleLikelihoods<usize>> = regions
         .iter()
-        .map(|(haps, reads)| compute_read_likelihoods(haps, reads).unwrap())
+        .map(|(haps, reads)| {
+            compute_read_likelihoods_with(haps, reads, &Helpers::none(), never).unwrap()
+        })
         .collect();
+    for (i, ((haps, reads), w)) in regions.iter().zip(&whole).enumerate() {
+        let plain = compute_read_likelihoods(haps, reads).unwrap();
+        assert_same(&plain, w, &format!("region {i}, compute_read_likelihoods"));
+    }
     let kept: usize = whole.iter().map(|l| l.evidence_count()).sum();
     let filtered: usize = whole.iter().map(|l| l.filtered_evidence_count()).sum();
     assert!(kept > 0 && filtered > 0, "kept {kept}, filtered {filtered}");
@@ -446,7 +495,7 @@ fn split_likelihoods_equal_unsplit() {
             .unwrap()
         });
         let split = split.remove(0);
-        assert_eq!(stats.regions_shared, 40, "{helpers} helpers");
+        assert_eq!(stats.helpers.regions_shared, 40, "{helpers} helpers");
         for (i, (s, w)) in split.iter().zip(&whole).enumerate() {
             assert_same(s, w, &format!("region {i}, {helpers} helpers"));
         }
@@ -501,31 +550,154 @@ fn likelihood_split_units() {
 
 // ---------------------------------------------------------------- failures
 
-/// Through a run with 4 workers: region 3's units panic (some on helpers, slowly) and region 5
-/// fails at once. The run raises region 3's panic with its message; a second run of the same size
-/// afterwards still completes.
+/// The threads that ran a failing unit, each with its region's owner.
+type FailedOn = Arc<Mutex<Vec<(ThreadId, ThreadId)>>>;
+
+/// How long an owner's unit waits for a helper's unit to have failed ([`panics_on_helpers`]).
+const HELPER_WAIT: Duration = Duration::from_secs(10);
+
+/// Region `region` as 24 units that panic ("boom in region <region>") when a helper runs them;
+/// the owner's own units first wait (at most [`HELPER_WAIT`]) until a helper's unit has failed,
+/// then succeed. So the region's first failing unit is always a helper's, and its panic crosses
+/// threads twice: from the helper to the owner, and from the owner to the calling thread. Every
+/// failing unit's thread is kept in `failed_on`, with the owner's.
+fn panics_on_helpers(h: &Helpers<'_>, region: usize, failed_on: &FailedOn) -> Result<(), HcError> {
+    let owner = std::thread::current().id();
+    let helped = Arc::new(Gate::default());
+    let failed_on = Arc::clone(failed_on);
+    run_chunks(h, 24, move |u| {
+        let here = std::thread::current().id();
+        if here == owner {
+            helped.wait(1, HELPER_WAIT, "no helper ran a unit")?;
+            return Ok(u);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        failed_on.lock().unwrap().push((here, owner));
+        helped.open();
+        panic!("boom in region {region}")
+    })
+    .map(|_| ())
+}
+
+/// Through a run with 4 workers: region 3's units panic on helpers ([`panics_on_helpers`]) and
+/// region 5 fails at once. The run raises region 3's panic, thrown on a helper thread, with its
+/// message; a second run of the same size afterwards still completes.
 #[test]
 fn a_helper_panic_is_raised_in_region_order() {
-    let ran = watched(|| {
+    let failed_on = FailedOn::default();
+    let record = Arc::clone(&failed_on);
+    let ran = watched(move || {
         catch_unwind(AssertUnwindSafe(|| {
             pool(4, 8, &CancelFlag::new(), |i, h| match i {
-                3 => run_chunks(h, 24, move |u| {
-                    std::thread::sleep(Duration::from_millis(5));
-                    if u >= 2 {
-                        panic!("boom in region {i}");
-                    }
-                    Ok(u)
-                }),
+                3 => panics_on_helpers(h, i, &record),
                 5 => Err(HcError::Variant(format!("injected in region {i}"))),
-                _ => run_chunks(h, 8, Ok),
+                _ => run_chunks(h, 8, Ok).map(|_| ()),
             })
         }))
         .map(|r| r.map(|_| ()).map_err(|e| e.to_string()))
         .map_err(|panic| panic_message(&*panic))
     });
     assert_eq!(ran, Err(Some("boom in region 3".to_string())));
+    let failed_on = failed_on.lock().unwrap();
+    assert!(!failed_on.is_empty(), "no unit failed");
+    assert!(
+        failed_on.iter().all(|(thread, owner)| thread != owner),
+        "the owner ran a failing unit"
+    );
     let (out, _) = watched(|| pool(4, 8, &CancelFlag::new(), |_, h| run_chunks(h, 8, Ok)).unwrap());
     assert_eq!(out, vec![(0..8).collect::<Vec<usize>>(); 8]);
+}
+
+/// Set in the child process of [`a_shared_panic_prints_only_when_its_turn_comes`].
+const CHILD: &str = "RGATK_HC_HELP_TEST_CHILD";
+
+/// The runs of [`a_shared_panic_prints_only_when_its_turn_comes`], in its child process, with a
+/// marker on stderr after each.
+fn shared_panic_runs_in_child() {
+    // Region 1 fails slowly while region 3's units all panic: region 1's error ends the run and
+    // region 3's panic is dropped.
+    let dropped = pool(4, 6, &CancelFlag::new(), |i, h| match i {
+        1 => {
+            std::thread::sleep(Duration::from_millis(300));
+            Err(HcError::Variant(format!("injected in region {i}")))
+        }
+        3 => run_chunks(h, 24, move |_| -> Result<(), HcError> {
+            std::thread::sleep(Duration::from_millis(2));
+            panic!("boom in region {i}")
+        })
+        .map(|_| ()),
+        _ => Ok(()),
+    });
+    let error = dropped.err().map(|e| e.to_string());
+    assert_eq!(error.as_deref(), Some("injected in region 1"));
+    eprintln!("MARK dropped");
+    // Region 2 is slow and says when it is done while region 3's units panic on helpers: region
+    // 3's panic is raised when its turn comes, after region 2.
+    let failed_on = FailedOn::default();
+    let reached = catch_unwind(AssertUnwindSafe(|| {
+        pool(4, 6, &CancelFlag::new(), |i, h| match i {
+            2 => {
+                std::thread::sleep(Duration::from_millis(300));
+                eprintln!("MARK region 2 done");
+                Ok(())
+            }
+            3 => panics_on_helpers(h, i, &failed_on),
+            _ => Ok(()),
+        })
+    }));
+    let message = reached.err().and_then(|panic| panic_message(&*panic));
+    assert_eq!(message.as_deref(), Some("boom in region 3"));
+    eprintln!("MARK reached");
+}
+
+/// The panic of a shared region's unit is printed once, by the calling thread when the region's
+/// turn comes, and not at all when an earlier region's error ends the run first. The stderr is
+/// seen by running this test again in a child process, with [`CHILD`] set.
+#[test]
+fn a_shared_panic_prints_only_when_its_turn_comes() {
+    if std::env::var_os(CHILD).is_some() {
+        shared_panic_runs_in_child();
+        return;
+    }
+    let out = watched(|| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_shared_panic_prints_only_when_its_turn_comes",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, "1")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap()
+    });
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "child failed: {stderr}");
+    let at = |mark: &str| {
+        stderr
+            .find(mark)
+            .unwrap_or_else(|| panic!("no {mark:?} in {stderr}"))
+    };
+    let (dropped, region_2, reached) = (
+        at("MARK dropped"),
+        at("MARK region 2 done"),
+        at("MARK reached"),
+    );
+    assert!(dropped < region_2 && region_2 < reached, "{stderr}");
+    assert!(
+        !stderr[..region_2].contains("boom in region 3"),
+        "printed for a dropped panic, or before its turn: {stderr}"
+    );
+    assert_eq!(
+        stderr[region_2..reached]
+            .matches("boom in region 3")
+            .count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!stderr[reached..].contains("boom in region 3"), "{stderr}");
 }
 
 /// A region of 200 units of 50 ms on 2 workers (10 s of work alone, 5 s with the helper),

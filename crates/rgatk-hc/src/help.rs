@@ -73,7 +73,9 @@ impl fmt::Debug for Helpers<'_> {
 /// `f` on units `0..units`, with the idle workers of `helpers`' run: exactly what
 /// `(0..units).map(&f).collect()` returns for a pure `f`, that is every unit's value in unit
 /// order, or the first error in unit order. If the first failing unit (in unit order) panicked,
-/// its panic is raised again here with its payload.
+/// its panic is raised again here with its payload and message ([`Caught::resume`]: on a worker
+/// of [`crate::par::run_ordered`], inside its `catch_quietly`, the message goes with the region's
+/// panic and is printed only if and when the calling thread raises it in region order).
 ///
 /// With [`Helpers::none`], or fewer than two units, the units run here, in order. Otherwise they
 /// are published to the queue, and this thread runs unclaimed units until none is left; it then
@@ -253,7 +255,7 @@ pub(crate) enum Next<J> {
 
 /// What the helpers did in a run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HelpCounts {
+pub struct HelpCounts {
     /// Tasks published: regions whose units were shared.
     pub regions_shared: u64,
     /// Their units.

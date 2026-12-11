@@ -56,7 +56,7 @@ use rgatk_common::panic::{catch_quietly, Caught};
 use rgatk_common::threads::Threads;
 use rgatk_java::random::JavaRandom;
 
-use crate::help::{Helpers, Next, WorkQueue};
+use crate::help::{HelpCounts, Helpers, Next, WorkQueue};
 use crate::regions::{AssemblyRegion, RegionRunStats, RegionSink, RunRandom};
 use crate::HcError;
 
@@ -288,12 +288,8 @@ impl Drop for StopOnDrop<'_> {
 /// What the threads of a [`run_ordered`] run did, beyond the traversal (`RGATK_HC_STATS`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PoolStats {
-    /// Regions whose units were shared with the helpers ([`crate::help::run_chunks`]).
-    pub regions_shared: u64,
-    /// Their units.
-    pub units: u64,
-    /// The units run by a worker other than the region's.
-    pub units_by_helpers: u64,
+    /// What the helpers did ([`crate::help::run_chunks`]).
+    pub helpers: HelpCounts,
     /// How long the reader's downsampler draws waited for the ordered stage (always zero in
     /// [`RngMode::ReaderOnly`]).
     pub reader_wait: Duration,
@@ -510,11 +506,8 @@ where
         drop(pending);
         result
     });
-    let counts = queue.counts();
     let pool = PoolStats {
-        regions_shared: counts.regions_shared,
-        units: counts.units,
-        units_by_helpers: counts.units_by_helpers,
+        helpers: queue.counts(),
         reader_wait: shared.reader_draw_wait(),
     };
     match result {
