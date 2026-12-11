@@ -40,7 +40,8 @@
 # only: GATK's record md5, the counts of records, SUSP_NOISY_ADJACENT_TP_VARIANT records, XC=1
 # records and FILTERED_HAPS>0 records, rgatk's `RGATK_HC_STATS flow` lines, timings and peak
 # footprint, then `GATE PASS` or `GATE FAIL` per run, `NOT READY` for a case that cannot run
-# (no GATK truth here, or rgatk exits 2: flow mode not available in this build), and
+# (no GATK truth here, or rgatk exits 2: flow mode not available in this build), `NOT TRUTH` for
+# a case whose GATK record md5 is not its pinned one (a failure; rgatk is then not compared), and
 # `ALL GATES PASS` when every run passed. Exit 0 only then. Coordinates, alleles and values stay
 # in data/hc/flow/<case>/.
 #
@@ -165,8 +166,13 @@ for c in "${CASES[@]}"; do
   fi
   split_vcf "$OUT/gatk.vcf.gz" "$OUT/gatk"
   echo "GATK : record md5 $(md5_of "$OUT/gatk.records"); $(counts "$OUT/gatk.records"); $(timing "$OUT/gatk.log")"
-  [ "$PIN" = - ] || [ "$(md5_of "$OUT/gatk.records")" = "$PIN" ] ||
-    echo "  GATK's record md5 is not the pinned $PIN"
+  # A case with a pinned md5 has Mac truth: GATK output that does not reproduce it (for example a
+  # Linux run without -XX:-UseLibmIntrinsic) is not truth, and rgatk is not compared with it.
+  if [ "$PIN" != - ] && [ "$(md5_of "$OUT/gatk.records")" != "$PIN" ]; then
+    echo "NOT TRUTH $c: GATK's record md5 is not the pinned $PIN"
+    failed=1
+    continue
+  fi
   [ "${GATK_ONLY:-}" = 1 ] && continue
 
   if [ -z "${BUILT:-}" ]; then
