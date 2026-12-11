@@ -25,9 +25,9 @@
 //! ordered stage's busy time (the combiner and the writer, the final flush included) and its share
 //! of the run's wall time (`OrderedStats`): the measure that decides whether the block combiner
 //! needs moving off the ordered stage (the spec's approach B). A threaded run in either mode
-//! then prints what the helpers did and how long the reader waited at downsampler draws, and how
-//! often and how long the workers, the reader and the ordered stage waited for each other
-//! (`report_pool`).
+//! then prints what the helpers did and how long the reader waited at downsampler draws, how
+//! often the workers slept (and how many of those wake-ups found nothing to do), and how often
+//! and how long the reader and the ordered stage waited for room and for results (`report_pool`).
 
 use std::cell::RefCell;
 use std::path::PathBuf;

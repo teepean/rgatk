@@ -75,10 +75,11 @@ pub const BGZF_BLOCK_DATA: usize = 65_495;
 /// the end of each wakes the writer, so fewer, larger messages mean fewer wake-ups.
 const BATCH_ITEMS: usize = 1024;
 
-/// Messages (batches) that may wait for the encoder: 4,096 items, so that the caller seldom
-/// waits when the encoder thread is not running for a while (on a busy machine). With 1,024
-/// items (4 batches of 256) the calling thread of a GVCF run at 32 threads on 10 cores waited for
-/// the encoder 5,663 times, 6.1 s in all; with 4,096 (16 of 256), 78 times, 0.2 s.
+/// Messages (batches) that may wait for the encoder: 4 batches of [`BATCH_ITEMS`] (4,096 items),
+/// so that the caller seldom waits when the encoder thread is not running for a while (on a busy
+/// machine). Measured with the same capacity in smaller batches: a GVCF run at 32 threads on 10
+/// cores waited for the encoder 5,663 times, 6.1 s in all, with 1,024 items (4 batches of 256),
+/// and 78 times, 0.2 s, with 4,096 (16 batches of 256); the shipped setting is 4 x 1,024.
 const INPUT_MESSAGES: usize = 4;
 
 /// One BGZF frame holding `data` (at most [`BGZF_BLOCK_DATA`] bytes; none for empty data):

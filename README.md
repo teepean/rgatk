@@ -160,6 +160,9 @@ jobs ran on the machine, so conservative; rgatk at 10 threads, peak memory footp
 | GVCF, private WGS CRAM, X outside the PARs | 568 s, 2,985 MiB | **32.8 s**, 757 MiB |
 | GVCF, private WGS CRAM, chr20 | 417 s, 1,962 MiB | **27.9 s**, 590 MiB |
 
+On Linux x86-64 (Ryzen 9 9950X, 32 threads, idle box) the Ultima chr20 VCF takes **179.2 s**, 671 MiB
+(GATK with GKL: 1,039 s), against 245.7 s before the performance work.
+
 ## Usage (MarkDuplicates)
 
 Build (Rust toolchain from `rust-toolchain.toml`; no C or Java toolchain needed):
@@ -283,7 +286,8 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   `##GATKCommandLine`. `RGATK_HC_STATS=1` in the environment prints on stderr at the end: in
   GVCF mode, the ordered stage's busy time and share of the run (combiner and writer); for any
   run with N > 1, what the helpers did and how long the reader waited at downsampler draws, and
-  how often and how long the workers, the reader and the writing thread waited for each other.
+  how often the workers slept (and how many of those wake-ups found nothing to do), and how often
+  and how long the reader and the ordered stage waited for room and for results.
 - **Errors and Ctrl-C**: the VCF is written to a hidden `.<name>.XXXXXX.tmp` beside `-O` and
   renamed into place on success; on an error or a signal nothing is left behind (except when `-O` is written directly, to a pipe
   or device, and after a second Ctrl-C, which ends the process at once and can leave the output

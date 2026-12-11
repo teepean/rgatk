@@ -655,7 +655,7 @@ fn record_pipeline(
         spent.push(r.vc);
         if spent.len() >= SPENT_BATCH {
             let records = std::mem::replace(&mut spent, Vec::with_capacity(SPENT_BATCH));
-            // Fails only once the writer is gone (aborted): they are dropped here then.
+            // The receiver outlives the pipeline (drop order), so this send never fails.
             let _ = spent_tx.send(records);
         }
         Ok((line.into_bytes(), Some(key)))

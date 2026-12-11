@@ -34,9 +34,9 @@
 //! or every sleeping worker is woken already; a woken worker takes a job when it runs if one is
 //! left, and wakes another in its place if it helps instead. (The count of woken workers may be
 //! too low, never too high: every worker that wakes, for whatever reason, takes one off it.) When
-//! the run stops (`WorkQueue::stop`), the jobs not taken
-//! are dropped, every idle worker wakes and ends, and owners and helpers claim no more units: an
-//! owner then waits for at most the one unit each helper is running.
+//! the run stops (`WorkQueue::stop`), the jobs not taken are dropped, every idle worker wakes and
+//! ends, and owners and helpers claim no more units: an owner then waits for at most the one unit
+//! each helper is running.
 
 use std::collections::VecDeque;
 use std::fmt;

@@ -350,9 +350,8 @@ impl SharedRandom {
     }
 
     /// The ordered stage takes a result of `bytes`: it no longer waits. Wakes the reader if that
-    /// ends its wait for room. (The budget is the one of the window the reader waits on, which
-    /// is `_budget` in a run.)
-    fn take(&self, bytes: usize, _budget: usize) {
+    /// ends its wait for room.
+    fn take(&self, bytes: usize) {
         let mut state = self.lock();
         state.waiting_bytes -= bytes;
         self.notify_if(state.wakes_reader(), state);
@@ -868,7 +867,7 @@ where
             if let Some(slot) = pending.remove(&next) {
                 match slot {
                     Slot::Done(Ok(w)) | Slot::Bypassed(w) => {
-                        shared.take(w.bytes, window.result_bytes);
+                        shared.take(w.bytes);
                         if let Err(e) = ordered(w.result, shared.turn(next)) {
                             break 'run Err(Stop::Error(e));
                         }
@@ -1267,16 +1266,10 @@ mod tests {
                 shared
             };
             let shared = over();
-            waits_until(
-                || shared.enter_pool(8, 1, bytes),
-                || shared.take(150, bytes.result_bytes),
-            );
+            waits_until(|| shared.enter_pool(8, 1, bytes), || shared.take(150));
             assert_eq!(counts(&shared), (1, 0));
             let shared = over();
-            waits_until(
-                || shared.enter_waiting(1, bytes, 30),
-                || shared.take(150, bytes.result_bytes),
-            );
+            waits_until(|| shared.enter_waiting(1, bytes, 30), || shared.take(150));
             assert_eq!(counts(&shared), (0, 30));
             let shared = over();
             waits_until(|| shared.enter_pool(8, 1, bytes), || drop(shared.turn(0)));
@@ -1384,8 +1377,10 @@ mod tests {
     }
 
     /// `enter` (a reader's wait for room) is still waiting after `not_enough` has run, and gets
-    /// in once `enough` has run too.
+    /// in once `enough` has run too. `waiting` tells that the wait is registered (counted under
+    /// the lock the reader waits with), so the steps never run before the reader waits.
     fn held_until(
+        waiting: impl Fn() -> bool,
         enter: impl FnOnce() -> bool + Send,
         not_enough: impl FnOnce(),
         enough: impl FnOnce(),
@@ -1397,7 +1392,9 @@ mod tests {
                 entered.store(true, Ordering::SeqCst);
                 ok
             });
-            std::thread::sleep(Duration::from_millis(30));
+            while !waiting() {
+                std::thread::yield_now();
+            }
             assert!(!entered.load(Ordering::SeqCst), "did not wait");
             not_enough();
             std::thread::sleep(Duration::from_millis(30));
@@ -1408,6 +1405,12 @@ mod tests {
             enough();
             assert!(reader.join().unwrap(), "did not get in");
         });
+    }
+
+    /// Whether the reader has registered a wait for room.
+    fn any_wait(shared: &SharedRandom) -> bool {
+        let waits = shared.reader_room_waits();
+        waits.pool + waits.count + waits.bytes > 0
     }
 
     /// Once held back, the reader goes on only when the limit that held it has a quarter free:
@@ -1423,6 +1426,7 @@ mod tests {
                 assert!(shared.enter_pool(8, i, roomy));
             }
             held_until(
+                || any_wait(&shared),
                 || shared.enter_pool(8, 8, roomy),
                 || {
                     shared.leave_pool(0);
@@ -1433,7 +1437,7 @@ mod tests {
             assert_eq!(counts(&shared), (6, 0));
             let waits = shared.reader_room_waits();
             assert_eq!((waits.pool, waits.count, waits.bytes), (1, 0, 0));
-            assert!(waits.time >= Duration::from_millis(60), "{:?}", waits.time);
+            assert!(waits.time > Duration::ZERO, "{:?}", waits.time);
 
             let bytes = Window {
                 result_bytes: 100,
@@ -1443,9 +1447,10 @@ mod tests {
             assert!(shared.enter_pool(8, 0, bytes));
             shared.leave_pool(150);
             held_until(
+                || any_wait(&shared),
                 || shared.enter_pool(8, 1, bytes),
-                || shared.take(60, bytes.result_bytes),
-                || shared.take(20, bytes.result_bytes),
+                || shared.take(60),
+                || shared.take(20),
             );
             assert_eq!(counts(&shared), (1, 70));
             let waits = shared.reader_room_waits();
@@ -1460,6 +1465,7 @@ mod tests {
                 assert!(shared.enter_pool(8, i, count));
             }
             held_until(
+                || any_wait(&shared),
                 || shared.enter_pool(8, 4, count),
                 || drop(shared.turn(0)),
                 || drop(shared.turn(1)),
