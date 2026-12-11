@@ -5,7 +5,10 @@
 
 use crate::cigar::Cigar;
 use crate::error::HcError;
+use crate::pairhmm::{available_levels, default_level, Level};
 use crate::reads::CigarOp;
+
+mod diag;
 
 /// `SWParameters`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +79,11 @@ pub fn last_index_of(reference: &[u8], query: &[u8]) -> i32 {
     -1
 }
 
+/// `MATRIX_MIN_CUTOFF = (int) -1.0e8`.
+const MATRIX_MIN_CUTOFF: i32 = -100_000_000;
+/// `lowInitValue = Integer.MIN_VALUE / 2`: the initial best gap scores.
+const LOW_INIT_VALUE: i32 = i32::MIN / 2;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Match,
@@ -92,6 +100,28 @@ pub fn align(
     parameters: &SwParameters,
     overhang: SwOverhang,
 ) -> Result<SwAlignment, HcError> {
+    align_at(default_level(), reference, alternate, parameters, overhang)
+}
+
+/// [`align`] with a forced matrix kernel (tests and timing): `Level::Scalar` and `Level::Sse2` are
+/// the row-major loop, every other level the anti-diagonal kernel. Every level gives the same
+/// alignment.
+///
+/// # Panics
+///
+/// If `level` is not in [`available_levels`].
+#[doc(hidden)]
+pub fn align_at(
+    level: Level,
+    reference: &[u8],
+    alternate: &[u8],
+    parameters: &SwParameters,
+    overhang: SwOverhang,
+) -> Result<SwAlignment, HcError> {
+    assert!(
+        available_levels().contains(&level),
+        "Smith-Waterman level {level:?} is not available on this CPU"
+    );
     if reference.is_empty() || alternate.is_empty() {
         return Err(HcError::Cigar(
             "Non-null, non-empty sequences are required for the Smith-Waterman calculation".into(),
@@ -112,6 +142,64 @@ pub fn align(
 
     let n = reference.len() + 1;
     let m = alternate.len() + 1;
+    let mats = match level {
+        // SSE2 alone has no 32-bit signed max or blend (SSE4.1), and the anti-diagonal kernel
+        // measured slower there than the row-major loop (Ultima 10 Mb, 32 threads: +21 s CPU)
+        Level::Scalar | Level::Sse2 => {
+            scalar_matrices(reference, alternate, n, m, overhang, parameters)
+        }
+        // SAFETY: `level` is in `available_levels()` (asserted above), which lists a level only
+        // when this CPU has its instruction set.
+        _ => unsafe { diag::matrices(level, reference, alternate, n, m, overhang, parameters) },
+    };
+    Ok(calculate_cigar(&mats, n, m, overhang))
+}
+
+/// What the traceback reads: the scores of the last column and the last row, and the backtrack
+/// of every interior cell.
+struct Matrices {
+    /// `last_col[i]`: the score at `(i, m - 1)` (index 0 unused).
+    last_col: Vec<i32>,
+    /// `last_row[j]`: the score at `(n - 1, j)` (index 0 unused).
+    last_row: Vec<i32>,
+    bt: Backtrack,
+}
+
+/// The backtrack matrix: `0` diagonal, `-k` a horizontal gap of `k`, `+k` a vertical gap of `k`.
+enum Backtrack {
+    /// `v[i * ncol + j]`.
+    RowMajor { v: Vec<i32>, ncol: usize },
+    /// Anti-diagonal-major: the interior cells of diagonal `d = i + j` from row
+    /// `i_lo(d) = max(1, d - (m - 1))` up, starting at `offsets[d]`.
+    Diag {
+        v: Vec<i32>,
+        offsets: Vec<usize>,
+        m: usize,
+    },
+}
+
+impl Backtrack {
+    fn get(&self, i: usize, j: usize) -> i32 {
+        match self {
+            Backtrack::RowMajor { v, ncol } => v[i * ncol + j],
+            Backtrack::Diag { v, offsets, m } => {
+                let d = i + j;
+                let i_lo = 1.max(d.saturating_sub(m - 1));
+                v[offsets[d] + (i - i_lo)]
+            }
+        }
+    }
+}
+
+/// `SmithWatermanJavaAligner`'s row-major matrix, as [`Matrices`].
+fn scalar_matrices(
+    reference: &[u8],
+    alternate: &[u8],
+    n: usize,
+    m: usize,
+    overhang: SwOverhang,
+    p: &SwParameters,
+) -> Matrices {
     let mut sw = vec![0i32; n * m];
     let mut btrack = vec![0i32; n * m];
     calculate_matrix(
@@ -122,9 +210,13 @@ pub fn align(
         n,
         m,
         overhang,
-        parameters,
+        p,
     );
-    Ok(calculate_cigar(&sw, &btrack, n, m, overhang))
+    Matrices {
+        last_col: (0..n).map(|i| sw[i * m + m - 1]).collect(),
+        last_row: sw[(n - 1) * m..].to_vec(),
+        bt: Backtrack::RowMajor { v: btrack, ncol: m },
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -138,8 +230,7 @@ fn calculate_matrix(
     overhang: SwOverhang,
     p: &SwParameters,
 ) {
-    const MATRIX_MIN_CUTOFF: i32 = -100_000_000; // (int) -1.0e8
-    let low_init_value = i32::MIN / 2;
+    let low_init_value = LOW_INIT_VALUE;
     let mut best_gap_v = vec![low_init_value; ncol + 1];
     let mut gap_size_v = vec![0i32; ncol + 1];
     let mut best_gap_h = vec![low_init_value; nrow + 1];
@@ -224,16 +315,9 @@ fn make_element(state: State, length: i32) -> (CigarOp, u32) {
     (op, length as u32)
 }
 
-fn calculate_cigar(
-    sw: &[i32],
-    btrack: &[i32],
-    nrow: usize,
-    ncol: usize,
-    overhang: SwOverhang,
-) -> SwAlignment {
+fn calculate_cigar(mats: &Matrices, nrow: usize, ncol: usize, overhang: SwOverhang) -> SwAlignment {
     let ref_length = (nrow - 1) as i32;
     let alt_length = (ncol - 1) as i32;
-    let at = |i: i32, j: i32| (i as usize) * ncol + j as usize;
 
     let mut p1: i32 = 0;
     let mut p2: i32;
@@ -248,7 +332,7 @@ fn calculate_cigar(
         // the diagonal wins
         p2 = alt_length;
         for i in 1..nrow as i32 {
-            let cur = sw[at(i, alt_length)];
+            let cur = mats.last_col[i as usize];
             if cur >= maxscore {
                 p1 = i;
                 maxscore = cur;
@@ -257,7 +341,7 @@ fn calculate_cigar(
         // now a larger score on the bottom-most row
         if overhang != SwOverhang::LeadingIndel {
             for j in 1..ncol as i32 {
-                let cur = sw[at(ref_length, j)];
+                let cur = mats.last_row[j as usize];
                 if cur > maxscore || (cur == maxscore && (ref_length - j).abs() < (p1 - p2).abs()) {
                     p1 = ref_length;
                     p2 = j;
@@ -275,7 +359,7 @@ fn calculate_cigar(
 
     let mut state = State::Match;
     loop {
-        let btr = btrack[at(p1, p2)];
+        let btr = mats.bt.get(p1 as usize, p2 as usize);
         let mut step_length = 1;
         let new_state = if btr > 0 {
             step_length = btr;
