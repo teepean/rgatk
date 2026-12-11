@@ -1,6 +1,8 @@
 //! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal and GVCF modes) and GenotypeGVCFs in Rust.
 
 pub mod activity;
+#[doc(hidden)]
+pub mod activity_chunk;
 pub mod af_calculator;
 pub mod annotate;
 pub mod assembler;

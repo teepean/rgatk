@@ -373,6 +373,41 @@ pub fn pileups_over_span<R: Borrow<HcRead>>(
 ) -> Result<Vec<SpanPileup>, HcError> {
     let len = usize::try_from(i64::from(end) - i64::from(start) + 1).unwrap_or(0);
     let mut out = vec![SpanPileup::default(); len];
+    for_each_element(reads, start, end, |at, state, element| {
+        let p = &mut out[at];
+        p.elements.push(element);
+        p.cigar_positions
+            .push((state.cigar_index as usize, state.offset_in_element as usize));
+    })?;
+    Ok(out)
+}
+
+/// The elements of [`pileups_over_span`], without the CIGAR positions, into `out`: one pileup
+/// per position of `start..=end` (empty where nothing covers it), the same elements in the same
+/// order. `out` is cleared first and its pileups' buffers reused. On an error `out` holds
+/// whatever was built before it.
+pub fn pileup_elements_over_span<R: Borrow<HcRead>>(
+    reads: &[R],
+    start: i32,
+    end: i32,
+    out: &mut Vec<Vec<PileupElement>>,
+) -> Result<(), HcError> {
+    let len = usize::try_from(i64::from(end) - i64::from(start) + 1).unwrap_or(0);
+    out.truncate(len);
+    out.iter_mut().for_each(Vec::clear);
+    out.resize_with(len, Vec::new);
+    for_each_element(reads, start, end, |at, _, element| out[at].push(element))
+}
+
+/// The stepping loop of [`pileups_over_span`]: each read in order stepped to its end, and `each`
+/// called with the index in `start..=end`, the read's state and the element, for every element
+/// on that span. A malformed read is an error wherever it lies.
+fn for_each_element<R: Borrow<HcRead>>(
+    reads: &[R],
+    start: i32,
+    end: i32,
+    mut each: impl FnMut(usize, &ReadState, PileupElement),
+) -> Result<(), HcError> {
     for (i, read) in reads.iter().enumerate() {
         let read = read.borrow();
         let mut state = ReadState::new();
@@ -384,13 +419,14 @@ pub fn pileups_over_span<R: Borrow<HcRead>>(
             if excluded(&state, read, pos as i32) {
                 continue;
             }
-            let p = &mut out[(pos - i64::from(start)) as usize];
-            p.elements.push(state.element(i, read));
-            p.cigar_positions
-                .push((state.cigar_index as usize, state.offset_in_element as usize));
+            each(
+                (pos - i64::from(start)) as usize,
+                &state,
+                state.element(i, read),
+            );
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// An `N` element, or a base inside the read's adaptor: left out of the pileup.

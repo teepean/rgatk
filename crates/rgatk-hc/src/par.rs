@@ -14,6 +14,11 @@
 //!   thread. The workers take the regions from one queue ([`crate::help`]), which also holds the
 //!   units of heavy regions that their owners share: a worker without a region helps with those
 //!   first;
+//! - the reader may also hand the workers **side jobs** ([`run_ordered_with_side`],
+//!   [`SideJobs`]): computations it may wait for, such as HaplotypeCaller's activity chunks
+//!   ([`crate::activity_chunk`]). They go in the same queue ahead of everything else, so a
+//!   worker takes a side job before any help unit or region; they have no index in region order
+//!   and nothing for the ordered stage;
 //! - the **calling thread** puts the results back in region order and runs the ordered stage
 //!   ([`RngTurn`]: the QD draws), then writes. When the next result in region order has not
 //!   come, it sleeps until that result's sender wakes it: later results wait for their turn
@@ -52,11 +57,11 @@
 //! the workers finish without needing anything else: a worker whose region shares its units
 //! ([`crate::help::run_chunks`]) runs every unclaimed unit itself and waits only for units a
 //! helper has claimed, and a helper running a unit waits for nothing (the argument is in
-//! [`crate::help`]). An idle worker waits on the queue only for a job, a help unit, or its end
-//! (the queue closed with no job left and no region running, or the run stopped). The reader
-//! waits only for the ordered stage to pass regions already handed out, or for a worker to be
-//! done with a region already handed out; never for anything the reader itself has still to
-//! produce:
+//! [`crate::help`]). An idle worker waits on the queue only for a side job, a job, a help unit,
+//! or its end (the queue closed with no job of either kind left and none running, or the run
+//! stopped). The reader waits only for the ordered stage to pass regions already handed out, for
+//! a worker to be done with a region already handed out, or for a side job already pushed; never
+//! for anything the reader itself has still to produce:
 //!
 //! - for a draw: until every region handed out is finished;
 //! - for room in the window, before handing out region `index` ([`Window`]): while `index −
@@ -70,7 +75,15 @@
 //!   bytes say: the budget is soft, and a result larger than all of it is admitted (it holds
 //!   back only the regions after it, until the ordered stage takes it);
 //! - for room with the workers: until fewer than [`pool_window`] regions are with them, which
-//!   the workers finish without the reader.
+//!   the workers finish without the reader;
+//! - for a side job it has pushed: a side job is a computation that waits for nothing (it needs
+//!   nothing from the reader, the ordered stage or another job once pushed), and the workers
+//!   take side jobs before anything else. A worker busy with a region or a unit finishes it
+//!   without the reader (above), so some worker comes to the side job and runs it to its end.
+//!   If the run stops first, the side job is dropped unrun, and a dropped side job reports that
+//!   it was dropped (an activity chunk's slot then holds `Dropped`), so a reader waiting for it
+//!   wakes and stops at its next region. Side jobs change nothing above: a worker running one
+//!   waits for nothing, so the regions and units after it still finish without the reader.
 //!
 //! Once held back, the reader waits for room with a margin: a quarter of the pool free (for a
 //! region to the workers), a quarter of the count, and a quarter of the byte budget or every
@@ -85,11 +98,13 @@
 //! wakes it only when that ends the wait, not at every region a worker or the ordered stage is
 //! done with. When the run stops (the end, the first error in region order, a reached panic,
 //! cancellation) the generator is marked stopped, which wakes every waiting reader and lets it
-//! go on, and the queue is stopped, which drops the regions not yet taken, wakes every waiting
-//! worker and ends the claims of shared units; the reader then stops at its next region, every
-//! worker once its current region or unit is done, and every thread is joined before returning.
+//! go on, and the queue is stopped, which drops the regions and side jobs not yet taken (each
+//! dropped side job telling its waiter), wakes every waiting worker and ends the claims of
+//! shared units; the reader then stops at its next region, every worker once its current region,
+//! side job or unit is done, and every thread is joined before returning.
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -453,8 +468,72 @@ impl Drop for RngTurn<'_> {
 /// GenotypeGVCFs' chunks of records.
 pub type Sink<'a, J> = dyn FnMut(J, u64) -> Result<(), HcError> + 'a;
 
-/// The workers' queue: jobs (HaplotypeCaller's regions), numbered in region order.
-type Jobs<J = AssemblyRegion> = WorkQueue<(u64, J)>;
+/// What the workers' queue holds.
+pub(crate) enum Queued<J> {
+    /// A job (HaplotypeCaller's region), with its number in region order.
+    Region(u64, J),
+    /// The reader's side job, queued ahead of every help unit and region
+    /// ([`WorkQueue::push_urgent`]).
+    Side(SideJob),
+}
+
+/// The workers' queue: jobs (HaplotypeCaller's regions), numbered in region order, and the
+/// reader's side jobs.
+type Jobs<J = AssemblyRegion> = WorkQueue<Queued<J>>;
+
+/// A computation the reader hands to the workers ([`SideJobs::push`]) and may wait for: it waits
+/// for nothing itself, catches its own panic, and reports its outcome, or that it was dropped
+/// unrun, through whatever it captured (as [`crate::activity_chunk::chunk_job`] does).
+pub type SideJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// The reader's handle for side jobs on the run's workers ([`run_ordered_with_side`]).
+#[derive(Clone, Copy)]
+pub struct SideJobs<'a> {
+    queue: &'a dyn SideQueue,
+    workers: usize,
+}
+
+/// What [`SideJobs`] needs of the queue (the queue's job type erased).
+trait SideQueue: Sync {
+    fn push_side(&self, job: SideJob) -> bool;
+    fn side_stopped(&self) -> bool;
+}
+
+impl<J: Send> SideQueue for Jobs<J> {
+    fn push_side(&self, job: SideJob) -> bool {
+        self.push_urgent(Queued::Side(job))
+    }
+
+    fn side_stopped(&self) -> bool {
+        self.is_stopped()
+    }
+}
+
+impl SideJobs<'_> {
+    /// Queues `job` ahead of every help unit and region job; the next worker free runs it. False
+    /// once the run has stopped: the job is then dropped unrun (and says so to its waiter).
+    pub fn push(&self, job: SideJob) -> bool {
+        self.queue.push_side(job)
+    }
+
+    /// The run's worker threads.
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
+
+    /// Whether the run has stopped: side jobs pushed now are dropped, and those queued were.
+    pub fn is_stopped(&self) -> bool {
+        self.queue.side_stopped()
+    }
+}
+
+impl fmt::Debug for SideJobs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SideJobs")
+            .field("workers", &self.workers)
+            .finish()
+    }
+}
 
 /// Stops the shared generator and the workers' queue when dropped, so a panic on the calling
 /// thread also wakes the reader and the workers before the scope joins them.
@@ -753,13 +832,53 @@ pub fn run_ordered<J, S, R, Read, Bypass, Work, Ordered>(
     read: Read,
     bypass: Bypass,
     work: Work,
-    mut ordered: Ordered,
+    ordered: Ordered,
 ) -> Result<(S, JavaRandom, PoolStats), HcError>
 where
     J: Send,
     S: Send,
     R: Send + ResultBytes,
     Read: FnOnce(&mut dyn RunRandom, &mut Sink<'_, J>) -> Result<S, HcError> + Send,
+    Bypass: Fn(&J) -> Option<R> + Send,
+    Work: Fn(&J, &Helpers<'_>) -> Result<R, HcError> + Sync,
+    Ordered: FnMut(R, RngTurn<'_>) -> Result<(), HcError>,
+{
+    run_ordered_with_side(
+        threads,
+        cancel,
+        rng,
+        mode,
+        window,
+        move |random: &mut dyn RunRandom, sink: &mut Sink<'_, J>, _: SideJobs<'_>| {
+            read(random, sink)
+        },
+        bypass,
+        work,
+        ordered,
+    )
+}
+
+/// [`run_ordered`], with the reader also given the run's [`SideJobs`]: computations it hands to
+/// the workers ahead of every help unit and region, and may wait for (the module documentation
+/// says why that cannot deadlock). A side job is not a region: it has no index, no result for
+/// the ordered stage, and no room in the window or the pool; the reader bounds its own.
+#[allow(clippy::too_many_arguments)]
+pub fn run_ordered_with_side<J, S, R, Read, Bypass, Work, Ordered>(
+    threads: Threads,
+    cancel: &CancelFlag,
+    rng: JavaRandom,
+    mode: RngMode,
+    window: Window,
+    read: Read,
+    bypass: Bypass,
+    work: Work,
+    mut ordered: Ordered,
+) -> Result<(S, JavaRandom, PoolStats), HcError>
+where
+    J: Send,
+    S: Send,
+    R: Send + ResultBytes,
+    Read: FnOnce(&mut dyn RunRandom, &mut Sink<'_, J>, SideJobs<'_>) -> Result<S, HcError> + Send,
     Bypass: Fn(&J) -> Option<R> + Send,
     Work: Fn(&J, &Helpers<'_>) -> Result<R, HcError> + Sync,
     Ordered: FnMut(R, RngTurn<'_>) -> Result<(), HcError>,
@@ -809,14 +928,18 @@ where
                     if !shared.enter_pool(pool_limit, index, window) {
                         return Err(HcError::Interrupted);
                     }
-                    if !queue.push((index, region)) {
+                    if !queue.push(Queued::Region(index, region)) {
                         shared.leave_pool(0);
                         return Err(HcError::Interrupted);
                     }
                     handed_out.set(index + 1);
                     Ok(())
                 };
-                catch_quietly(|| read(&mut handle, &mut sink))
+                let side = SideJobs {
+                    queue,
+                    workers: threads.get(),
+                };
+                catch_quietly(|| read(&mut handle, &mut sink, side))
             };
             // No more regions: the workers end once every region is done.
             queue.close();
@@ -832,8 +955,12 @@ where
             let done_tx = done_tx.clone();
             scope.spawn(move || {
                 let helpers = queue.helpers();
-                // Whether the worker comes back from a region (not from helping).
+                // Whether the worker comes back from a job (a region or a side job; not from
+                // helping).
                 let mut job_done = false;
+                // A side job's panic, which it should have caught itself: raised when the worker
+                // ends (failing the run), not here, where it would leave the job counted running.
+                let mut escaped = None;
                 while let Some(next) = queue.next(job_done) {
                     let (index, region) = match next {
                         Next::Help(task) => {
@@ -841,7 +968,14 @@ where
                             job_done = false;
                             continue;
                         }
-                        Next::Job(job) => job,
+                        Next::Job(Queued::Side(job)) => {
+                            if let Err(panic) = catch_quietly(job) {
+                                escaped.get_or_insert(panic);
+                            }
+                            job_done = true;
+                            continue;
+                        }
+                        Next::Job(Queued::Region(index, region)) => (index, region),
                     };
                     job_done = true;
                     // A panic is handed on as the region's outcome: raised if its turn comes,
@@ -863,6 +997,9 @@ where
                         break;
                     }
                     head.sent(index);
+                }
+                if let Some(panic) = escaped {
+                    panic.resume();
                 }
             });
         }
@@ -1608,5 +1745,215 @@ mod tests {
             "{ordered} sleeps for 2,000 results"
         );
         assert!(stats.waits.ordered_time >= Duration::from_millis(250));
+    }
+
+    // ------------------------------------------------------------ side jobs
+
+    use crate::activity_chunk::{chunk_job, ActivityChunk, ChunkOutcome};
+    use std::sync::{Arc, Barrier};
+
+    /// Yields until `flag` is set (the watchdog of the test calls a lost wake-up a deadlock).
+    fn spin_until(flag: &AtomicBool) {
+        while !flag.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+
+    /// An activity chunk over `[start, end]` without reads, on a reference of 1,000 `A`s: every
+    /// position's activity is `(0.0, 0)`.
+    fn empty_chunk(start: i32, end: i32) -> ActivityChunk {
+        ActivityChunk {
+            start,
+            end,
+            reads: Vec::new(),
+            contig_ref: Arc::from(vec![b'A'; 1_000]),
+            ploidy: 2,
+        }
+    }
+
+    /// One worker, busy with region 0 while the reader queues regions 1 to 3 and then a side
+    /// job: once region 0 is done, the worker runs the side job before any of the regions. (That
+    /// side jobs also come before help units is asserted on the queue, in `help`'s tests.)
+    #[test]
+    fn side_jobs_come_before_help_and_regions() {
+        let order = watched(|| {
+            let order = Arc::new(Mutex::new(Vec::<String>::new()));
+            let started = AtomicBool::new(false);
+            let gate = Barrier::new(2);
+            run_ordered_with_side(
+                Threads::new(1).unwrap(),
+                &CancelFlag::new(),
+                JavaRandom::new(1),
+                RngMode::ReaderOnly,
+                Window::default(),
+                |_, sink, side| {
+                    sink(region(0), 0)?;
+                    spin_until(&started);
+                    for i in 1..4 {
+                        sink(region(i), i)?;
+                    }
+                    let mine = Arc::clone(&order);
+                    assert!(side.push(Box::new(move || {
+                        mine.lock().unwrap().push("side".to_owned());
+                    })));
+                    gate.wait();
+                    Ok(RegionRunStats::default())
+                },
+                |_| None,
+                |r: &AssemblyRegion, _: &Helpers<'_>| {
+                    let i = index_of(r);
+                    if i == 0 {
+                        started.store(true, Ordering::SeqCst);
+                        gate.wait();
+                    }
+                    order.lock().unwrap().push(format!("r{i}"));
+                    Ok(Weighed { index: i, bytes: 0 })
+                },
+                |_, turn| {
+                    drop(turn);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let order = order.lock().unwrap().clone();
+            order
+        });
+        assert_eq!(order, ["r0", "side", "r1", "r2", "r3"]);
+    }
+
+    /// A side job queued when the run stops is dropped unrun, and its slot says so, waking the
+    /// reader that waits on it; a side job pushed after the stop is refused and dropped too.
+    #[test]
+    fn a_side_job_dropped_at_stop_says_so() {
+        let (result, queued, late, stopped) = watched(|| {
+            // The only worker is busy with region 1 until the reader has its side job's outcome.
+            let busy = AtomicBool::new(false);
+            let release = AtomicBool::new(false);
+            let pushed = AtomicBool::new(false);
+            let outcomes = Mutex::new(None);
+            let result = run_ordered_with_side(
+                Threads::new(1).unwrap(),
+                &CancelFlag::new(),
+                JavaRandom::new(1),
+                RngMode::ReaderOnly,
+                Window::default(),
+                |_, sink, side| {
+                    sink(region(0), 0)?;
+                    sink(region(1), 1)?;
+                    spin_until(&busy);
+                    let (job, slot) = chunk_job(empty_chunk(1, 10));
+                    let accepted = side.push(job);
+                    pushed.store(true, Ordering::SeqCst);
+                    // Region 0's ordered stage now fails: the run stops and drops the side job.
+                    let queued = slot.wait();
+                    let stopped = side.is_stopped();
+                    let (late_job, late_slot) = chunk_job(empty_chunk(1, 10));
+                    let late_accepted = side.push(late_job);
+                    let late = late_slot.try_take();
+                    release.store(true, Ordering::SeqCst);
+                    *outcomes.lock().unwrap() =
+                        Some(((accepted, queued), (late_accepted, late), stopped));
+                    Ok(RegionRunStats::default())
+                },
+                |r: &AssemblyRegion| {
+                    let i = index_of(r);
+                    (i == 0).then_some(Weighed { index: i, bytes: 0 })
+                },
+                |r: &AssemblyRegion, _: &Helpers<'_>| {
+                    busy.store(true, Ordering::SeqCst);
+                    spin_until(&release);
+                    Ok(Weighed {
+                        index: index_of(r),
+                        bytes: 0,
+                    })
+                },
+                |w, turn| {
+                    drop(turn);
+                    assert_eq!(w.index, 0);
+                    spin_until(&pushed);
+                    Err(HcError::Internal("stop here".into()))
+                },
+            );
+            let (queued, late, stopped) = outcomes.into_inner().unwrap().unwrap();
+            (result.map(|_| ()), queued, late, stopped)
+        });
+        assert!(
+            matches!(result, Err(HcError::Internal(ref m)) if m == "stop here"),
+            "{result:?}"
+        );
+        assert!(queued.0, "the side job was queued before the stop");
+        assert!(matches!(queued.1, ChunkOutcome::Dropped), "{:?}", queued.1);
+        assert!(stopped);
+        assert!(!late.0, "a side job pushed after the stop was taken");
+        assert!(
+            matches!(late.1, Some(ChunkOutcome::Dropped)),
+            "{:?}",
+            late.1
+        );
+    }
+
+    /// The reader pushes 100 side jobs (activity chunks), handing out a region every tenth, and
+    /// then waits for each one's slot: every chunk completes, with its activity, at 1, 2 and 8
+    /// workers, and every region still comes in order.
+    #[test]
+    fn run_ordered_with_side_runs_side_jobs() {
+        for threads in [1, 2, 8] {
+            let (seen, lens) = watched(move || {
+                let mut seen = Vec::new();
+                let mut lens = Vec::new();
+                let lens_ref = &mut lens;
+                run_ordered_with_side(
+                    Threads::new(threads).unwrap(),
+                    &CancelFlag::new(),
+                    JavaRandom::new(1),
+                    RngMode::Barrier,
+                    Window::default(),
+                    |_, sink, side| {
+                        assert_eq!(side.workers(), threads);
+                        let mut slots = Vec::new();
+                        let mut index = 0;
+                        for i in 0..100i32 {
+                            if i % 10 == 0 {
+                                sink(region(index), index)?;
+                                index += 1;
+                            }
+                            let (job, slot) = chunk_job(empty_chunk(i + 1, i + 1 + i % 7));
+                            assert!(side.push(job));
+                            slots.push(slot);
+                        }
+                        for slot in slots {
+                            match slot.wait() {
+                                ChunkOutcome::Done(Ok(values)) => {
+                                    assert!(values
+                                        .iter()
+                                        .all(|v| v.prob.to_bits() == 0 && v.soft_clips == 0));
+                                    lens_ref.push(values.len());
+                                }
+                                other => panic!("{other:?}"),
+                            }
+                        }
+                        assert!(!side.is_stopped());
+                        Ok(RegionRunStats::default())
+                    },
+                    |_| None,
+                    |r: &AssemblyRegion, _: &Helpers<'_>| {
+                        Ok(Weighed {
+                            index: index_of(r),
+                            bytes: 0,
+                        })
+                    },
+                    |w, turn| {
+                        drop(turn);
+                        seen.push(w.index);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                (seen, lens)
+            });
+            assert_eq!(seen, (0..10).collect::<Vec<_>>(), "{threads} workers");
+            let want: Vec<usize> = (0..100).map(|i| 1 + i % 7).collect();
+            assert_eq!(lens, want, "{threads} workers");
+        }
     }
 }
