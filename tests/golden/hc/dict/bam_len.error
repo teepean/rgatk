@@ -1,0 +1,6 @@
+A USER ERROR has occurred: Input files reference and reads have incompatible contigs: Found contigs with the same name but different lengths:
+  contig reference = chr2 / 1500
+  contig reads = chr2 / 1600.
+  reference contigs = [chr1, chr2]
+  reads contigs = [chr1, chr2]
+

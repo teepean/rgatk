@@ -1,0 +1,2 @@
+A USER ERROR has occurred: Fasta index file tests/fixtures/hc/dict/nofai/ref.fa.fai for reference tests/fixtures/hc/dict/nofai/ref.fa does not exist. Please see https://gatk.broadinstitute.org/hc/articles/360035531652-FASTA-Reference-genome-format for help creating it.
+

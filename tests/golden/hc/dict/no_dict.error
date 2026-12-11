@@ -1,0 +1,2 @@
+A USER ERROR has occurred: Fasta dict file tests/fixtures/hc/dict/nodict/ref.dict for reference tests/fixtures/hc/dict/nodict/ref.fa does not exist. Please see https://gatk.broadinstitute.org/hc/articles/360035531652-FASTA-Reference-genome-format for help creating it.
+

@@ -1,0 +1,1 @@
+java.lang.IllegalArgumentException: File is not a supported reference file type: tests/fixtures/hc/dict/seqext/ref.seq

@@ -1,0 +1,2 @@
+A USER ERROR has occurred: Couldn't read file tests/fixtures/hc/dict/dictlen/ref.fa. Error was: Index length does not match dictionary length for contig: chr2
+
