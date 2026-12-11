@@ -38,12 +38,28 @@
 //!   cutter cannot move until more is read, and it then holds the reads the sequential reader
 //!   holds at that iteration.
 //! - **Waiting.** The reader takes a chunk's result without waiting when it is ready; it waits
-//!   for it only when it cannot read on (a bound is reached, or the input is done or stopped). It
-//!   waits for nothing else: chunk jobs need nothing from the reader once pushed (`par.rs`'s
-//!   no-deadlock rule), and the sink's waits are `run_ordered`'s own.
+//!   for it only when it cannot read on (a bound is reached, or the input is done or stopped) or
+//!   while it catches the cutter up for a draw. It waits for nothing else besides the draw
+//!   itself: chunk jobs need nothing from the reader once pushed (`par.rs`'s no-deadlock rule),
+//!   and the sink's waits, and the draw's, are `run_ordered`'s own.
+//! - **Draws in VCF mode** ([`RngMode::Barrier`]). The downsampler's draws for a start group G
+//!   must come after the ordered stage's draws (the QD fix-ups) for the regions the sequential
+//!   reader has emitted before G's submits, and before those of the next region. Those submits
+//!   are at one point `p` ([`ReadFront::next_submit`] does not move until a read of the next
+//!   group is submitted), and the regions emitted before it, `N_G`, are those of the iterations
+//!   before `p.at`. So before a submit that draws ([`ReadFront::would_draw`]), the reader closes
+//!   the chunks up to [`ReadFront::final_before`] (G: every read starting before it has arrived),
+//!   runs the cutter through every interval locus before `p.at`, waiting for chunk results (for
+//!   a `Setup` or `Pre` point there is none in the shard: every earlier shard has drained), and
+//!   then submits; the draw ([`crate::par::ReaderRandom`]) waits until the ordered stage has
+//!   finished the `N_G` regions handed out. The gate holds the cutter below `p.at` until a read
+//!   of the next group is submitted, after G's last draw, so region `N_G` is emitted after every
+//!   draw of G, which all happen under one `N_G`. While the gate holds, the run-ahead bounds are
+//!   soft (above): the reader then holds the reads the sequential reader holds at `p`.
 //!
 //! A shard ends with the cutter's finish before the next shard is queried, so the cutter drains
-//! at every shard end. In GVCF mode ([`RngMode::ReaderOnly`]) the reader's draws never wait.
+//! at every shard end. In GVCF mode ([`RngMode::ReaderOnly`]) the reader's draws never wait, and
+//! the cutter is not caught up for them.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -56,7 +72,7 @@ use crate::par::{RngMode, SideJobs};
 use crate::read_front::{Phase, Point, ReadFront};
 use crate::regions::{
     ref_base_at, samples_from_header, Cutter, ReaderHooks, RegionRunStats, RegionSink, RunRandom,
-    ASSEMBLY_REGION_PADDING,
+    TraceEvent, ASSEMBLY_REGION_PADDING,
 };
 use crate::{
     iupac_transform, padded, passes_hc_filters, DownsampleEvent, HcError, HcRead, Interval,
@@ -117,7 +133,7 @@ pub struct ChunkStats {
     /// How often, and how long in all, the reader waited for a chunk's result.
     pub waits: u64,
     pub wait_time: Duration,
-    /// How often the reader held a downsampler draw until the cutter caught up (VCF mode).
+    /// How many start groups' draws the reader held until the cutter caught up (VCF mode).
     pub catch_ups: u64,
     /// The most chunks in flight at once.
     pub max_in_flight: usize,
@@ -126,9 +142,11 @@ pub struct ChunkStats {
 }
 
 /// [`find_regions`](crate::find_regions) with the per-position work on the workers of `front`:
-/// the same regions with their reads and indices, downsample events and errors. `hooks` gives
-/// the reference cap ([`ReaderHooks::contig_len_cap`]); its trace is the sequential reader's and
-/// is not called here.
+/// the same regions with their reads and indices, downsample events and errors, and in
+/// [`RngMode::Barrier`] the same draws after the same regions. `hooks` gives the reference cap
+/// ([`ReaderHooks::contig_len_cap`]); in [`RngMode::Barrier`] its trace receives a
+/// [`TraceEvent::Draw`] for each start group's first drawing submit, as the sequential reader's
+/// does (no other event).
 #[allow(clippy::too_many_arguments)]
 pub fn find_regions_chunked(
     source: &mut ReadSource,
@@ -171,6 +189,11 @@ pub fn find_regions_chunked(
             &mut chunk_stats,
             front.side,
             chunking,
+            front.mode,
+            match hooks.trace.as_mut() {
+                Some(trace) => Some(&mut **trace),
+                None => None,
+            },
             hooks.contig_len_cap,
         )?;
     }
@@ -192,6 +215,8 @@ fn run_shard_chunked(
     chunk_stats: &mut ChunkStats,
     side: SideJobs<'_>,
     chunking: Chunking,
+    mode: RngMode,
+    trace: Option<&mut (dyn FnMut(TraceEvent) + Send + '_)>,
     contig_len_cap: Option<usize>,
 ) -> Result<(), HcError> {
     let contig = shard[0].contig;
@@ -237,6 +262,10 @@ fn run_shard_chunked(
         ploidy: sample_ploidy,
         side,
         chunking,
+        mode,
+        trace,
+        drew: None,
+        catching_up: false,
         stats: chunk_stats,
         live: VecDeque::new(),
         inflight: VecDeque::new(),
@@ -278,7 +307,7 @@ enum Cut {
 }
 
 /// One shard's chunked reader (module documentation).
-struct ShardReader<'s, 'r> {
+struct ShardReader<'s, 'r, 't> {
     front: ReadFront,
     cutter: Cutter<'s>,
     /// The shard's merged unpadded intervals.
@@ -291,6 +320,15 @@ struct ShardReader<'s, 'r> {
     ploidy: usize,
     side: SideJobs<'r>,
     chunking: Chunking,
+    /// Who draws: in [`RngMode::Barrier`] the cutter catches up before a draw.
+    mode: RngMode,
+    /// The test trace ([`ReaderHooks::trace`]): the draw points, in [`RngMode::Barrier`].
+    trace: Option<&'r mut (dyn FnMut(TraceEvent) + Send + 't)>,
+    /// The start of the last group that drew.
+    drew: Option<i32>,
+    /// The cutter is being caught up for a draw: chunks are closed short and their results
+    /// waited for.
+    catching_up: bool,
     stats: &'r mut ChunkStats,
     /// Arrived reads that LIBS can collect and that may reach a chunk not yet closed, in arrival
     /// order (sorted by start).
@@ -310,7 +348,7 @@ struct ShardReader<'s, 'r> {
     input_done: bool,
 }
 
-impl ShardReader<'_, '_> {
+impl ShardReader<'_, '_, '_> {
     /// The reader loop; the shard's downsample events (reads-header contigs) once its last
     /// region is handed out.
     fn run(
@@ -321,7 +359,7 @@ impl ShardReader<'_, '_> {
         loop {
             let mut progressed = false;
             if self.reading() && !(self.gate_open() && self.bound_reached()) {
-                self.read_one(input, rng);
+                self.read_one(input, rng)?;
                 progressed = true;
             }
             progressed |= self.close_chunks();
@@ -381,12 +419,14 @@ impl ShardReader<'_, '_> {
         self.errors.insert(i, (point, error));
     }
 
-    /// Reads one input item into the front, and takes in the reads that arrive.
+    /// Reads one input item into the front, and takes in the reads that arrive. Before a submit
+    /// that draws, the draw rule (module documentation); an error there (of an iteration before
+    /// the draw's, or the run stopping) is returned.
     fn read_one(
         &mut self,
         input: &mut dyn Iterator<Item = Result<HcRead, HcError>>,
         rng: &mut dyn RunRandom,
-    ) {
+    ) -> Result<(), HcError> {
         let at = self.front.next_submit();
         let failed = match input.next() {
             None => {
@@ -394,7 +434,12 @@ impl ShardReader<'_, '_> {
                 self.front.finish().err()
             }
             Some(Err(e)) => Some(e),
-            Some(Ok(read)) => self.front.submit(read, rng).err(),
+            Some(Ok(read)) => {
+                if self.mode == RngMode::Barrier && self.front.would_draw(&read) {
+                    self.before_draw(&read)?;
+                }
+                self.front.submit(read, rng).err()
+            }
         };
         if let Some(e) = failed {
             self.input_done = true;
@@ -410,12 +455,64 @@ impl ShardReader<'_, '_> {
             }
         }
         self.stats.max_cached_reads = self.stats.max_cached_reads.max(self.cutter.cached_reads());
+        Ok(())
+    }
+
+    /// The draw rule (module documentation), before submitting `read`, which draws: the cutter
+    /// runs every interval locus before the submit's point, so that the draw sees the regions the
+    /// sequential reader has handed out there. A group's later draws find it caught up.
+    fn before_draw(&mut self, read: &HcRead) -> Result<(), HcError> {
+        let p = self.front.next_submit();
+        if self.next_iter.1 > p.at {
+            // Unreachable: the gate holds the cutter at or before every submit's point.
+            return Err(HcError::Internal(format!(
+                "the chunked reader's cutter is at {}:{}, past the draw at {}",
+                self.name, self.next_iter.1, p.at
+            )));
+        }
+        self.catching_up = true;
+        let caught = self.catch_up(p.at);
+        self.catching_up = false;
+        caught?;
+        if self.drew != Some(read.start) {
+            self.drew = Some(read.start);
+            self.stats.catch_ups += 1;
+            if let Some(trace) = self.trace.as_mut() {
+                trace(TraceEvent::Draw {
+                    start: read.start,
+                    at: p.at,
+                    regions: self.cutter.regions_emitted(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the cutter through every interval locus before `at`, closing chunks short and
+    /// waiting for their results. Every read starting before `at` has arrived (the drawing
+    /// group starts after it), so every chunk it needs can be closed.
+    fn catch_up(&mut self, at: i32) -> Result<(), HcError> {
+        while self.next_iter.1 < at {
+            let closed = self.close_chunks();
+            match self.run_cutter()? {
+                Cut::Stepped => {}
+                Cut::Idle if closed => {}
+                // Unreachable: the gate is open below `at`, before the last locus.
+                Cut::Done | Cut::Idle => {
+                    return Err(HcError::Internal(format!(
+                        "the chunked reader stalled at {}:{} catching up for a draw at {at}",
+                        self.name, self.next_iter.1
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Closes the chunks that can be closed (module documentation); whether any was.
     fn close_chunks(&mut self) -> bool {
         let limit = i64::from(self.front.final_before()).min(self.ref_len as i64 + 1);
-        let shorter = !self.reading() || self.bound_reached();
+        let shorter = self.catching_up || !self.reading() || self.bound_reached();
         let mut closed = false;
         while let Some((iv, a)) = self.next_chunk {
             if self.inflight.len() >= self.chunking.chunks_in_flight {
@@ -507,7 +604,7 @@ impl ShardReader<'_, '_> {
 
     /// The activity at `q` (the cutter's next locus): from the taken chunk, or the next chunk's
     /// slot. None when that chunk is not closed yet, or not done and the reader can read on
-    /// instead of waiting.
+    /// instead of waiting (it never can while catching up for a draw).
     fn result_at(&mut self, q: i32) -> Result<Option<PositionActivity>, HcError> {
         loop {
             if let Some(ready) = &self.ready {
@@ -522,10 +619,19 @@ impl ShardReader<'_, '_> {
             let Some(next) = self.inflight.front() else {
                 return Ok(None);
             };
-            debug_assert_eq!(next.start, q, "chunks are consumed in order");
+            if next.start != q {
+                // Unreachable: chunks are cut from the cutter's loci in order and consumed in
+                // order. Never use another position's activity.
+                return Err(HcError::Internal(format!(
+                    "the chunked reader's next chunk starts at {}:{}, not at its next locus {q}",
+                    self.name, next.start
+                )));
+            }
             let outcome = match next.slot.try_take() {
                 Some(outcome) => outcome,
-                None if self.reading() && !self.bound_reached() => return Ok(None),
+                None if !self.catching_up && self.reading() && !self.bound_reached() => {
+                    return Ok(None)
+                }
                 None => {
                     let t = Instant::now();
                     let outcome = next.slot.wait();

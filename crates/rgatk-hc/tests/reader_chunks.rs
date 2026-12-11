@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,8 @@ use rgatk_hc::read_front::{Phase, Point, ReadFront};
 use rgatk_hc::regions::AssemblyRegion;
 use rgatk_hc::{
     find_regions_traced, iupac_transform, padded, parse_intervals, passes_hc_filters,
-    run_haplotype_caller, whole_contigs_in_reads_order, HcError, Interval, ReadSource, ReaderHooks,
+    run_haplotype_caller, whole_contigs_in_reads_order, CellRandom, HcError, Interval, ReadSource,
+    ReaderHooks, TraceEvent,
 };
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
@@ -573,4 +575,170 @@ fn gvcf_goldens_with_tiny_chunks() {
             assert!(records > 9_000, "{name}: {records} records");
         }
     }
+}
+
+/// Every VCF golden through `run_haplotype_caller` on threads with one- and two-position chunks
+/// (and, for `tiny`, every other bound at 1) and the default chunking: the QD fix-ups draw from
+/// the generator after the downsampler's draws as GATK makes them.
+#[test]
+fn vcf_goldens_with_tiny_chunks() {
+    let cases = vcfcases::cases();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, chunking) in CHUNKINGS {
+        for threads in [2, 3, 8] {
+            let (failures, records) = check_cases(&cases, dir.path(), threads, |config| {
+                let mut config = config.clone();
+                config.tuning.chunking = chunking;
+                run_haplotype_caller(&config)?;
+                Ok(fs::read(&config.output).unwrap())
+            });
+            assert!(failures.is_empty(), "{name}: {}", failures.join("\n"));
+            assert!(records > 200, "{name}: {records} records");
+        }
+    }
+}
+
+/// What a run drew: the `Draw` trace events `(G, pos_G, N_G)` (a start group's first drawing
+/// submit, its iteration, and the regions emitted before it over the run), the generator as each
+/// region's ordered-stage draw found it, and the generator after the run.
+#[derive(Debug, PartialEq)]
+struct Draws {
+    draws: Vec<(i32, i32, usize)>,
+    states: Vec<JavaRandom>,
+    last: JavaRandom,
+}
+
+/// The draws of a sink that, per region, records the generator and draws one `nextGaussian`
+/// for an active region (as a QD fix-up would).
+fn ordered_draw(rng: &mut JavaRandom, active: bool) -> JavaRandom {
+    let state = rng.clone();
+    if active {
+        rng.next_gaussian();
+    }
+    state
+}
+
+/// The sequential reader on one thread, the downsampler and the sink sharing the generator.
+fn one_thread_draws(input: &Input) -> Draws {
+    let (reference, mut source, intervals) = open(input).unwrap();
+    let rng = RefCell::new(JavaRandom::new(GATK_RANDOM_SEED));
+    let mut draws = Vec::new();
+    let mut states = Vec::new();
+    let mut trace = |event: TraceEvent| {
+        if let TraceEvent::Draw { start, at, regions } = event {
+            draws.push((start, at, regions));
+        }
+    };
+    find_regions_traced(
+        &mut source,
+        &reference,
+        &intervals,
+        2,
+        &mut CellRandom(&rng),
+        &mut |region, _| {
+            states.push(ordered_draw(&mut rng.borrow_mut(), region.span.active));
+            Ok(())
+        },
+        &mut ReaderHooks {
+            trace: Some(&mut trace),
+            contig_len_cap: None,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{input:?}: {e}"));
+    Draws {
+        draws,
+        states,
+        last: rng.into_inner(),
+    }
+}
+
+/// The chunked reader in VCF mode ([`RngMode::Barrier`]) on `workers` workers, the ordered
+/// stage drawing as [`one_thread_draws`]' sink does.
+fn threaded_draws(input: &Input, workers: usize, chunking: Chunking) -> Draws {
+    let (reference, mut source, intervals) = open(input).unwrap();
+    let mut draws = Vec::new();
+    let mut states = Vec::new();
+    let mut trace = |event: TraceEvent| {
+        if let TraceEvent::Draw { start, at, regions } = event {
+            draws.push((start, at, regions));
+        }
+    };
+    let (_, _, last) = regions_on_threads(
+        &mut source,
+        &reference,
+        &intervals,
+        2,
+        workers,
+        chunking,
+        RngMode::Barrier,
+        &mut ReaderHooks {
+            trace: Some(&mut trace),
+            contig_len_cap: None,
+        },
+        |region| Ok(Held(region.span.active)),
+        |active, turn| {
+            states.push(turn.draw(|rng| ordered_draw(rng, active.0)));
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|e| panic!("{input:?}: {e}"));
+    Draws {
+        draws,
+        states,
+        last,
+    }
+}
+
+/// Review Focus 1 and 5: in VCF mode every start group's draws come after the regions the
+/// sequential reader has emitted before its pull point, and before the next one, at every worker
+/// count and chunking: the same `(G, pos_G, N_G)` and the same generator for every region's
+/// draws. The inputs have draws at the first locus, in the look-ahead, after a coverage gap and
+/// in a second shard's setup.
+#[test]
+fn draw_points_match_one_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut inputs = Vec::new();
+    for (sam, reference) in [
+        ("handoff.sam", "ref_asm.fa"),
+        ("lookahead.sam", "ref_asm.fa"),
+        ("downsample.sam", "ref.fa"),
+        ("deep_qd.sam", "ref_asm.fa"),
+        ("gvcf_allref.sam", "ref_asm.fa"),
+    ] {
+        let text = fs::read_to_string(hc_fixture(sam)).unwrap();
+        inputs.push(Input {
+            bam: bam_from_sam_text(dir.path(), sam.trim_end_matches(".sam"), &text),
+            reference: hc_fixture(reference),
+            intervals: Vec::new(),
+        });
+    }
+    for name in ["gap_then_deep", "two_contigs", "single_locus"] {
+        inputs.push(Input::of_case(&reader_case(name), dir.path()));
+    }
+    let (mut groups, mut after_regions, mut gaussians) = (0, 0, 0);
+    for input in &inputs {
+        let oracle = one_thread_draws(input);
+        groups += oracle.draws.len();
+        after_regions += oracle.draws.iter().filter(|d| d.2 > 0).count();
+        gaussians += usize::from(oracle.states.windows(2).any(|w| w[0] != w[1]));
+        for workers in WORKERS {
+            for (name, chunking) in CHUNKINGS {
+                let got = threaded_draws(input, workers, chunking);
+                let what = format!("{input:?}: {workers} workers, {name}");
+                assert_eq!(got.draws, oracle.draws, "{what}: draw points");
+                assert_eq!(got.states.len(), oracle.states.len(), "{what}: regions");
+                for (k, (g, o)) in got.states.iter().zip(&oracle.states).enumerate() {
+                    assert_eq!(g, o, "{what}: the generator at region {k}");
+                }
+                assert_eq!(got.last, oracle.last, "{what}: the generator after the run");
+            }
+        }
+    }
+    // Draws with regions before them, and ordered-stage draws between them.
+    assert!(groups >= 10, "{groups} drawing groups");
+    assert!(after_regions >= 3, "{after_regions} groups after a region");
+    assert!(
+        gaussians >= 3,
+        "{gaussians} inputs with ordered-stage draws"
+    );
 }

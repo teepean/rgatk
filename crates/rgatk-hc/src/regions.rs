@@ -217,8 +217,9 @@ pub enum TraceEvent {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ReaderHooks<'a> {
-    /// Receives every [`TraceEvent`] of the sequential reader (`Send`, so that hooks can go to a
-    /// reader thread).
+    /// Receives every [`TraceEvent`] of the sequential reader, or the chunked reader's
+    /// [`TraceEvent::Draw`] events in VCF mode (`crate::chunked`); `Send`, so that hooks can go to
+    /// a reader thread.
     pub trace: Option<&'a mut (dyn FnMut(TraceEvent) + Send)>,
     /// Truncates each shard's reference bases (for the activity's reference check) to this
     /// many, so that a test reaches the past-the-reference-end error, which the interval checks
