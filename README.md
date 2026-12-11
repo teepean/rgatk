@@ -146,6 +146,20 @@ time and peak memory footprint. The whole genome's 1-thread run will be done on 
 | Ultima HG002 chr20:1-10 Mb (~30–40x) | 309,193 | 519 s, 1,079 MiB | 599 s, 87 MiB | **97 s**, 267 MiB |
 | Private WGS CRAM, whole genome | 58,749,130 | 22,580 s, 5,581 MiB | – | **2,941 s** (7.7x), 2,535 MiB |
 
+**HaplotypeCaller, after the performance work** (`docs/superpowers/results/2026-12-hc-performance.md`).
+Helpers for heavy regions, a memory-bounded read window and a BGZF writer pipeline, on top of the
+vectorised PairHMM. The output is identical to GATK's. Measured on the Mac (10 cores) while other
+jobs ran on the machine, so conservative; rgatk at 10 threads, peak memory footprint:
+
+| Run | GATK | rgatk, 10 threads |
+|---|---:|---:|
+| VCF, private WGS CRAM, whole genome | 18,962 s, 4,078 MiB | **1,426 s** (13.3x), 1,051 MiB |
+| VCF, Ultima HG002 chr20 | 5,578 s, 2,770 MiB | **412 s** (13.5x), 215 MiB |
+| VCF, private WGS CRAM, chr20 | 372 s, 3,845 MiB | **26.3 s**, 410 MiB |
+| GVCF, private WGS CRAM, whole genome | 22,580 s, 5,581 MiB | **1,701 s** (13.3x), 1,729 MiB |
+| GVCF, private WGS CRAM, X outside the PARs | 568 s, 2,985 MiB | **32.8 s**, 757 MiB |
+| GVCF, private WGS CRAM, chr20 | 417 s, 1,962 MiB | **27.9 s**, 590 MiB |
+
 ## Usage (MarkDuplicates)
 
 Build (Rust toolchain from `rust-toolchain.toml`; no C or Java toolchain needed):
