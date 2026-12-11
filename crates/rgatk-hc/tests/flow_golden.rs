@@ -48,7 +48,7 @@ fn same_records(a: &str, b: &str) {
 #[test]
 fn flow_goldens_answer_recon() {
     let cases = flow_cases();
-    assert_eq!(cases.len(), 32, "flow_cases.tsv");
+    assert_eq!(cases.len(), 38, "flow_cases.tsv");
     for case in &cases {
         let exit = flow_exit(&case.name);
         match case.failure_text() {
@@ -97,6 +97,26 @@ fn flow_goldens_answer_recon() {
     // change nothing.
     same_records("flow_hidden", "flow_basic");
     same_records("flow_sor_default", "flow_basic");
+    same_records("flow_noisy.mbq10", "flow_noisy.mbq10_long");
+
+    // On flow_noisy each override changes GATK's output (on flow_basic none does): -mbq 10 its
+    // regions (the Q9 alt bases at flowA:1800 make an active region only at mbq 0), the pruning
+    // options the assembled haplotypes, and dynamic read disqualification the records.
+    for (case, exts) in [
+        ("flow_noisy.mbq10", &["igv", "state", "vcf"][..]),
+        ("flow_noisy.mbq10_long", &["igv", "state", "vcf"][..]),
+        ("flow_noisy.noadaptive", &["state", "vcf"][..]),
+        ("flow_noisy.lod_default", &["state", "vcf"][..]),
+        ("flow_noisy.nodyn", &["vcf"][..]),
+    ] {
+        for ext in exts {
+            assert_ne!(
+                flow_golden(case, ext),
+                flow_golden("flow_noisy", ext),
+                "{case}.{ext}: GATK's output equals flow_noisy's"
+            );
+        }
+    }
 
     // Ploidy 1 with allele filtering: GATK stops in AlleleFilteringHC (flow-mode.md §0.4).
     assert_eq!(flow_exit("flow_basic.p1"), 3, "flow_basic.p1: GATK exit");

@@ -34,8 +34,11 @@ Writes:
 - flow_hardclip.sam: flowA reads with one het SNP (flowA:1000, the only active region). Reads
   near it carry input hard clips (10H140M / 140M10H) with tp/t0 still 150 long (the pre-clip
   length). One read stored with tp:B:C crosses the active region's padded edge.
-- err_<x>.sam: flow_basic with one change each (see ERR_* below): no_tp_first, no_tp_later,
-  pl_illumina, no_fo, fo_short, tp_unsigned, t0_type, rg_missing, mc_text.
+- flow_noisy.sam: flow_basic's reads with low-quality mismatches and noise alleles (see
+  noisy_reads), for the mode options that flow_basic cannot tell apart.
+- err_<x>.sam: a few of flow_basic's reads (see ERR_*_READS), with one change each:
+  no_tp_first, no_tp_later, pl_illumina, no_fo, fo_short, tp_unsigned, t0_type, rg_missing,
+  mc_text.
 """
 import hashlib
 import os
@@ -55,8 +58,8 @@ POLY_C = (2400, 12)
 # The reads the error fixtures change (flow_basic's read names), chosen from flow_basic's GATK
 # goldens (tests/golden/hc/flow/flow_basic.{igv,state}). flowA:250-350 is the first region that
 # reaches the likelihoods (flowA:1-56 assembles only the reference); its trimmed span is 280-320.
-# - b00028 (flowA:141-290) is that region's first likelihood read: the reads before it in the
-#   region's order end before 289, so fewer than 10 bases are left after trimming.
+# - b00028 (flowA:141-290) is that region's first likelihood read: in flow_basic the reads before
+#   it in the region's order end before 289, so fewer than 10 bases are left after trimming.
 # - b00052 (flowA:261-410) is a later read of the same region.
 # - b00467 (flowA:2336-2486, 69M1D81M) lies inside both the padded span of flowA:2360-2450
 #   (2260-2550) and its trimmed span (2312-2487: the poly-C deletion padded by 75 + 12), so no
@@ -66,6 +69,11 @@ ERR_NO_TP_LATER = "b00052"
 ERR_TP_UNSIGNED = "b00467"
 ERR_T0_TYPE = "b00052"
 ERR_RG_MISSING = "b00052"
+# The reads the error fixtures keep (see main()), the fewest found that give GATK the same error
+# as the whole of flow_basic did: b00028 and b00052 as above, with b00039 and b00041, two reads of
+# the SNP's haplotype (one alt read gives no active region); b00467 alone for tp_unsigned.
+ERR_SNP300_READS = ("b00028", "b00039", "b00041", "b00052")
+ERR_POLYC_READS = ("b00467",)
 # flow_hardclip's tp:B:C read, flowA:851-1000: it crosses the padded start (862) of the only
 # active region (flowA:962-1037) and keeps 21 bases after trimming to 980-1020.
 HARDCLIP_UNSIGNED = "h00170"
@@ -418,6 +426,80 @@ def hardclip_reads(ref):
     return reads
 
 
+def other_base(rng, b):
+    return rng.choice([c for c in "ACGT" if c != b])
+
+
+def noisy_reads(ref):
+    """flow_basic's reads with noise (flowA only; every read keeps its alignment), so that the
+    mode options flow_basic cannot tell apart change GATK's output:
+    - low-quality alt bases: at flowA:650 (Q3-9, every other read covering it) and at 1800 (Q9,
+      every read covering it), and 1-2 random Q2-9 mismatches in 30% of the reads. At mbq 0
+      flowA:1800 becomes an active region and a call; -mbq 10 skips these bases in the activity
+      profile and in assembly;
+    - high-quality (Q30) noise alleles near the called variants, carried by 1-4 reads, some on
+      the alt haplotype's reads only (branch multiplicities of half the coverage), and one random
+      Q25 error in 20% of the reads: low-multiplicity graph branches for the adaptive pruner and
+      its LOD threshold;
+    - 8 reads with 10 random Q30 mismatches each, over the variants at 900 and 1100: badly
+      fitting reads for the read-disqualification thresholds."""
+    reads = basic_reads(ref)
+    a = ref["flowA"]
+    rng = random.Random(20261214)
+    pure = [r for r in reads if r.contig == "flowA" and r.cigar == f"{READ_LEN}M"]
+    edits = {}  # read name -> {offset: (base, qual)}
+
+    def put(r, off, base, qual):
+        edits.setdefault(r.name, {})[off] = (base, qual)
+
+    def covering(pos, margin=10):
+        return [r for r in pure if r.pos + margin <= pos <= r.pos + READ_LEN - 1 - margin]
+
+    for pos, step, lo in ((650, 2, 3), (1800, 1, 9)):
+        alt = alt_of(a[pos - 1])
+        for r in covering(pos)[::step]:
+            put(r, pos - r.pos, alt, rng.randint(lo, 9))
+    for pos, n in ((310, 1), (322, 2), (285, 3), (912, 2), (885, 3), (1120, 3), (1085, 2),
+                   (2380, 4), (2432, 2), (2372, 3)):
+        alt = other_base(rng, a[pos - 1])
+        for r in covering(pos)[1::3][:n]:
+            put(r, pos - r.pos, alt, 30)
+    # noise alleles on the alt haplotype's reads only, a few bases from its SNP: the branch's
+    # multiplicities are then the haplotype's (about half the coverage)
+    for snp, pos, n in ((300, 303, 2), (300, 296, 3), (900, 903, 3), (900, 897, 2)):
+        alt = other_base(rng, a[pos - 1])
+        carriers = [r for r in covering(pos) if r.seq[snp - r.pos] != a[snp - 1]]
+        for r in carriers[1::2][:n]:
+            put(r, pos - r.pos, alt, 30)
+    heavy = covering(900, 20)[2::7][:4] + covering(1100, 20)[3::7][:4]
+    for r in heavy:
+        for off in rng.sample(range(5, READ_LEN - 5), 10):
+            put(r, off, other_base(rng, r.seq[off]), 30)
+    for r in reads:
+        if r.contig != "flowA" or r.name.startswith("edge"):
+            continue
+        if rng.random() < 0.3:
+            for off in rng.sample(range(READ_LEN), rng.randint(1, 2)):
+                put(r, off, other_base(rng, r.seq[off]), rng.randint(2, 9))
+        if rng.random() < 0.2:
+            off = rng.randrange(READ_LEN)
+            put(r, off, other_base(rng, r.seq[off]), 25)
+    for r in reads:
+        e = edits.get(r.name)
+        if not e:
+            continue
+        s = list(r.seq)
+        for off, (base, _) in e.items():
+            s[off] = base
+        r.seq = "".join(s)
+        r.tags()  # flow tags of the changed bases
+        q = list(r.qual)
+        for off, (_, qual) in e.items():
+            q[off] = chr(33 + qual)
+        r.qual = "".join(q)
+    return reads
+
+
 def main():
     os.makedirs(FIX, exist_ok=True)
     ref, m5 = reference()
@@ -428,9 +510,17 @@ def main():
     write_sam("flow_lowmq.sam", header(m5), lowmq(basic))
     write_sam("flow_weak.sam", header(m5), weak_reads(ref))
     write_sam("flow_hardclip.sam", header(m5), hardclip_reads(ref))
+    write_sam("flow_noisy.sam", header(m5), noisy_reads(ref))
 
-    def err(name, hdr=None, change=None):
-        reads = fresh(basic)
+    # The error fixtures hold only the reads GATK needs to give the same error as on the whole of
+    # flow_basic: a few reads over the SNP at flowA:300 (the first region with likelihoods), over
+    # the poly-C deletion (tp_unsigned), or the changed read alone (rg_missing fails on reading
+    # it).
+    snp300 = set(ERR_SNP300_READS)
+    poly_c = set(ERR_POLYC_READS)
+
+    def err(name, names, hdr=None, change=None):
+        reads = [r for r in fresh(basic) if r.name in names]
         if change is not None:
             change(reads)
         write_sam(f"err_{name}.sam", hdr or header(m5), reads)
@@ -438,16 +528,15 @@ def main():
     def set_attr(read_name, attr, value):
         return lambda reads: setattr(by_name(reads, read_name), attr, value)
 
-    err("no_tp_first", change=set_attr(ERR_NO_TP_FIRST, "drop_tp", True))
-    err("no_tp_later", change=set_attr(ERR_NO_TP_LATER, "drop_tp", True))
-    err("pl_illumina", hdr=header(m5, pl="ILLUMINA"))
-    err("no_fo", hdr=header(m5, fo=None))
-    err("fo_short", hdr=header(m5, fo="TGC"))
-    err("tp_unsigned", change=set_attr(ERR_TP_UNSIGNED, "tp_type", "C"))
-    err("t0_type", change=set_attr(ERR_T0_TYPE, "t0_override", "t0:i:5"))
-    err("rg_missing", change=set_attr(ERR_RG_MISSING, "rg", "rg9"))
-    err("mc_text", hdr=header(m5, mc="x"))
-
+    err("no_tp_first", snp300, change=set_attr(ERR_NO_TP_FIRST, "drop_tp", True))
+    err("no_tp_later", snp300, change=set_attr(ERR_NO_TP_LATER, "drop_tp", True))
+    err("pl_illumina", snp300, hdr=header(m5, pl="ILLUMINA"))
+    err("no_fo", snp300, hdr=header(m5, fo=None))
+    err("fo_short", snp300, hdr=header(m5, fo="TGC"))
+    err("tp_unsigned", poly_c, change=set_attr(ERR_TP_UNSIGNED, "tp_type", "C"))
+    err("t0_type", snp300, change=set_attr(ERR_T0_TYPE, "t0_override", "t0:i:5"))
+    err("rg_missing", {ERR_RG_MISSING}, change=set_attr(ERR_RG_MISSING, "rg", "rg9"))
+    err("mc_text", snp300, hdr=header(m5, mc="x"))
 
 if __name__ == "__main__":
     sys.exit(main())

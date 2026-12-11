@@ -10,6 +10,10 @@
 #   rgatk is expected to run: the ploidy-1 rule of the flow-mode design).
 # args: everything after --sample-ploidy, --flow-mode ADVANCED included (space-separated; -L files
 #   relative to the repository root).
+# On flow_basic, GATK's output does not change with -mbq 10, --adaptive-pruning false,
+#   --pruning-lod-threshold 2.302585092994046 or with dynamic read disqualification off (nor
+#   with mc:20): its reads are clean and the flow likelihoods saturate. The same overrides on
+#   flow_noisy (low-quality mismatches, noise alleles) each change GATK's output.
 flow_basic	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
 flow_mc20	flow_mc20	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
 flow_collapse	flow_collapse	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
@@ -30,6 +34,12 @@ flow_mq20	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --minimum-ma
 flow_mqgeno20	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --mapping-quality-threshold-for-genotyping 20
 flow_sor_default	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --flow-filter-alleles-sor-threshold 3.0
 flow_hidden	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --dynamic-read-disqualification-threshold 10.0 --flow-assembly-collapse-hmer-size -1 --override-fragment-softclip-check true --flow-likelihood-parallel-threads 2 --flow-likelihood-optimized-comp true
+flow_noisy	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_noisy.mbq10	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -mbq 10
+flow_noisy.mbq10_long	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --min-base-quality-score 10
+flow_noisy.noadaptive	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --adaptive-pruning false
+flow_noisy.lod_default	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --pruning-lod-threshold 2.302585092994046
+flow_noisy.nodyn	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --enable-dynamic-read-disqualification-for-genotyping false
 flow_basic.p1nf	flow_basic	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false
 flow_weak.p1nf	flow_weak	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false
 flow_basic.p1	flow_basic	flow/ref_flow.fa	bam	1	gatk-crash:Index 2 out of bounds for length 2	--flow-mode ADVANCED
