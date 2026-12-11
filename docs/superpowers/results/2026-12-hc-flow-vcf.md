@@ -9,17 +9,27 @@ Aggregate numbers only.
 
 - **Region gate (Task 4): PASS.** `scripts/gate/hc-regions.sh` under the mode:
   62,915 regions (23,979 active); `--assembly-region-out` and the region rows identical.
-- **Assembly gate (Task 6): the assembly part is identical; the script's raw comparison
-  fails on blocks assembly does not write.**
+- **Assembly gate (Task 6): PASS** (the part of the state that assembly writes).
   - GATK's flow-mode `--debug-assembly-region-state` holds, besides each region's reads and
     assembled haplotypes, the block allele filtering writes after the likelihoods
     (`AlleleFiltering.filterAlleles`: "There were N haplotypes found after subsetting by
     alleles"). That is plan 3c-1b work, and `rgatk-hc-regions` does not write it.
-  - `hc-assembly.sh` as run (`SKIP_GATK=1 STATE_ONLY=1`) prints `GATE FAIL`, with 23,352
-    differing regions: exactly the regions that reach genotyping, each one block.
-  - With those 23,352 blocks removed from GATK's state, it is **byte-identical** to rgatk's
-    (2,586,578 lines). The removal is mechanical (the block header and its N lines); the same
-    transform is `assembly_state` in `crates/rgatk-hc/tests/common/flowcases.rs`.
+  - `scripts/gate/hc-assembly.sh` has an opt-in `ASSEMBLY_PART_ONLY=1` for this. It strips
+    exactly those blocks (the header and its N lines) from a temporary copy of GATK's state, and
+    fails if rgatk's state holds such a header. The same transform is `assembly_state` in
+    `crates/rgatk-hc/tests/common/flowcases.rs`. With the flag off, the script compares the
+    whole state as before, for 3c-1b.
+  - The command:
+    ```
+    SKIP_GATK=1 STATE_ONLY=1 ASSEMBLY_PART_ONLY=1 \
+      GATK_EXTRA='--flow-mode ADVANCED -AX QualByDepth' \
+      RGATK_EXTRA='--flow-mode ADVANCED -AX QualByDepth' RGATK_HC_STATS=1 \
+      scripts/gate/hc-assembly.sh data/ug_chr20_10mb.sorted.bam data/hc/regions/ref38/ref.fasta 2 \
+      -L data/hc/regions/ug10mb/regions.bed data/hc/flow/ug10mb-assembly
+    ```
+  - Its result: 23,352 allele-filtering blocks stripped (one per region that reaches
+    genotyping); `state: identical (2586578 lines)`; `GATE PASS`. Without the flag the same
+    run differs in exactly those 23,352 regions.
   - Counts, both sides: 23,979 regions assembled, 475,707 haplotypes. rgatk: 327 assembled
     to the reference alone, 1,053 escalated past k=25, 627 without variation after trimming,
     23,352 reach genotyping.
@@ -50,10 +60,9 @@ Aggregate numbers only.
 | Run | rgatk | GATK |
 |---|---|---|
 | Regions only, 1 thread | 8.3 s, 78 MiB | 6,902 s, 976 MiB (full HaplotypeCaller at DEBUG verbosity) |
-| Assembly (`rgatk-hc-regions`, 1 thread) | 131 s, 199 MiB | 319 s, 1,243 MiB (full HaplotypeCaller) |
+| Assembly (`rgatk-hc-regions`, 1 thread) | 132 s, 199 MiB | 319 s, 1,243 MiB (full HaplotypeCaller) |
 
-GATK's times are for its whole run, so they bound its assembly work from above. Part of the
-rgatk assembly run overlapped the workspace test suite (8 jobs).
+GATK's times are for its whole run, so they bound its assembly work from above.
 
 ## Oracle answers that contradicted the recon
 
@@ -65,4 +74,4 @@ rgatk assembly run overlapped the workspace test suite (8 jobs).
   default lod, disqualification off, `mc:20`) leave GATK's output unchanged; a noisier fixture
   (`flow_noisy`) was needed for each to change it.
 - GATK's flow-mode assembly-state file also carries allele filtering's blocks (above), which
-  the plan's assembly gate did not allow for.
+  the plan's assembly gate did not allow for; hence `ASSEMBLY_PART_ONLY=1`.

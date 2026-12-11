@@ -11,6 +11,13 @@
 # STATE_ONLY=1 drops -bamout and --bam-writer-type from GATK's arguments and compares only the
 # .state files (in flow mode the bamout holds the haplotypes left after allele filtering, not the
 # assembled ones).
+# ASSEMBLY_PART_ONLY=1 (default off) compares only the part of GATK's state that assembly writes:
+# flow mode's GATK also writes, after each region's likelihoods, allele filtering's block (an
+# empty line, `There were N haplotypes found after subsetting by alleles. Here they are:` and the
+# N haplotype lines; AlleleFiltering.filterAlleles), which rgatk-hc-regions does not. Those
+# blocks are stripped from a mktemp copy of gatk.state (gatk.state itself is never modified; the
+# transform is crates/rgatk-hc/tests/common/flowcases.rs `assembly_state`), the number stripped is
+# printed, and the gate fails if rgatk.state contains such a header.
 #
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I INPUT -O OUTDIR/gatk.vcf.gz
 #   --sample-ploidy PLOIDY [-L ..] --debug-assembly-region-state OUTDIR/gatk.state
@@ -162,6 +169,29 @@ flatten() {
 }
 fail=0
 a="$OUTDIR/gatk.state" b="$OUTDIR/rgatk.state"
+if [ "${ASSEMBLY_PART_ONLY:-}" = 1 ]; then
+  ASM_TMP="$(mktemp -d)" || exit 1
+  trap 'rm -rf "${ASM_TMP:?}"' EXIT
+  FILTER_HEADER='^There were [0-9]+ haplotypes found after subsetting by alleles[.] Here they are:$'
+  # an empty line followed by the header: drop both and the header's N lines
+  awk -v hdr="$FILTER_HEADER" -v count="$ASM_TMP/blocks" '
+    skip > 0 { skip--; next }
+    pend {
+      pend = 0
+      if ($0 ~ hdr) { skip = $3 + 0; blocks++; next }
+      print ""
+    }
+    $0 == "" { pend = 1; next }
+    { print }
+    END { if (pend) print ""; if (skip > 0) bad = 1; print blocks + 0 > count; exit bad }' "$a" >"$ASM_TMP/gatk.assembly.state" ||
+    { echo "state: a filtering block in $a is cut short" >&2; echo "GATE FAIL"; exit 1; }
+  echo "state: assembly part only (ASSEMBLY_PART_ONLY=1): $(cat "$ASM_TMP/blocks") allele-filtering blocks stripped from GATK's state"
+  if grep -Eq "$FILTER_HEADER" "$b"; then
+    echo "state: rgatk.state contains an allele-filtering block header"
+    fail=1
+  fi
+  a="$ASM_TMP/gatk.assembly.state"
+fi
 if cmp -s "$a" "$b"; then
   echo "state: identical ($(wc -l <"$a" | tr -d ' ') lines)"
 else
