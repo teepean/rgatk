@@ -2,7 +2,8 @@
 //! `scripts/oracle/make-ggvcf-cases.sh` from `tests/fixtures/ggvcf/cases.tsv` and the plan-6 GVCF
 //! goldens) and what they answer: every question of the recon's §13
 //! (`docs/superpowers/research/2026-12-11-genotypegvcfs/genotypegvcfs.md`) that an oracle case
-//! settles is asserted here on GATK's files only, with the question named in the message.
+//! settles is asserted here on GATK's files only, with the question named in the message. Then
+//! rgatk's whole run is compared with every golden (`ggvcf_matches_gatk_goldens`).
 
 mod common;
 
@@ -11,9 +12,10 @@ use std::fs;
 use std::path::Path;
 
 use common::ggvcfcases::{
-    ggvcf_case, ggvcf_cases, ggvcf_golden, ggvcf_golden_exit, has_ggvcf_golden, records,
-    reference_for,
+    check_ggvcf_cases, ggvcf_case, ggvcf_cases, ggvcf_golden, ggvcf_golden_exit, has_ggvcf_golden,
+    records, reference_for,
 };
+use rgatk_hc::ggvcf::GgvcfTuning;
 use rgatk_java::jformat::format_fixed;
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
@@ -84,6 +86,15 @@ fn header(vcf: &[u8]) -> Vec<String> {
         .filter(|l| l.starts_with('#'))
         .map(str::to_string)
         .collect()
+}
+
+/// rgatk GenotypeGVCFs writes every golden byte for byte (header and records), and fails every
+/// `fail:` case with GATK's text, leaving no output behind.
+#[test]
+fn ggvcf_matches_gatk_goldens() {
+    let written = check_ggvcf_cases(&[1], GgvcfTuning::default());
+    // the records of the 101 ok goldens
+    assert_eq!(written, 259);
 }
 
 #[test]

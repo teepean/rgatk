@@ -141,3 +141,107 @@ pub fn records(vcf: &[u8]) -> Vec<&str> {
         .filter(|l| !l.starts_with('#'))
         .collect()
 }
+
+/// The run configuration of `case` on `threads` threads with `tuning`, writing `output`, with an
+/// empty command line (so no `##GATKCommandLine=<ID=GenotypeGVCFs,…>` line, as the goldens have
+/// none). A copied reference goes into `ref_dir`. The case's only GATK argument,
+/// `--add-output-vcf-command-line false`, is honoured; any other fails the test.
+pub fn ggvcf_config(
+    case: &GgvcfCase,
+    ref_dir: &Path,
+    output: PathBuf,
+    threads: usize,
+    tuning: rgatk_hc::ggvcf::GgvcfTuning,
+) -> rgatk_hc::ggvcf::GgvcfRunConfig {
+    let add_output_vcf_command_line = match case.args.as_slice() {
+        [] => true,
+        [a, v] if a == "--add-output-vcf-command-line" && v == "false" => false,
+        other => panic!("{}: unsupported arguments {other:?}", case.name),
+    };
+    rgatk_hc::ggvcf::GgvcfRunConfig {
+        reference: reference_for(case, ref_dir),
+        variant: case.input.clone(),
+        output,
+        create_index: true,
+        command_line: String::new(),
+        add_output_vcf_command_line,
+        threads: rgatk_common::threads::Threads::new(threads).unwrap(),
+        cancel: rgatk_common::cancel::CancelFlag::new(),
+        tuning,
+    }
+}
+
+/// The file names in `dir`, sorted.
+pub fn dir_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Runs every case at each of `threads` with `tuning`, writing plain VCF:
+/// - an `ok` case's output equals GATK's `<case>.vcf` byte for byte (header and records; the
+///   golden has no GenotypeGVCFs command line, and the run writes none);
+/// - a `fail:` case's error contains GATK's text, and the output directory is left empty: no
+///   `-O` file, no `.tbi`, no temporary file.
+///
+/// Returns the golden records checked, summed over the cases, for one thread count.
+pub fn check_ggvcf_cases(threads: &[usize], tuning: rgatk_hc::ggvcf::GgvcfTuning) -> usize {
+    let mut total = 0;
+    for case in ggvcf_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("out");
+        fs::create_dir(&out_dir).unwrap();
+        for &n in threads {
+            let output = out_dir.join(format!("{}.t{n}.vcf", case.name));
+            let config = ggvcf_config(&case, &dir.path().join("ref"), output.clone(), n, tuning);
+            let ran = rgatk_hc::ggvcf::run_genotype_gvcfs(&config);
+            match case.expect.strip_prefix("fail:") {
+                None => {
+                    let summary =
+                        ran.unwrap_or_else(|e| panic!("{} at {n} threads: {e}", case.name));
+                    let got = fs::read(&output).unwrap();
+                    let want = ggvcf_golden(&case.name, "vcf");
+                    if got != want {
+                        let (g, w) = (
+                            String::from_utf8_lossy(&got),
+                            String::from_utf8_lossy(&want),
+                        );
+                        let at = g.lines().zip(w.lines()).position(|(a, b)| a != b);
+                        panic!(
+                            "{} at {n} threads differs from GATK's at line {at:?}:\n got {:?}\nwant {:?}",
+                            case.name,
+                            at.and_then(|i| g.lines().nth(i)),
+                            at.and_then(|i| w.lines().nth(i)),
+                        );
+                    }
+                    let n_records = records(&want).len();
+                    assert_eq!(summary.records_written, n_records, "{}", case.name);
+                    if n == threads[0] {
+                        total += n_records;
+                    }
+                }
+                Some(text) => {
+                    let e = match ran {
+                        Ok(_) => panic!("{} at {n} threads: no error", case.name),
+                        Err(e) => e.to_string(),
+                    };
+                    assert!(
+                        e.contains(text),
+                        "{} at {n} threads: {e:?} lacks {text:?}",
+                        case.name
+                    );
+                    assert_eq!(
+                        dir_names(&out_dir),
+                        Vec::<String>::new(),
+                        "{} at {n} threads: files left behind",
+                        case.name
+                    );
+                }
+            }
+        }
+    }
+    total
+}

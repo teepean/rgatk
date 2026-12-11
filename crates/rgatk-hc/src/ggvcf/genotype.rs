@@ -43,7 +43,7 @@ pub enum Genotyped {
 }
 
 /// `GATKVCFConstants.isSpanningDeletion`: `*` or the deprecated `<*:DEL>`.
-fn is_spanning_deletion(a: &Allele) -> bool {
+pub fn is_spanning_deletion(a: &Allele) -> bool {
     a.is_span_del() || (!a.is_ref && a.bases == b"<*:DEL>")
 }
 
@@ -78,14 +78,18 @@ pub fn has_span_del(merged: &VariantContext) -> bool {
     merged.alleles.iter().any(Allele::is_span_del)
 }
 
+/// Gate 1 (`regenotypeVC`): `isVariant() && getAttributeAsInt(DP, 0) > 0`.
+pub fn passes_gate_one(merged: &VariantContext) -> Result<bool, HcError> {
+    Ok(merged.alleles.len() >= 2 && attribute_as_int(merged, DEPTH_KEY)? > 0)
+}
+
 /// Re-genotypes `merged` (see the module documentation) against `deletions`, which it only
 /// reads.
 pub fn regenotype(
     merged: &VariantContext,
     deletions: &UpstreamDeletions,
 ) -> Result<Genotyped, HcError> {
-    // gate 1: isVariant() && getAttributeAsInt(DP, 0) > 0
-    if merged.alleles.len() < 2 || attribute_as_int(merged, DEPTH_KEY)? <= 0 {
+    if !passes_gate_one(merged)? {
         return Ok(Genotyped::Skipped);
     }
     // Every genotype has its own ploidy (defaultPloidy only stands in for ploidy 0, which a

@@ -8,9 +8,16 @@
 //! - [`genotype`]: the re-genotyping of a merged record, up to the annotations.
 //! - [`annotate`]: the annotations of a kept record (MQ, AC/AN/AF, ExcessHet, FS, SOR, QD) and the
 //!   genotype cleanup.
+//! - [`stage`]: one record as far as it goes alone, and the ordered stage (the upstream-deletion
+//!   queue, the deferred `*` records, the QD draws).
+//! - [`run`]: a whole run ([`run_genotype_gvcfs`]).
 
 pub mod annotate;
 pub mod genotype;
 pub mod header;
 pub mod merge;
 pub mod reader;
+pub mod run;
+pub mod stage;
+
+pub use run::{run_genotype_gvcfs, GgvcfRunConfig, GgvcfRunSummary, GgvcfTuning};
