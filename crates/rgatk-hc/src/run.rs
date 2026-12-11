@@ -533,7 +533,7 @@ fn run_gvcf(
 }
 
 /// Whether `RGATK_HC_STATS=1` is in the environment.
-fn stats_wanted() -> bool {
+pub(crate) fn stats_wanted() -> bool {
     std::env::var("RGATK_HC_STATS").is_ok_and(|v| v == "1")
 }
 
@@ -544,7 +544,7 @@ fn stats_wanted() -> bool {
 /// wait), and `RGATK_HC_STATS waits: workers slept <n> times (<m> woken for nothing); reader
 /// waited for room <r> times (<p> pool, <c> count, <b> bytes), <s>s; ordered stage waited for
 /// results <o> times, <s>s` ([`par::Waits`]).
-fn report_pool(pool: Option<&PoolStats>) {
+pub(crate) fn report_pool(pool: Option<&PoolStats>) {
     let Some(pool) = pool.filter(|_| stats_wanted()) else {
         return;
     };

@@ -1,8 +1,9 @@
-//! rgatk: pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode) and HaplotypeCaller (normal
-//! mode).
+//! rgatk: pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode), HaplotypeCaller (normal
+//! mode) and GenotypeGVCFs (single-sample gVCFs).
 //!
 //! Run as `rgatk <Tool> …`, or under the name `gatk` or `picard` (a symlink or copy) with that
-//! tool's command line unchanged (`cli_compat`). Picard has no HaplotypeCaller.
+//! tool's command line unchanged (`cli_compat`). Picard has no HaplotypeCaller or GenotypeGVCFs.
+mod ggvcf_cmd;
 mod hc_cmd;
 mod markdup_cmd;
 mod signals;
@@ -13,14 +14,14 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser, Subcommand};
 
 use rgatk::cli_compat::{self, CliError, Invocation, ListsGiven, OptionSpec};
-use rgatk::{hc_options, markdup_options};
+use rgatk::{ggvcf_options, hc_options, markdup_options};
 
 #[derive(Parser, Debug)]
 #[command(
     name = "rgatk",
     version,
-    about = "Pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode) and HaplotypeCaller \
-             (normal mode)",
+    about = "Pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode), HaplotypeCaller \
+             (normal mode) and GenotypeGVCFs (single-sample gVCFs)",
     after_help = "Also runs as `gatk` or `picard` (symlink or copy), accepting GATK's \
                   `--NAME value` / `-SHORT value` syntax, Picard's `NAME=value` syntax and \
                   `--arguments_file`."
@@ -36,13 +37,15 @@ enum Command {
     MarkDuplicates(Box<markdup_cmd::MarkDuplicatesArgs>),
     #[command(name = "HaplotypeCaller")]
     HaplotypeCaller(Box<hc_cmd::HaplotypeCallerArgs>),
+    #[command(name = "GenotypeGVCFs")]
+    GenotypeGVCFs(Box<ggvcf_cmd::GenotypeGvcfsArgs>),
 }
 
 /// The tools rgatk implements.
-const TOOLS: &[&str] = &["MarkDuplicates", "HaplotypeCaller"];
+const TOOLS: &[&str] = &["MarkDuplicates", "HaplotypeCaller", "GenotypeGVCFs"];
 
-/// HaplotypeCaller is a GATK tool, not a Picard one.
-const NOT_IN_PICARD: &[&str] = &["HaplotypeCaller"];
+/// HaplotypeCaller and GenotypeGVCFs are GATK tools, not Picard ones.
+const NOT_IN_PICARD: &[&str] = &["HaplotypeCaller", "GenotypeGVCFs"];
 
 /// One tool's command-line rules.
 struct ToolRules {
@@ -67,6 +70,15 @@ fn tool_rules(tool: &str) -> ToolRules {
                 no_file_expansion: hc_options::HC_NO_FILE_EXPANSION,
                 plugin_arguments: hc_options::HC_PLUGIN_ARGUMENTS,
                 default_plugins: hc_options::HC_DEFAULT_PLUGINS,
+            }),
+        },
+        "GenotypeGVCFs" => ToolRules {
+            table: ggvcf_options::GGVCF_OPTIONS,
+            mutex: ggvcf_options::GGVCF_MUTEX,
+            gatk: Some(GatkToolRules {
+                no_file_expansion: ggvcf_options::GGVCF_NO_FILE_EXPANSION,
+                plugin_arguments: ggvcf_options::GGVCF_PLUGIN_ARGUMENTS,
+                default_plugins: ggvcf_options::GGVCF_DEFAULT_PLUGINS,
             }),
         },
         _ => ToolRules {
@@ -205,5 +217,6 @@ fn main() -> ExitCode {
         Command::MarkDuplicates(args) => markdup_cmd::main(*args, command_line),
         // `-GQB null` alone empties the band list, which the normalised pairs cannot show.
         Command::HaplotypeCaller(args) => hc_cmd::main(*args, command_line, &lists_given),
+        Command::GenotypeGVCFs(args) => ggvcf_cmd::main(*args, command_line),
     }
 }

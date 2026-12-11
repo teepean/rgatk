@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Regenerate the command-line spelling verdicts of the GATK/Picard oracles.
-# Usage: scripts/oracle/make-cli-spellings.sh [all|markdup|hc]   (default all)
+# Usage: scripts/oracle/make-cli-spellings.sh [all|markdup|hc|ggvcf]   (default all)
 #        scripts/oracle/make-cli-spellings.sh hc <case> ...  (only those HaplotypeCaller cases;
 #        their rows of hc-spellings.exit.tsv are replaced or appended, the others kept)
+#        scripts/oracle/make-cli-spellings.sh ggvcf [case ...]  (likewise for GenotypeGVCFs)
 #
 # markdup: tests/golden/cli/spellings.exit.tsv: run every command line of
 # tests/fixtures/cli/spellings.tsv through the GATK or Picard oracle and record its exit status and
@@ -44,13 +45,25 @@
 #   {IN_LIST}    <dir>/in.list, a Barclay collection list file holding {BAM}
 #   {ARGS_FILE}  <dir>/args1.txt, made from tests/fixtures/cli/argfiles/hc/<case>.txt
 # Oracle logs go to data/cli-spellings-logs/hc.<case>.log (git-ignored).
+#
+# ggvcf: tests/golden/cli/ggvcf-spellings.exit.tsv: run every command line of
+# tests/fixtures/cli/ggvcf-spellings.tsv as `gatk GenotypeGVCFs <args>` (GATK_XMX default 8g) and
+# record `case<TAB>exit<TAB>md5`, md5 being that of the VCF it wrote (<dir>/out.vcf or, gunzipped,
+# <dir>/out.vcf.gz) without its GenotypeGVCFs `##GATKCommandLine` line (the input's HaplotypeCaller
+# line is kept; `-` when there is no VCF). Placeholders, expanded per case in a fresh directory <dir>:
+#   {REF}        tests/fixtures/hc/ref_asm.fa
+#   {GVCF}       tests/golden/ggvcf/inputs/qd_draws.g.vcf.gz (with its .tbi)
+#   {GVCF_PLAIN} tests/fixtures/ggvcf/qd_draws.g.vcf (the same gVCF, plain)
+#   {OUT} {OUTGZ} <dir>/out.vcf, <dir>/out.vcf.gz   {TMP} <dir>/tmp   {DIR} <dir>
+#   {ARGS_FILE}  <dir>/args1.txt, made from tests/fixtures/cli/argfiles/ggvcf/<case>.txt
+# Oracle logs go to data/cli-spellings-logs/ggvcf.<case>.log (git-ignored).
 set -uo pipefail
 MODE="${1:-all}"
-case "$MODE" in all|markdup|hc) ;; *) echo "usage: $0 [all|markdup|hc [case ...]]" >&2; exit 2 ;; esac
+case "$MODE" in all|markdup|hc|ggvcf) ;; *) echo "usage: $0 [all|markdup|hc|ggvcf [case ...]]" >&2; exit 2 ;; esac
 [ $# -gt 0 ] && shift
 HC_WANT=("$@")
-if [ "${#HC_WANT[@]}" -gt 0 ] && [ "$MODE" != hc ]; then
-  echo "usage: $0 [all|markdup|hc [case ...]]" >&2
+if [ "${#HC_WANT[@]}" -gt 0 ] && [ "$MODE" != hc ] && [ "$MODE" != ggvcf ]; then
+  echo "usage: $0 [all|markdup|hc|ggvcf [case ...]]" >&2
   exit 2
 fi
 export TZ=America/St_Johns
@@ -226,5 +239,68 @@ fi
 mv "$HC_TSV.new" "$HC_TSV"
 }
 
+GG_TSV="$ROOT/tests/golden/cli/ggvcf-spellings.exit.tsv"
+
+ggvcf_expand() { # text dir -> text with the GenotypeGVCFs placeholders expanded
+  local t="$1" d="$2"
+  t="${t//\{REF\}/$ROOT/tests/fixtures/hc/ref_asm.fa}"
+  t="${t//\{GVCF_PLAIN\}/$ROOT/tests/fixtures/ggvcf/qd_draws.g.vcf}"
+  t="${t//\{GVCF\}/$ROOT/tests/golden/ggvcf/inputs/qd_draws.g.vcf.gz}"
+  t="${t//\{OUTGZ\}/$d/out.vcf.gz}"
+  t="${t//\{OUT\}/$d/out.vcf}"
+  t="${t//\{TMP\}/$d/tmp}"
+  t="${t//\{ARGS_FILE\}/$d/args1.txt}"
+  t="${t//\{DIR\}/$d}"
+  printf '%s' "$t"
+}
+
+ggvcf_vcf_text() { # dir -> the case's VCF without the GenotypeGVCFs ##GATKCommandLine; fails without one
+  local d="$1"
+  [ -f "$d/out.vcf.gz" ] && { gzip -dc "$d/out.vcf.gz" | grep -v '^##GATKCommandLine=<ID=GenotypeGVCFs,'; return; }
+  [ -f "$d/out.vcf" ] && { grep -v '^##GATKCommandLine=<ID=GenotypeGVCFs,' "$d/out.vcf"; return; }
+  return 1
+}
+
+run_ggvcf() {
+export GATK_XMX="${GATK_XMX:-8g}"
+: >"$GG_TSV.new"
+while IFS=$'\t' read -r -a fields; do
+  [ "${#fields[@]}" -eq 0 ] && continue
+  case "${fields[0]}" in '#'*) continue ;; esac
+  name="${fields[0]}"
+  hc_selected "$name" || continue
+  dir="$(mktemp -d)"
+  mkdir "$dir/tmp"
+  t="$FIX/argfiles/ggvcf/$name.txt"
+  [ -f "$t" ] && { ggvcf_expand "$(cat "$t")" "$dir"; echo; } >"$dir/args1.txt"
+  args=()
+  for tok in "${fields[@]:2}"; do args+=("$(ggvcf_expand "$tok" "$dir")"); done
+  (cd "$dir" && "$ROOT/scripts/oracle/gatk" GenotypeGVCFs "${args[@]}") >"$LOGS/ggvcf.$name.log" 2>&1 </dev/null
+  rc=$?
+  md5=-
+  if [ "$rc" -eq 0 ] && ggvcf_vcf_text "$dir" >"$dir/normalised.vcf"; then
+    md5="$(md5_of <"$dir/normalised.vcf")"
+  fi
+  printf '%s\t%s\t%s\n' "$name" "$rc" "$md5" | tee -a "$GG_TSV.new"
+  rm -rf "${dir:?}"
+done <"$FIX/ggvcf-spellings.tsv"
+if [ "${#HC_WANT[@]}" -gt 0 ]; then
+  # Keep the rows of the cases not run, in the order of ggvcf-spellings.tsv.
+  local merged="$GG_TSV.merged" c row
+  : >"$merged"
+  while IFS=$'\t' read -r -a fields; do
+    [ "${#fields[@]}" -eq 0 ] && continue
+    c="${fields[0]}"
+    case "$c" in '#'*) continue ;; esac
+    row="$(awk -F'\t' -v c="$c" '$1 == c' "$GG_TSV.new")"
+    [ -n "$row" ] || row="$(awk -F'\t' -v c="$c" '$1 == c' "$GG_TSV")"
+    [ -n "$row" ] && printf '%s\n' "$row" >>"$merged"
+  done <"$FIX/ggvcf-spellings.tsv"
+  mv "$merged" "$GG_TSV.new"
+fi
+mv "$GG_TSV.new" "$GG_TSV"
+}
+
 if [ "$MODE" = all ] || [ "$MODE" = markdup ]; then run_markdup; fi
 if [ "$MODE" = all ] || [ "$MODE" = hc ]; then run_hc; fi
+if [ "$MODE" = all ] || [ "$MODE" = ggvcf ]; then run_ggvcf; fi

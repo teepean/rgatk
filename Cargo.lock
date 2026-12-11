@@ -817,6 +817,7 @@ dependencies = [
  "rgatk-common",
  "rgatk-compare",
  "rgatk-hc",
+ "rgatk-java",
  "rgatk-markdup",
  "tempfile",
 ]

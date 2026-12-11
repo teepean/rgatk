@@ -26,6 +26,7 @@
 //! | `Stream.max(cmp)` / `Collections.max` (first of equal maxima) | [`priority_queue::stream_max_by`] |
 //! | `Stream.min(cmp)` / `Collections.min` (first of equal minima) | [`priority_queue::stream_min_by`] |
 //! | `Double.compare(a, b)` | [`jcompare::double_compare`] |
+//! | `Double.parseDouble` / `Integer.parseInt` / `Long.parseLong` (no hexadecimal floats) | [`jparse::parse_double`] / [`jparse::parse_int`] / [`jparse::parse_long`] |
 //! | `String.hashCode` | [`string_hash_code`] |
 //! | `Arrays.hashCode(byte[])` | [`arrays_hash_code_bytes`] |
 //! | `Integer.hashCode` / `Long.hashCode` / `Double.hashCode` | [`int_hash_code`] / [`long_hash_code`] / [`double_hash_code`] |
@@ -46,6 +47,7 @@ mod hash_set_order;
 pub mod jcompare;
 pub mod jformat;
 pub mod jmath;
+pub mod jparse;
 pub mod priority_queue;
 pub mod random;
 

@@ -1,0 +1,6 @@
+A USER ERROR has occurred: Input files reference and features have incompatible contigs: Found contigs with the same name but different lengths:
+  contig reference = chrA / 4000
+  contig features = chrA / 4001.
+  reference contigs = [chrA, chrB, str1, edge1, edge2, nref]
+  features contigs = [chrA, chrB, str1, edge1, edge2, nref]
+

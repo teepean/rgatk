@@ -561,7 +561,7 @@ fn empty_command_line_has_no_line_and_the_date_is_java_style() {
     assert!(!header_lines(&c.output)
         .iter()
         .any(|l| l.starts_with("##GATKCommandLine")));
-    assert_eq!(gatk_command_line_header("", "x"), "");
+    assert_eq!(gatk_command_line_header("HaplotypeCaller", "", "x"), "");
     assert_date_shape(&java_date_string(1_796_905_696));
     let tz = |n: &str| jiff::tz::TimeZone::get(n).unwrap();
     // checked against java.util.Date.toString() on the oracle JDK (jshell, Europe/Helsinki): 14:28:16 EET, 16:46:40 EEST, 02:00:00 EET

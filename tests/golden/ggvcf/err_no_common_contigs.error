@@ -1,0 +1,4 @@
+A USER ERROR has occurred: Input files reference and features have incompatible contigs: No overlapping contigs found.
+  reference contigs = [chrA, chrB, str1, edge1, edge2, nref]
+  features contigs = [chrZ]
+

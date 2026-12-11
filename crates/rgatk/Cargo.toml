@@ -10,6 +10,7 @@ ctrlc.workspace = true
 rgatk-markdup = { path = "../rgatk-markdup" }
 rgatk-common = { path = "../rgatk-common" }
 rgatk-hc = { path = "../rgatk-hc" }
+rgatk-java = { path = "../rgatk-java" }
 
 [dev-dependencies]
 noodles.workspace = true

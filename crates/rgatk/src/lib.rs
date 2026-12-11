@@ -1,6 +1,8 @@
 //! rgatk library: the GATK/Picard command-line layer shared by rgatk's tools, and the global
 //! allocator of every binary that links it (the rgatk binary does).
 pub mod cli_compat;
+pub mod gatk_args;
+pub mod ggvcf_options;
 pub mod hc_options;
 pub mod markdup_options;
 
