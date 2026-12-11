@@ -30,6 +30,7 @@ use rgatk_java::random::JavaRandom;
 use crate::downsample::MAX_READS_PER_ALIGNMENT_START;
 use crate::pileup::{LocusIterator, LocusPoll};
 use crate::profile::{BandPassActivityProfile, RegionSpan};
+use crate::read_front::Phase;
 use crate::{
     is_active, iupac_transform, padded, passes_hc_filters, ActivityState, DownsampleEvent, HcError,
     HcRead, Interval, PositionalDownsampler, ReadSource,
@@ -196,24 +197,102 @@ impl RunRandom for CellRandom<'_> {
     }
 }
 
+/// One event of the sequential reader's trace ([`ReaderHooks::trace`], test-only): the points
+/// of `run_shard`'s loop at which it submits reads, draws and fails, to check
+/// [`crate::read_front::ReadFront`] against.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceEvent {
+    /// A read submitted to the downsampler: its start, at the loop's point.
+    Submit { start: i32, at: i32, phase: Phase },
+    /// A start group's first submit that draws, with the regions emitted so far (over the
+    /// run).
+    Draw { start: i32, at: i32, regions: usize },
+    /// The shard failed, at the loop's point (errors before the read pipeline count as its
+    /// `Setup`).
+    Error { at: i32, phase: Phase },
+}
+
+/// Test hooks into the sequential reader ([`find_regions_traced`]); the default is none.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ReaderHooks<'a> {
+    /// Receives every [`TraceEvent`].
+    pub trace: Option<&'a mut dyn FnMut(TraceEvent)>,
+    /// Truncates each shard's reference bases (for the activity's reference check) to this
+    /// many, so that a test reaches the past-the-reference-end error, which the interval checks
+    /// make unreachable otherwise.
+    pub contig_len_cap: Option<usize>,
+}
+
+/// Where `run_shard`'s loop is, set by the loop and read by the read pipeline's fills: the
+/// interval locus and phase (`read_front::Point` without the pull), and the regions emitted so
+/// far over the run. It reports to the trace, if any.
+struct LoopPoint<'t> {
+    at: i32,
+    phase: Phase,
+    regions: usize,
+    trace: Option<&'t mut dyn FnMut(TraceEvent)>,
+    /// The (contig, start) of the last group traced as drawing.
+    drew: Option<(usize, i32)>,
+}
+
+impl LoopPoint<'_> {
+    /// `read` is about to be submitted to `downsampler`.
+    fn submitting(&mut self, read: &HcRead, downsampler: &PositionalDownsampler) {
+        let Some(trace) = self.trace.as_mut() else {
+            return;
+        };
+        trace(TraceEvent::Submit {
+            start: read.start,
+            at: self.at,
+            phase: self.phase,
+        });
+        let group = (read.contig, read.start);
+        if downsampler.would_draw(read) && self.drew != Some(group) {
+            self.drew = Some(group);
+            trace(TraceEvent::Draw {
+                start: read.start,
+                at: self.at,
+                regions: self.regions,
+            });
+        }
+    }
+
+    fn failed(&mut self) {
+        if let Some(trace) = self.trace.as_mut() {
+            trace(TraceEvent::Error {
+                at: self.at,
+                phase: self.phase,
+            });
+        }
+    }
+}
+
 /// The shard read stream after the filters: `MultiIntervalLocalReadShard.iterator`'s
 /// `ReadsDownsamplingIterator` (a `PushToPullIterator`, PushToPullIterator.java) over the
-/// filtered reads, one element ahead.
-struct ReadPipeline<I: Iterator<Item = Result<HcRead, HcError>>> {
+/// filtered reads, one element ahead. It carries the loop's current point.
+struct ReadPipeline<'p, 't, I: Iterator<Item = Result<HcRead, HcError>>> {
     input: Peekable<I>,
     downsampler: PositionalDownsampler,
     cached: VecDeque<HcRead>,
     next: Option<HcRead>,
+    point: &'p mut LoopPoint<'t>,
 }
 
-impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
+impl<'p, 't, I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<'p, 't, I> {
     /// The constructor advances to the first element.
-    fn new(input: I, rng: &mut dyn RunRandom) -> Result<Self, HcError> {
+    fn new(
+        input: I,
+        point: &'p mut LoopPoint<'t>,
+        rng: &mut dyn RunRandom,
+    ) -> Result<Self, HcError> {
         let mut p = ReadPipeline {
             input: input.peekable(),
             downsampler: PositionalDownsampler::new(MAX_READS_PER_ALIGNMENT_START),
             cached: VecDeque::new(),
             next: None,
+            point,
         };
         p.advance(rng)?;
         Ok(p)
@@ -233,6 +312,7 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
     fn fill_cache(&mut self, rng: &mut dyn RunRandom) -> Result<(), HcError> {
         while self.input.peek().is_some() && !self.downsampler.has_ready() {
             let read = self.input.next().expect("peeked")?;
+            self.point.submitting(&read, &self.downsampler);
             self.downsampler.submit(read, rng)?;
         }
         if self.input.peek().is_none() {
@@ -404,10 +484,6 @@ impl<'s> Cutter<'s> {
 
     /// The regions handed to the sink so far, over the whole run (earlier shards included):
     /// the index the next emitted region gets.
-    #[expect(
-        dead_code,
-        reason = "the chunked reader's draw rule reads it (reader step 2)"
-    )]
     pub(crate) fn regions_emitted(&self) -> usize {
         self.loader.stats.regions
     }
@@ -484,6 +560,29 @@ pub fn find_regions(
     rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
 ) -> Result<RegionRunStats, HcError> {
+    find_regions_traced(
+        source,
+        reference,
+        intervals,
+        sample_ploidy,
+        rng,
+        sink,
+        &mut ReaderHooks::default(),
+    )
+}
+
+/// [`find_regions`] with test hooks: a trace of the loop's points ([`TraceEvent`]) and a cap on
+/// the reference bases each shard checks.
+#[doc(hidden)]
+pub fn find_regions_traced(
+    source: &mut ReadSource,
+    reference: &Reference,
+    intervals: &[Interval],
+    sample_ploidy: usize,
+    rng: &mut dyn RunRandom,
+    sink: &mut RegionSink<'_>,
+    hooks: &mut ReaderHooks<'_>,
+) -> Result<RegionRunStats, HcError> {
     let samples = samples_from_header(source.header());
     if samples.len() > 1 {
         return Err(HcError::MultipleSamples { samples });
@@ -501,7 +600,17 @@ pub fn find_regions(
                 first.contig
             ))
         })?;
-        run_shard(
+        let mut point = LoopPoint {
+            at: shard[0].start,
+            phase: Phase::Setup,
+            regions: stats.regions,
+            trace: match hooks.trace.as_mut() {
+                Some(trace) => Some(&mut **trace),
+                None => None,
+            },
+            drew: None,
+        };
+        let result = run_shard(
             source,
             reference,
             name,
@@ -510,13 +619,20 @@ pub fn find_regions(
             rng,
             sink,
             &mut stats,
-        )?;
+            &mut point,
+            hooks.contig_len_cap,
+        );
+        if result.is_err() {
+            point.failed();
+        }
+        result?;
     }
     Ok(stats)
 }
 
 /// One `MultiIntervalLocalReadShard` through `AssemblyRegionIterator`
-/// (`loadNextAssemblyRegion`, AssemblyRegionIterator.java:119-190).
+/// (`loadNextAssemblyRegion`, AssemblyRegionIterator.java:119-190). `point` follows the loop
+/// (`read_front::Phase`); `contig_len_cap` is [`ReaderHooks::contig_len_cap`].
 #[allow(clippy::too_many_arguments)]
 fn run_shard(
     source: &mut ReadSource,
@@ -527,6 +643,8 @@ fn run_shard(
     rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
     stats: &mut RegionRunStats,
+    point: &mut LoopPoint<'_>,
+    contig_len_cap: Option<usize>,
 ) -> Result<(), HcError> {
     let contig = shard[0].contig;
     let header = source.header().clone();
@@ -541,7 +659,12 @@ fn run_shard(
     let intervals = padded(shard, 0, contig_len);
     let padded_intervals = padded(&intervals, ASSEMBLY_REGION_PADDING, contig_len);
     // read into the shared buffer directly: the contig is never held twice
+    point.at = intervals[0].start;
     let ref_bases: Arc<[u8]> = reference.contig_bases_shared(name)?;
+    let checked_bases = match contig_len_cap {
+        Some(cap) => &ref_bases[..cap.min(ref_bases.len())],
+        None => &ref_bases[..],
+    };
     let last_locus = intervals.last().expect("non-empty shard").end;
 
     let query = source.query(contig, &padded_intervals)?;
@@ -553,7 +676,9 @@ fn run_shard(
             Ok(()) => passes_hc_filters(&read, &header).then_some(Ok(read)),
         },
     });
-    let mut pipeline = ReadPipeline::new(filtered, rng)?;
+    let mut pipeline = ReadPipeline::new(filtered, point, rng)?;
+    // The first locus's pull (the only next_locus that pulls).
+    pipeline.point.phase = Phase::Pre;
     let mut libs: LocusIterator<Arc<HcRead>> = LocusIterator::new(&intervals);
     let mut cutter = Cutter::new(
         contig,
@@ -564,6 +689,7 @@ fn run_shard(
         stats,
     );
     loop {
+        pipeline.point.regions = cutter.regions_emitted();
         let (pos, pileup) = match libs.next_locus()? {
             LocusPoll::NeedReads => {
                 pipeline.feed(&mut libs, cutter.cache(), rng)?;
@@ -574,7 +700,8 @@ fn run_shard(
         };
         // isActive reads the pileup's reads, which the look-ahead below moves on from; it draws
         // nothing and depends on nothing below, so it runs first here.
-        let ref_base = ref_base_at(&ref_bases, name, pos)?;
+        pipeline.point.at = pos;
+        let ref_base = ref_base_at(checked_bases, name, pos)?;
         let state = is_active(
             pos,
             &pileup,
@@ -587,6 +714,7 @@ fn run_shard(
         // interval locus before AssemblyRegionIterator gets this locus
         // (AssemblyRegionIterator.java:123): the reads starting there are pulled, and the
         // downsampler has drawn for them, before any region is loaded or applied below.
+        pipeline.point.phase = Phase::Post;
         while !libs.look_ahead()? {
             pipeline.feed(&mut libs, cutter.cache(), rng)?;
         }
@@ -603,6 +731,7 @@ fn run_shard(
         if pos == last_locus {
             break;
         }
+        pipeline.point.phase = Phase::Pre;
     }
     cutter.finish()?;
     stats

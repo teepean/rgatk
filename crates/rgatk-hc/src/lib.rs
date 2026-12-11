@@ -33,6 +33,8 @@ pub mod par;
 pub mod phasing;
 pub mod pileup;
 pub mod profile;
+#[doc(hidden)]
+pub mod read_front;
 pub mod read_likelihood_engine;
 pub mod read_order;
 pub mod reads;
@@ -60,4 +62,6 @@ pub use regions::{
     find_regions, whole_contigs_in_reads_order, AssemblyRegion, CellRandom, RegionRunStats,
     RegionSink, RunRandom,
 };
+#[doc(hidden)]
+pub use regions::{find_regions_traced, ReaderHooks, TraceEvent};
 pub use run::{run_haplotype_caller, HcRunConfig, HcRunSummary};

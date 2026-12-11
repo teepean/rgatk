@@ -315,6 +315,36 @@ pub fn is_base_inside_adaptor(read: &HcRead, pos: i32) -> bool {
     }
 }
 
+/// The positions at which `read` has a pileup element: `[start, end]` minus the half-line
+/// [`is_base_inside_adaptor`] excludes (forward reads: `pos >= boundary`; reverse reads:
+/// `pos <= boundary`). `None` when that is empty.
+///
+/// Exact for a read that passed the HaplotypeCaller filters: it has no `N` element, so every
+/// position of `[start, end]` carries an M/=/X base or a deletion, and the span is contiguous.
+pub fn context_span(read: &HcRead) -> Option<(i32, i32)> {
+    debug_assert!(
+        read.cigar.iter().all(|&(op, _)| op != CigarOp::Skip),
+        "a read with an N element has no contiguous context"
+    );
+    let (mut lo, mut hi) = (i64::from(read.start), i64::from(read.end));
+    let boundary = adaptor_boundary(read);
+    if boundary != CANNOT_COMPUTE_ADAPTOR_BOUNDARY && read.template_len <= DEFAULT_ADAPTOR_SIZE {
+        if read.flags & REVERSE != 0 {
+            lo = lo.max(i64::from(boundary) + 1);
+        } else {
+            hi = hi.min(i64::from(boundary) - 1);
+        }
+    }
+    (lo <= hi).then_some((lo as i32, hi as i32))
+}
+
+/// The error `LocusIterator` raises when it takes `read` in (`ReadStateManager.collectPendingReads`
+/// stepping the read onto its first reference base): a read whose first reference element is a
+/// deletion, as a leading pad lets through the filters (`1P2D50M`). `None` for any other read.
+pub fn first_step_error(read: &HcRead) -> Option<HcError> {
+    ReadState::new().step(read).err()
+}
+
 /// One position's pileup from [`pileups_over_span`]: the elements, and for each the read's CIGAR
 /// element index and offset into that element (`PileupElement.getCurrentCigarOffset` and
 /// `getOffsetInCurrentCigar`).
