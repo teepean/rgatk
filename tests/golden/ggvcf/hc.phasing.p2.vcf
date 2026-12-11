@@ -1,0 +1,51 @@
+##fileformat=VCFv4.2
+##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">
+##FILTER=<ID=LowQual,Description="Low quality">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Minimum DP observed within the GVCF block">
+##FORMAT=<ID=PGT,Number=1,Type=String,Description="Physical phasing haplotype information, describing how the alternate alleles are phased in relation to one another; will always be heterozygous and is not intended to describe called alleles">
+##FORMAT=<ID=PID,Number=1,Type=String,Description="Physical phasing ID information, where each unique ID within a given sample (but not across samples) connects records within a phasing group">
+##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">
+##FORMAT=<ID=PS,Number=1,Type=Integer,Description="Phasing set (typically the position of the first variant in the set)">
+##FORMAT=<ID=RGQ,Number=1,Type=Integer,Description="Unconditional reference genotype confidence, encoded as a phred quality -10*log10 p(genotype call is wrong)">
+##FORMAT=<ID=SB,Number=4,Type=Integer,Description="Per-sample component statistics which comprise the Fisher's Exact Test to detect strand bias.">
+##INFO=<ID=AC,Number=A,Type=Integer,Description="Allele count in genotypes, for each ALT allele, in the same order as listed">
+##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency, for each ALT allele, in the same order as listed">
+##INFO=<ID=AN,Number=1,Type=Integer,Description="Total number of alleles in called genotypes">
+##INFO=<ID=BaseQRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt Vs. Ref base qualities">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">
+##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">
+##INFO=<ID=ExcessHet,Number=1,Type=Float,Description="Phred-scaled p-value for exact test of excess heterozygosity">
+##INFO=<ID=FS,Number=1,Type=Float,Description="Phred-scaled p-value using Fisher's exact test to detect strand bias">
+##INFO=<ID=InbreedingCoeff,Number=1,Type=Float,Description="Inbreeding coefficient as estimated from the genotype likelihoods per-sample when compared against the Hardy-Weinberg expectation">
+##INFO=<ID=MLEAC,Number=A,Type=Integer,Description="Maximum likelihood expectation (MLE) for the allele counts (not necessarily the same as the AC), for each ALT allele, in the same order as listed">
+##INFO=<ID=MLEAF,Number=A,Type=Float,Description="Maximum likelihood expectation (MLE) for the allele frequency (not necessarily the same as the AF), for each ALT allele, in the same order as listed">
+##INFO=<ID=MQ,Number=1,Type=Float,Description="RMS Mapping Quality">
+##INFO=<ID=MQRankSum,Number=1,Type=Float,Description="Z-score From Wilcoxon rank sum test of Alt vs. Ref read mapping qualities">
+##INFO=<ID=QD,Number=1,Type=Float,Description="Variant Confidence/Quality by Depth">
+##INFO=<ID=RAW_MQandDP,Number=2,Type=Integer,Description="Raw data (sum of squared MQ and total depth) for improved RMS Mapping Quality calculation. Incompatible with deprecated RAW_MQ formulation.">
+##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">
+##INFO=<ID=SOR,Number=1,Type=Float,Description="Symmetric Odds Ratio of 2x2 contingency table to detect strand bias">
+##contig=<ID=chrA,length=4000>
+##contig=<ID=chrB,length=1500>
+##contig=<ID=str1,length=4000>
+##contig=<ID=edge1,length=700>
+##contig=<ID=edge2,length=260>
+##contig=<ID=nref,length=1500>
+##source=GenotypeGVCFs
+##source=HaplotypeCaller
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	sample1
+chrA	500	.	G	T	2956.06	.	AC=2;AF=1.00;AN=2;DP=66;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=25.36;SOR=0.693	GT:AD:DP:GQ:PGT:PID:PL:PS	1|1:0,66:66:99:1|1:500_G_T:2970,199,0:500
+chrA	505	.	C	G	1278.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.438;DP=66;ExcessHet=0.0000;FS=185.575;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=19.37;ReadPosRankSum=6.000e-03;SOR=7.053	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:33,33:66:99:0|1:500_G_T:1286,0,1286:500
+chrA	509	.	T	A	1278.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-7.850e-01;DP=66;ExcessHet=0.0000;FS=185.575;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=19.37;ReadPosRankSum=6.000e-03;SOR=7.053	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:33,33:66:99:1|0:500_G_T:1286,0,1286:500
+chrA	1500	.	G	T	593.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-8.870e-01;DP=66;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=8.99;ReadPosRankSum=0.027;SOR=0.693	GT:AD:DP:GQ:PL	0/1:44,22:66:99:601,0,1620
+chrA	1504	.	T	A	618.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.348;DP=66;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=9.37;ReadPosRankSum=0.00;SOR=0.693	GT:AD:DP:GQ:PL	0/1:44,22:66:99:626,0,1615
+chrA	1509	.	A	C	2808.06	.	AC=2;AF=1.00;AN=2;DP=66;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=28.73;SOR=0.693	GT:AD:DP:GQ:PL	1/1:0,66:66:99:2822,199,0
+chrA	2500	.	C	G	786.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-4.100e-01;DP=65;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=12.10;ReadPosRankSum=-9.700e-02;SOR=0.650	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:43,22:65:99:0|1:2500_C_G:794,0,1739:2500
+chrA	2503	.	C	G	786.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-8.480e-01;DP=65;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=12.10;ReadPosRankSum=-1.390e-01;SOR=0.650	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:43,22:65:99:0|1:2503_C_G:794,0,1739:2503
+chrA	2506	.	G	T	786.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.793;DP=65;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=12.10;ReadPosRankSum=-1.250e-01;SOR=0.650	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:43,22:65:99:0|1:2500_C_G:794,0,1739:2500
+chrA	2509	.	C	G	786.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.890;DP=65;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=12.10;ReadPosRankSum=-1.390e-01;SOR=0.650	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:43,22:65:99:0|1:2503_C_G:794,0,1739:2503
+chrA	2512	.	A	C	580.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.395;DP=65;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=8.93;ReadPosRankSum=0.295;SOR=0.784	GT:AD:DP:GQ:PL	0/1:44,21:65:99:588,0,1784

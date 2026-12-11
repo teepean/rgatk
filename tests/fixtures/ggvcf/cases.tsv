@@ -1,0 +1,33 @@
+# GenotypeGVCFs cases: scripts/oracle/make-ggvcf-cases.sh runs GATK on each row and writes
+# tests/golden/ggvcf/<case>.{exit,vcf,error}; crates/rgatk-hc/tests/ggvcf_golden.rs reads them.
+# case	input	ref	expect	args
+# input: bgzf:<fixture> (tests/golden/ggvcf/inputs/<fixture>.g.vcf.gz + .tbi, bgzipped and indexed
+#   from tests/fixtures/ggvcf/<fixture>.g.vcf), bgzf-noindex:<fixture> (inputs/<fixture>.noindex.g.vcf.gz,
+#   no .tbi) or plain:<repository path> (read as is, unindexed).
+# ref: relative to tests/fixtures/, or nodict:<ref> / nofai:<ref> (a copy without that one file).
+# expect: ok, or fail:<text of GATK's message>. args: - or extra GATK arguments.
+# The plan-6 cases are derived, not listed: every ok row of tests/fixtures/hc/gvcf_cases.tsv as
+# hc.<case>, input plain:tests/golden/hc/gvcf/<case>.g.vcf, ref hc/<its ref>, expect ok.
+qd_draws	bgzf:qd_draws	hc/ref_asm.fa	ok	-
+phasing	bgzf:phasing	hc/ref_asm.fa	ok	-
+ranksum_format	bgzf:ranksum_format	hc/ref_asm.fa	ok	-
+allele_drop	bgzf:allele_drop	hc/ref_asm.fa	ok	-
+gq_recompute	bgzf:gq_recompute	hc/ref_asm.fa	ok	-
+qual_boundary	bgzf:qual_boundary	hc/ref_asm.fa	ok	-
+spandel	bgzf:spandel	hc/ref_asm.fa	ok	-
+merger_gq0	bgzf:merger_gq0	hc/ref_asm.fa	ok	-
+reverse_trim	bgzf:reverse_trim	hc/ref_asm.fa	ok	-
+sb_thresholds	bgzf:sb_thresholds	hc/ref_asm.fa	ok	-
+haploid	bgzf:haploid	hc/ref_asm.fa	ok	-
+mq_zero_depth	bgzf:mq_zero_depth	hc/ref_asm.fa	ok	-
+info_dp	bgzf:info_dp	hc/ref_asm.fa	ok	-
+mixed_ploidy	bgzf:mixed_ploidy	hc/ref_asm.fa	ok	-
+header_bare	bgzf:header_bare	hc/ref_asm.fa	ok	-
+header_no_cmdline	bgzf:qd_draws	hc/ref_asm.fa	ok	--add-output-vcf-command-line false
+plain_unindexed	plain:tests/fixtures/ggvcf/qd_draws.g.vcf	hc/ref_asm.fa	ok	-
+err_unindexed_gz	bgzf-noindex:qd_draws	hc/ref_asm.fa	fail:Support for unindexed block-compressed files	-
+err_missing_contig	bgzf:contig_missing	hc/ref_asm.fa	fail:does not have data at the requested contig(chrZ)	-
+err_contig_length	bgzf:contig_length	hc/ref_asm.fa	fail:Found contigs with the same name but different lengths	-
+err_no_common_contigs	bgzf:no_common	hc/ref_asm.fa	fail:No overlapping contigs found	-
+err_nodict	bgzf:qd_draws	nodict:hc/ref_asm.fa	fail:Fasta dict file	-
+err_nofai	bgzf:qd_draws	nofai:hc/ref_asm.fa	fail:Fasta index file	-
