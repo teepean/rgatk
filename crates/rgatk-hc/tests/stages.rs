@@ -149,7 +149,7 @@ fn run_case(case: &Case) -> (Vec<Vec<Seen>>, Vec<String>, JavaRandom) {
         reference::open(&root().join("tests/fixtures/hc").join(&case.reference)).unwrap();
     let mut source = ReadSource::open(&input, None, &reference).unwrap();
     let intervals = if case.intervals.is_empty() {
-        whole_contigs_in_reads_order(&source, &reference).unwrap()
+        whole_contigs_in_reads_order(&mut source, &reference).unwrap()
     } else {
         parse_intervals(&case.intervals, &reference.dictionary()).unwrap()
     };

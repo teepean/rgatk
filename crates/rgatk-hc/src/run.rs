@@ -339,10 +339,10 @@ struct RunInputs {
 /// the reads, and the intervals (`-L`, or every contig of the reads).
 fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
     crate::vcf_out::output_kind(&config.output)?;
-    let reference = reference::open(&config.reference)?;
-    let source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
+    let reference = reference::open_gatk(&config.reference)?;
+    let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
     let intervals = if config.intervals.is_empty() {
-        whole_contigs_in_reads_order(&source, &reference)?
+        whole_contigs_in_reads_order(&mut source, &reference)?
     } else {
         parse_intervals(&config.intervals, &reference.dictionary())?
     };

@@ -1,0 +1,2 @@
+A USER ERROR has occurred: Couldn't read file tests/fixtures/hc/dict/dictorder/ref.fa. Error was: Mismatch between sequence dictionary fasta index for tests/fixtures/hc/dict/dictorder/ref.fa, sequence 'chr2' != 'chr1'.
+

@@ -464,7 +464,7 @@ fn whole_contig_regions_hold_their_reads() {
     let reference = reference();
     let bam = bam_from_fixture(dir.path(), "pileup.sam");
     let mut source = ReadSource::open(&bam, None, &reference).unwrap();
-    let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
+    let intervals = whole_contigs_in_reads_order(&mut source, &reference).unwrap();
     assert_eq!(intervals, [iv(0, 1, 3000), iv(1, 1, 1500)]);
     let mut by_contig = HashMap::new();
     by_contig.insert(0, engine_reads(&mut source, 0, 3000));
@@ -564,7 +564,7 @@ fn whole_contigs_follow_the_reads_header_order() {
         b\t0\tchr1\t100\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tRG:Z:rg1\n";
     let bam = bam_from_sam_text(dir.path(), "swapped", text);
     let mut source = ReadSource::open(&bam, None, &reference).unwrap();
-    let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
+    let intervals = whole_contigs_in_reads_order(&mut source, &reference).unwrap();
     assert_eq!(intervals, [iv(1, 1, 1500), iv(0, 1, 3000)]);
     let (regions, _) = run(&mut source, &reference, &intervals);
     assert_eq!(regions[0].span.contig, 1);
@@ -714,7 +714,7 @@ fn regions_are_handed_out_after_the_next_region_is_loaded() {
     let bam = bam_from_fixture(dir.path(), "handoff.sam");
     let reference = reference::open(&hc_fixture("ref_asm.fa")).unwrap();
     let mut source = ReadSource::open(&bam, None, &reference).unwrap();
-    let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
+    let intervals = whole_contigs_in_reads_order(&mut source, &reference).unwrap();
     let rng = RefCell::new(JavaRandom::new(GATK_RANDOM_SEED));
     let initial = rng.borrow().seed();
     let mut handed = Vec::new();
@@ -816,7 +816,7 @@ fn reads_are_taken_in_one_locus_ahead_of_the_region_handoff() {
     let bam = bam_from_fixture(dir.path(), "lookahead.sam");
     let reference = reference::open(&hc_fixture("ref_asm.fa")).unwrap();
     let mut source = ReadSource::open(&bam, None, &reference).unwrap();
-    let intervals = whole_contigs_in_reads_order(&source, &reference).unwrap();
+    let intervals = whole_contigs_in_reads_order(&mut source, &reference).unwrap();
     let rng = RefCell::new(JavaRandom::new(GATK_RANDOM_SEED));
     let mut spans = Vec::new();
     let mut handed = Vec::new();

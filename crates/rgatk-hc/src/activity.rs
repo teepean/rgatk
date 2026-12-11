@@ -16,8 +16,8 @@ use std::borrow::Borrow;
 use rgatk_java::jmath;
 
 use crate::gatk_math::{
-    approximate_log10_sum_log10, biallelic_non_ref_posterior, gls_from_pls, log10_one_third,
-    pls_from_log10, qual_to_error_prob_log10, qual_to_prob_log10, RunningAverage,
+    approximate_log10_sum_log10, biallelic_non_ref_posterior, gls_from_pls, log10_count,
+    log10_one_third, pls_from_log10, qual_to_error_prob_log10, qual_to_prob_log10, RunningAverage,
 };
 use crate::pileup::PileupElement;
 use crate::{CigarOp, HcRead};
@@ -140,7 +140,7 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
     reads_were_realigned: bool,
 ) -> RefVsAnyResult {
     let likelihood_count = ploidy + 1;
-    let log10_ploidy = jmath::log10(ploidy as f64);
+    let log10_ploidy = log10_count(ploidy);
     let log10_one_third = log10_one_third();
     let min_base_qual = mbq as i8;
     let mut result = RefVsAnyResult {
@@ -190,8 +190,8 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
             .skip(1)
         {
             *gl += approximate_log10_sum_log10(
-                reference_likelihood + jmath::log10(j as f64),
-                non_ref_likelihood + jmath::log10(i as f64),
+                reference_likelihood + log10_count(j as usize),
+                non_ref_likelihood + log10_count(i),
             );
             j -= 1;
         }

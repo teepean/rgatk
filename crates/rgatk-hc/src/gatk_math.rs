@@ -50,14 +50,60 @@ pub fn qual_to_error_prob_log10(q: u8) -> f64 {
     q as f64 * -0.1
 }
 
-/// `MathUtils.LOG10_ONE_THIRD = -Math.log10(3.0)`.
+/// `MathUtils.LOG10_ONE_THIRD = -Math.log10(3.0)` (computed once).
 pub fn log10_one_third() -> f64 {
-    -jmath::log10(3.0)
+    static V: OnceLock<f64> = OnceLock::new();
+    *V.get_or_init(|| -jmath::log10(3.0))
 }
 
-/// `MathUtils.LOG10_E = Math.log10(Math.E)`.
+/// `MathUtils.LOG10_E = Math.log10(Math.E)` (computed once).
 fn log10_e() -> f64 {
-    jmath::log10(std::f64::consts::E)
+    static V: OnceLock<f64> = OnceLock::new();
+    *V.get_or_init(|| jmath::log10(std::f64::consts::E))
+}
+
+/// Counts whose `log10` [`log10_count`] keeps in a table.
+const LOG10_COUNT_CACHE: usize = 64;
+
+/// `Math.log10((double) k)`: the same bits as `jmath::log10(k as f64)`, from a table for
+/// `k <= 64` (the activity math takes it once per pileup element).
+pub fn log10_count(k: usize) -> f64 {
+    static T: OnceLock<Vec<f64>> = OnceLock::new();
+    let t = T.get_or_init(|| {
+        (0..=LOG10_COUNT_CACHE)
+            .map(|i| jmath::log10(i as f64))
+            .collect()
+    });
+    t.get(k).copied().unwrap_or_else(|| jmath::log10(k as f64))
+}
+
+/// Ploidies whose [`posterior_prior_term`]s are kept in a table.
+const PRIOR_TERM_CACHE: usize = 16;
+
+/// `MathUtils.logToLog10(binomialCoefficientLog(ploidy, n) + Gamma.logGamma(n + snpPseudocount) +
+/// Gamma.logGamma(ploidy - n + refPseudocount))`, the per-genotype term of
+/// [`biallelic_non_ref_posterior`] with the default pseudocounts: it depends only on `ploidy`
+/// and `n`, so it comes from a table for ploidies up to 16 (same bits as computing it).
+pub fn posterior_prior_term(ploidy: usize, n: usize) -> f64 {
+    fn compute(ploidy: usize, n: usize) -> f64 {
+        let (ref_pseudocount, snp_pseudocount) = default_pseudocounts();
+        let (p, n) = (ploidy as i32, n as i32);
+        log_to_log10(
+            binomial_coefficient_log(p, n)
+                + log_gamma(n as f64 + snp_pseudocount)
+                + log_gamma((p - n) as f64 + ref_pseudocount),
+        )
+    }
+    static T: OnceLock<Vec<Vec<f64>>> = OnceLock::new();
+    let t = T.get_or_init(|| {
+        (0..=PRIOR_TERM_CACHE)
+            .map(|p| (0..=p).map(|n| compute(p, n)).collect())
+            .collect()
+    });
+    match t.get(ploidy).and_then(|row| row.get(n)) {
+        Some(&v) => v,
+        None => compute(ploidy, n),
+    }
 }
 
 /// `MathUtils.logToLog10(ln) = ln * LOG10_E`.
@@ -198,11 +244,15 @@ fn log10_sum_log10(log10_values: &[f64]) -> f64 {
 /// default `GenotypeCalculationArgumentCollection` (snp heterozygosity 1e-3, heterozygosity
 /// standard deviation 0.01).
 fn default_pseudocounts() -> (f64, f64) {
-    const SNP_HETEROZYGOSITY: f64 = 1e-3;
-    const HETEROZYGOSITY_STANDARD_DEVIATION: f64 = 0.01;
-    let ref_pseudocount = SNP_HETEROZYGOSITY / jmath::pow(HETEROZYGOSITY_STANDARD_DEVIATION, 2.0);
-    let snp_pseudocount = SNP_HETEROZYGOSITY * ref_pseudocount;
-    (ref_pseudocount, snp_pseudocount)
+    static V: OnceLock<(f64, f64)> = OnceLock::new();
+    *V.get_or_init(|| {
+        const SNP_HETEROZYGOSITY: f64 = 1e-3;
+        const HETEROZYGOSITY_STANDARD_DEVIATION: f64 = 0.01;
+        let ref_pseudocount =
+            SNP_HETEROZYGOSITY / jmath::pow(HETEROZYGOSITY_STANDARD_DEVIATION, 2.0);
+        let snp_pseudocount = SNP_HETEROZYGOSITY * ref_pseudocount;
+        (ref_pseudocount, snp_pseudocount)
+    })
 }
 
 /// `AlleleFrequencyCalculator.calculateSingleSampleBiallelicNonRefPosterior(gls, true)` on the
@@ -221,17 +271,8 @@ pub fn biallelic_non_ref_posterior(gls: &[f64], ploidy: usize) -> f64 {
     if max_element_index(gls) == 0 {
         return 0.0;
     }
-    let (ref_pseudocount, snp_pseudocount) = default_pseudocounts();
-    let p = ploidy as i32;
-    let log10_unnormalized_posteriors: Vec<f64> = (0..=p)
-        .map(|n| {
-            gls[n as usize]
-                + log_to_log10(
-                    binomial_coefficient_log(p, n)
-                        + log_gamma(n as f64 + snp_pseudocount)
-                        + log_gamma((p - n) as f64 + ref_pseudocount),
-                )
-        })
+    let log10_unnormalized_posteriors: Vec<f64> = (0..=ploidy)
+        .map(|n| gls[n] + posterior_prior_term(ploidy, n))
         .collect();
     if max_element_index(&log10_unnormalized_posteriors) == 0 {
         return 0.0;
