@@ -6,6 +6,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use rgatk_hc::flow::FlowConfig;
+
 use super::vcfcases::root;
 // re-exported for the flow tests (unused in the other test binaries, which include `common`)
 #[allow(unused_imports)]
@@ -114,4 +116,75 @@ pub fn intervals_of(args: &[String]) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// The flow configuration of a row's `args`: [`FlowConfig::ADVANCED`] with each mode option the
+/// row gives set to its value, as `rgatk HaplotypeCaller`'s `config()` resolves it (a value given
+/// wins over the mode's). Hidden mode options are given only at the mode's values, so they
+/// change nothing; any other argument is ignored.
+pub fn flow_config_of(args: &[String]) -> FlowConfig {
+    fn flag(args: &[String], i: usize) -> (bool, usize) {
+        match args.get(i + 1).map(String::as_str) {
+            Some("true") => (true, 2),
+            Some("false") => (false, 2),
+            _ => (true, 1),
+        }
+    }
+    let value = |i: usize| -> &str {
+        args.get(i + 1)
+            .unwrap_or_else(|| panic!("{}: no value", args[i]))
+    };
+    let quality = |i: usize| -> u8 {
+        value(i)
+            .parse()
+            .unwrap_or_else(|e| panic!("{}: {e}", args[i]))
+    };
+    let mut c = FlowConfig::ADVANCED;
+    let mut i = 0;
+    while i < args.len() {
+        let name = args[i].trim_start_matches('-');
+        let step = match name {
+            "minimum-mapping-quality" => {
+                c.min_mapping_quality = quality(i);
+                2
+            }
+            "mapping-quality-threshold-for-genotyping" => {
+                c.genotyping_mapping_quality = quality(i);
+                2
+            }
+            "min-base-quality-score" | "mbq" => {
+                c.min_base_quality = quality(i);
+                2
+            }
+            "pruning-lod-threshold" => {
+                c.pruning_lod_threshold = value(i)
+                    .parse()
+                    .unwrap_or_else(|e| panic!("{}: {e}", args[i]));
+                2
+            }
+            "adaptive-pruning" => {
+                let (v, n) = flag(args, i);
+                c.adaptive_pruning = v;
+                n
+            }
+            "enable-dynamic-read-disqualification-for-genotyping" => {
+                let (v, n) = flag(args, i);
+                c.dynamic_disqualification = v;
+                n
+            }
+            "apply-frd" => {
+                let (v, n) = flag(args, i);
+                c.apply_frd = v;
+                n
+            }
+            "flow-filter-alleles" => {
+                let (v, n) = flag(args, i);
+                c.filter_alleles = v;
+                n
+            }
+            _ => 1,
+        };
+        i += step;
+    }
+    c
 }

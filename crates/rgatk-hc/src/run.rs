@@ -50,6 +50,7 @@ use crate::call_region::{
     VcfCaller,
 };
 use crate::chunked::{find_regions_chunked, ChunkStats, Chunking, FrontEnd};
+use crate::flow::FlowConfig;
 use crate::gvcf::output::GvcfCaller;
 use crate::gvcf::region::{
     call_region_gvcf_with, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY,
@@ -97,6 +98,8 @@ pub struct HcRunConfig {
     pub gvcf: Option<GvcfOptions>,
     /// How the threads share the work; no effect on the output.
     pub tuning: Tuning,
+    /// `--flow-mode ADVANCED` with its resolved values; `None` is normal mode.
+    pub flow: Option<FlowConfig>,
 }
 
 /// How a run's threads share the work. It never changes the output; tests change it to take

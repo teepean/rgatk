@@ -228,6 +228,24 @@ pub enum OptionClass {
     Performance,
     RejectedUnlessDefault,
     Rgatk,
+    /// Set by a mode ([`ModeSpec`]) and shown in GATK's help: accepted at its default, or at the
+    /// active mode's value, and passed on.
+    Mode,
+    /// Set by a mode and hidden from GATK's help: accepted at the active mode's value, or at its
+    /// default when no mode is active, then dropped (its value is the mode's or the default).
+    HiddenMode,
+}
+
+/// A mode option's value and the options it sets, as GATK's `ModeArgumentUtils.setArgValues`
+/// applies them: only to the options not given on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModeSpec {
+    /// The mode option's long name (`flow-mode`).
+    pub option: &'static str,
+    /// The value that makes the mode active (`ADVANCED`).
+    pub value: &'static str,
+    /// (long name, value) of each option the mode sets, values spelled as Java prints them.
+    pub sets: &'static [(&'static str, &'static str)],
 }
 
 /// What an option is without a value on the command line, as GATK / Picard print it.
@@ -323,15 +341,26 @@ pub fn resolve(
         .collect()
 }
 
-/// Enforces `OptionClass::RejectedUnlessDefault`: such an option given at a value other than its
-/// default (a list: given at all) is a usage error naming it; at the default it changes nothing
-/// and is dropped. Returns the remaining pairs.
+/// Enforces the default-only classes. A mode of `modes` is active when the pairs hold
+/// `--<option> <value>` exactly.
+/// - `RejectedUnlessDefault`: a value other than the default (a list: given at all) is a usage
+///   error naming the option; the default changes nothing and is dropped.
+/// - `Mode`: accepted at the default, or at the active mode's value, and kept.
+/// - `HiddenMode`: accepted at the active mode's value only, or at the default only when no mode
+///   is active, then dropped.
+///
+/// Returns the remaining pairs.
 pub fn reject_non_defaults(
     pairs: &[OsString],
     table: &[OptionSpec],
     invocation: Invocation,
     tool: &str,
+    modes: &[ModeSpec],
 ) -> Result<Vec<OsString>, CliError> {
+    let active = modes.iter().find(|m| {
+        let flag = OsString::from(format!("--{}", m.option));
+        pairs.chunks(2).any(|p| p[0] == flag && p[1] == m.value)
+    });
     let mut out = Vec::with_capacity(pairs.len());
     for p in pairs.chunks(2) {
         let long = p[0]
@@ -342,22 +371,53 @@ pub fn reject_non_defaults(
             out.extend_from_slice(p);
             continue;
         };
-        if o.class != OptionClass::RejectedUnlessDefault {
+        if !matches!(
+            o.class,
+            OptionClass::RejectedUnlessDefault | OptionClass::Mode | OptionClass::HiddenMode
+        ) {
             out.extend_from_slice(p);
             continue;
         }
-        let default = o.default_value(invocation);
+        let default = o.default_value(invocation).unwrap_or(NULL);
         if o.kind == OptionKind::List {
             return Err(CliError::Usage(format!(
                 "rgatk {tool} supports only runs without --{long}"
             )));
         }
-        if !same_value(&p[1], default.unwrap_or(NULL)) {
-            return Err(CliError::Usage(format!(
-                "rgatk {tool} supports only the default --{long} ({}) (got {})",
-                default.unwrap_or(NULL),
-                lossy(&p[1])
-            )));
+        // The active mode's value of this option, if the mode sets it.
+        let mode_value = match o.class {
+            OptionClass::RejectedUnlessDefault => None,
+            _ => active.and_then(|m| {
+                m.sets
+                    .iter()
+                    .find(|(l, _)| *l == long)
+                    .map(|&(_, v)| (m, v))
+            }),
+        };
+        let accepted = match (o.class, mode_value) {
+            (OptionClass::HiddenMode, Some((_, v))) => same_value(&p[1], v),
+            (OptionClass::Mode, Some((_, v))) => same_value(&p[1], default) || same_value(&p[1], v),
+            _ => same_value(&p[1], default),
+        };
+        if !accepted {
+            let got = lossy(&p[1]);
+            return Err(CliError::Usage(match (o.class, mode_value) {
+                (OptionClass::HiddenMode, Some((m, v))) => format!(
+                    "rgatk {tool} supports --{long} only at its --{} {} value ({v}) (got {got})",
+                    m.option, m.value
+                ),
+                (_, Some((m, v))) => format!(
+                    "rgatk {tool} supports only the default --{long} ({default}) or its --{} {} \
+                     value ({v}) (got {got})",
+                    m.option, m.value
+                ),
+                _ => format!(
+                    "rgatk {tool} supports only the default --{long} ({default}) (got {got})"
+                ),
+            }));
+        }
+        if o.class == OptionClass::Mode {
+            out.extend_from_slice(p);
         }
     }
     Ok(out)
@@ -418,7 +478,7 @@ pub fn normalize(args: &[OsString], table: &[OptionSpec]) -> Result<Vec<OsString
 /// [`normalize`] for a GATK tool (`tool`, for messages): Barclay syntax only (a `NAME=value`
 /// token is a positional argument), and the `List` options named in `no_file_expansion` keep
 /// `.list`/`.args` values as they are (Barclay's `suppressFileExpansion`). Besides the pairs, the
-/// `List` options given, seen in the same single pass (every arguments file is read once).
+/// options given, seen in the same single pass (every arguments file is read once).
 pub fn normalize_gatk_tool(
     args: &[OsString],
     table: &[OptionSpec],
@@ -432,16 +492,16 @@ pub fn normalize_gatk_tool(
         no_file_expansion,
     };
     let tokens = barclay_expanded(args.to_vec(), &rules)?;
-    let mut lists_given: Vec<&'static str> = Vec::new();
+    let mut options_given: Vec<&'static str> = Vec::new();
     for e in &tokens {
         let o = &table[e.spec];
-        if o.kind == OptionKind::List && !lists_given.contains(&o.long) {
-            lists_given.push(o.long);
+        if !options_given.contains(&o.long) {
+            options_given.push(o.long);
         }
     }
     Ok(GatkArgs {
         pairs: pairs_of(barclay_values(tokens, &rules)?, table),
-        lists_given: ListsGiven(lists_given),
+        options_given: OptionsGiven(options_given),
     })
 }
 
@@ -450,25 +510,29 @@ pub fn normalize_gatk_tool(
 pub struct GatkArgs {
     /// The `--LONG value` pairs, in effective order (as [`normalize`]'s).
     pub pairs: Vec<OsString>,
-    /// The `List` options given.
-    pub lists_given: ListsGiven,
+    /// The options given.
+    pub options_given: OptionsGiven,
 }
 
-/// The `List` options of a GATK tool's arguments given at least once, in any spelling and in
-/// arguments files, `null` included: Barclay empties a list's default at its first value, so a
-/// list given only as `null` is empty, while one not given keeps its default
-/// (`B/NamedArgumentDefinition.java:293-339`). The pairs drop cleared values, so this tells the
-/// two apart.
+/// The options of a GATK tool's arguments given at least once, of every kind, in any spelling or
+/// alias and in arguments files, `null` included: Barclay's `getHasBeenSet`.
+/// - A list's default is emptied at its first value, so a list given only as `null` is empty,
+///   while one not given keeps its default (`B/NamedArgumentDefinition.java:293-339`).
+/// - A mode sets only the options not given (GATK's `ModeArgumentUtils.setArgValues`), even
+///   when the value given is the default.
+///
+/// The pairs drop cleared values and [`reject_non_defaults`] drops default values, so this tells
+/// the cases apart.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ListsGiven(Vec<&'static str>);
+pub struct OptionsGiven(Vec<&'static str>);
 
-impl ListsGiven {
+impl OptionsGiven {
     /// The long names, in the order first given.
     pub fn names(&self) -> &[&'static str] {
         &self.0
     }
 
-    /// True if the list option `long` was given.
+    /// True if the option `long` was given.
     pub fn contains(&self, long: &str) -> bool {
         self.0.contains(&long)
     }
@@ -971,9 +1035,12 @@ mod tests {
         let given = |v: &[&str]| {
             normalize_gatk_tool(&os(v), t, "HaplotypeCaller", &["intervals"])
                 .unwrap()
-                .lists_given
+                .options_given
                 .names()
-                .to_vec()
+                .iter()
+                .copied()
+                .filter(|n| t.iter().any(|o| o.long == *n && o.kind == OptionKind::List))
+                .collect::<Vec<_>>()
         };
         let base = ["-R", "r.fa", "-I", "i.bam", "-O", "o.vcf"];
         assert_eq!(given(&base), ["input"]);
@@ -1129,7 +1196,7 @@ mod tests {
     #[test]
     fn class_drives_default_only_options() {
         let tbl = MARKDUP_OPTIONS;
-        let ok = |v: &[&str], inv| reject_non_defaults(&os(v), tbl, inv, "MarkDuplicates");
+        let ok = |v: &[&str], inv| reject_non_defaults(&os(v), tbl, inv, "MarkDuplicates", &[]);
         // At the default: accepted and dropped.
         assert_eq!(
             ok(
@@ -1157,7 +1224,7 @@ mod tests {
                 picard: "5",
             },
         }];
-        let lvl = |v: &str, inv| reject_non_defaults(&os(&["--LEVEL", v]), &level, inv, "T");
+        let lvl = |v: &str, inv| reject_non_defaults(&os(&["--LEVEL", v]), &level, inv, "T", &[]);
         assert_eq!(lvl("+2", Invocation::Gatk), Ok(vec![]));
         assert!(lvl("2", Invocation::Gatk).is_ok());
         assert!(lvl("5", Invocation::Picard).is_ok());
@@ -1190,6 +1257,113 @@ mod tests {
                 "--ASSUME_SORTED cannot be used in conjunction with --ASSUME_SORT_ORDER".into()
             ))
         );
+    }
+
+    /// `Mode` and `HiddenMode` options follow the active mode (`--M on`, exactly).
+    #[test]
+    fn modes_drive_mode_options() {
+        let spec = |long, kind, class, default| OptionSpec {
+            long,
+            short: &[],
+            kind,
+            class,
+            default: OptionDefault::Is(default),
+        };
+        let tbl = [
+            spec("M", OptionKind::Value, OptionClass::Implemented, "off"),
+            spec("V", OptionKind::Value, OptionClass::Mode, "20"),
+            spec("D", OptionKind::Value, OptionClass::Mode, "2.5"),
+            spec("H", OptionKind::Flag, OptionClass::HiddenMode, "false"),
+            spec(
+                "R",
+                OptionKind::Value,
+                OptionClass::RejectedUnlessDefault,
+                "7",
+            ),
+        ];
+        const MODES: &[ModeSpec] = &[ModeSpec {
+            option: "M",
+            value: "on",
+            sets: &[("V", "1"), ("D", "3.0"), ("H", "true")],
+        }];
+        let run = |v: &[&str]| reject_non_defaults(&os(v), &tbl, Invocation::Gatk, "T", MODES);
+        let msg = |v: &[&str]| match run(v) {
+            Err(CliError::Usage(m)) => m,
+            other => panic!("{v:?}: {other:?}"),
+        };
+        // No mode: the defaults only; Mode kept, HiddenMode dropped; today's message.
+        assert_eq!(
+            run(&["--V", "+20", "--H", "false", "--R", "7"]),
+            Ok(os(&["--V", "+20"]))
+        );
+        assert_eq!(
+            msg(&["--V", "1"]),
+            "rgatk T supports only the default --V (20) (got 1)"
+        );
+        assert_eq!(
+            msg(&["--H", "true"]),
+            "rgatk T supports only the default --H (false) (got true)"
+        );
+        // A value other than the mode's exact spelling leaves the mode off.
+        assert!(run(&["--M", "ON", "--V", "1"]).is_err());
+        // The mode on: Mode at its default or the mode's value, HiddenMode at the mode's only.
+        assert_eq!(
+            run(&["--M", "on", "--V", "20", "--D", "3", "--H", "true"]),
+            Ok(os(&["--M", "on", "--V", "20", "--D", "3"]))
+        );
+        assert_eq!(
+            run(&["--V", "1", "--D", "2.5", "--M", "on"]),
+            Ok(os(&["--V", "1", "--D", "2.5", "--M", "on"]))
+        );
+        assert_eq!(
+            msg(&["--M", "on", "--V", "5"]),
+            "rgatk T supports only the default --V (20) or its --M on value (1) (got 5)"
+        );
+        assert!(msg(&["--M", "on", "--H", "false"]).contains("--H"));
+        // The mode does not change the other classes.
+        assert!(msg(&["--M", "on", "--R", "8"]).contains("--R (7)"));
+        // Without modes, as before.
+        assert!(reject_non_defaults(&os(&["--V", "1"]), &tbl, Invocation::Gatk, "T", &[]).is_err());
+    }
+
+    /// Every option given counts, in any spelling, alias or arguments file, `null` included.
+    #[test]
+    fn options_given_covers_every_kind() {
+        let t = crate::hc_options::HC_OPTIONS;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("args.txt");
+        std::fs::write(&file, "-mbq 10\n").unwrap();
+        let v = [
+            "-R",
+            "r.fa",
+            "--input",
+            "i.bam",
+            "-O",
+            "o.vcf",
+            "--flow-filter-alleles",
+            "false",
+            "--pruning-lod-threshold",
+            "2.302585092994046",
+            "--dbsnp",
+            "null",
+            "--arguments_file",
+            file.to_str().unwrap(),
+        ];
+        let given = normalize_gatk_tool(&os(&v), t, "HaplotypeCaller", &[])
+            .unwrap()
+            .options_given;
+        for long in [
+            "reference",
+            "input",
+            "output",
+            "flow-filter-alleles",
+            "pruning-lod-threshold",
+            "dbsnp",
+            "min-base-quality-score",
+        ] {
+            assert!(given.contains(long), "{long}: {:?}", given.names());
+        }
+        assert!(!given.contains("apply-frd"));
     }
 
     #[test]

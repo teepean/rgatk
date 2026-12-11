@@ -212,6 +212,7 @@ fn run(args: Args) -> Result<(), HcError> {
                 cancel: CancelFlag::new(),
                 gvcf: None,
                 tuning: Tuning::default(),
+                flow: None,
             };
             let summary = if debug_outputs {
                 run_with_observer(&config, &mut observe)?

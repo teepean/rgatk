@@ -12,7 +12,10 @@
 
 mod common;
 
-use common::flowcases::{first_difference, flow_cases, flow_exit, flow_golden, records};
+use common::flowcases::{
+    first_difference, flow_case, flow_cases, flow_config_of, flow_exit, flow_golden, records,
+};
+use rgatk_hc::flow::FlowConfig;
 
 const XC_LINE: &str = "##INFO=<ID=XC,Number=1,Type=Integer,Description=\"Indicates longer hmer collapsing took place (this is a flow-based specific tag)\">";
 /// The header lines GATK adds when `flow-filter-alleles` is effective (R3 §6.3; the flag is
@@ -155,5 +158,76 @@ fn flow_goldens_answer_recon() {
     assert!(
         records(&collapse).iter().any(|r| info(r).contains(&"XC=1")),
         "flow_collapse: no XC=1 record"
+    );
+}
+
+/// `flow_config_of` reads the rows' mode options as `rgatk HaplotypeCaller` resolves them.
+#[test]
+fn flow_config_of_reads_the_rows() {
+    let adv = FlowConfig::ADVANCED;
+    let of = |name: &str| flow_config_of(&flow_case(name).args);
+    for name in [
+        "flow_basic",
+        "flow_basic.L",
+        "flow_hidden",
+        "flow_sor_default",
+    ] {
+        assert_eq!(of(name), adv, "{name}");
+    }
+    let mbq10 = FlowConfig {
+        min_base_quality: 10,
+        ..adv
+    };
+    assert_eq!(of("flow_mbq10"), mbq10);
+    assert_eq!(of("flow_noisy.mbq10_long"), mbq10);
+    assert_eq!(
+        of("flow_lod_default"),
+        FlowConfig {
+            // GATK's default, printed 2.302585092994046.
+            pruning_lod_threshold: std::f64::consts::LN_10,
+            ..adv
+        }
+    );
+    assert_eq!(
+        of("flow_nofilter"),
+        FlowConfig {
+            filter_alleles: false,
+            ..adv
+        }
+    );
+    assert_eq!(
+        of("flow_nodyn"),
+        FlowConfig {
+            dynamic_disqualification: false,
+            ..adv
+        }
+    );
+    assert_eq!(
+        of("flow_mqgeno20"),
+        FlowConfig {
+            genotyping_mapping_quality: 20,
+            ..adv
+        }
+    );
+    assert_eq!(
+        of("flow_mq20"),
+        FlowConfig {
+            min_mapping_quality: 20,
+            ..adv
+        }
+    );
+    assert_eq!(
+        of("flow_nofrd"),
+        FlowConfig {
+            apply_frd: false,
+            ..adv
+        }
+    );
+    assert_eq!(
+        of("flow_noadaptive"),
+        FlowConfig {
+            adaptive_pruning: false,
+            ..adv
+        }
     );
 }
