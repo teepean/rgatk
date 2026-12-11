@@ -4,7 +4,7 @@
 //! passes (`errorCorrectReads` false, `dontUseSoftClippedBases` false, `minTailQuality` 9
 //! (`--min-base-quality-score` 10 minus one), `correctOverlappingBaseQualities` true,
 //! `softClipLowQualityEnds` false, `overrideSoftclipFragmentCheck` false,
-//! `trackHardclippedReads` false), and the overlapping-mate quality correction
+//! `trackHardclippedReads` true, as `assembleReads` passes in both modes), and the overlapping-mate quality correction
 //! (`cleanOverlappingReadPairs`, `FragmentUtils.adjustQualsOfOverlappingPairedFragments`).
 //!
 //! The reads header is not needed: the sort uses contig indices and the engine runs a single
@@ -14,8 +14,11 @@
 //! `minTailQuality` is the mode's (`-mbq` minus one, so the byte −1 by default) and
 //! `overrideSoftclipFragmentCheck` is true, so every read's soft clips are reverted (through the
 //! wrapper that records `os`/`oe`); every clip of a read whose read group has a flow order also
-//! slices its flow tags ([`ReadClipper::flow_tags`]). Flow mode also passes
-//! `trackHardclippedReads` true; only the pileup caller (off) reads that second list.
+//! slices its flow tags ([`ReadClipper::flow_tags`]). `assembleReads` passes
+//! `trackHardclippedReads` true in both modes (only `referenceModelForNoVariation` passes
+//! `usePileupDetection`). rgatk does not port the second list it feeds
+//! (`hardClipLowQualEnds(hardClipSoftClippedBases(originalRead))`), a gap shared by normal and
+//! flow mode, not a flow difference.
 
 use std::collections::HashMap;
 

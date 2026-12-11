@@ -100,7 +100,7 @@ split_vcf() { # vcf.gz prefix -> prefix.header (without ##GATKCommandLine), pref
   gzip -dc "$1" | grep -v '^#' >"$2.records"
 }
 cram_ok() { # cram -> 0 if each of its first 200 records carries tp:B:c
-  [ "$(samtools view "$1" 2>/dev/null | head -n 200 | LC_ALL=C grep -c $'\ttp:B:c,')" = 200 ]
+  [ "$(samtools view -T "$REF" "$1" | head -n 200 | LC_ALL=C grep -c $'\ttp:B:c,')" = 200 ]
 }
 build_cram() { # -> data/hc/flow/ug10mb.cram/input.cram (+ .crai) if missing
   local d=data/hc/flow/ug10mb.cram
