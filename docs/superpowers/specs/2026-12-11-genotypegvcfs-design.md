@@ -106,9 +106,10 @@ gatk GenotypeGVCFs -R <ref> -V <work>/raw.g.vcf.gz -O <staged gatk.vcf.gz> --tmp
    - oracle-verified spelling rows;
    - `--tmp-dir` checked as HaplotypeCaller does.
 2. **Startup checks** (recon §2):
-   - the reference opens as in rgatk HaplotypeCaller (`rgatk_common::reference::open`: the
-     `.fai`, or an in-memory index when there is none). GATK also requires a `.dict`; rgatk does
-     not (see Calls I made);
+   - the reference needs its `.fai` and `.dict`, exactly as GATK requires them, with GATK's
+     messages. This uses the shared `rgatk-common` rule and validator that the HaplotypeCaller
+     reader quick fixes add (`2026-12-11-hc-reader-quick-fixes-design.md`; user ruling
+     2026-12-11: "use the dict functionality same as GATK");
    - an unindexed block-compressed gVCF is refused with GATK's message;
    - a plain `.g.vcf` without an index runs;
    - the sequence-dictionary validation compares names and lengths, as GATK does;
@@ -208,8 +209,6 @@ upstream-deletion queue, which pops entries as the position moves on.
 - The input index is required exactly where GATK requires it.
 - The thread flag works as for HaplotypeCaller: N workers plus the reader and the ordered stage,
   plus the BGZF pipeline's threads.
-- A reference without a `.dict` is accepted, as rgatk HaplotypeCaller already does; GATK refuses
-  it. The output is unaffected, and wgsextract-cli always has a `.dict`.
 - A gVCF that mixes ploidies is handled per genotype, as GATK does (recon §5.3). wgsextract-cli
   writes one ploidy per file, so one small golden covers it.
 
