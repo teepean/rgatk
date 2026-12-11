@@ -9,7 +9,8 @@
 # scripts/oracle/make-hc-vcf-cases.sh builds them (BAM: `samtools view -b --no-PG` + `samtools
 # index`; CRAM: CRAM 3.0, `multi_seq_per_slice=1`, `UR` removed from every @SQ, + .crai). The flow
 # fixtures belong to these goldens only, so a full run rebuilds their inputs; a run of named cases
-# builds only missing ones. Per case, GATK runs from the repository root:
+# rebuilds a BAM that is missing or no longer decodes (`samtools view -h --no-PG`) to its SAM, and
+# always rebuilds a CRAM. Per case, GATK runs from the repository root:
 #   scripts/oracle/gatk HaplotypeCaller -R tests/fixtures/hc/<ref> -I <input> -O <tmp>/out.vcf
 #     --sample-ploidy <ploidy> <args> --assembly-region-out <tmp>/out.igv
 #     --debug-assembly-region-state <tmp>/out.state
@@ -62,11 +63,15 @@ else
   for c in "${WANT[@]}"; do clear_case "$c"; done
 fi
 
-input_for() { # fixture kind ref -> input path (built if missing)
+input_for() { # fixture kind ref -> input path (a BAM built if missing or stale, a CRAM always)
   local fx="$1" kind="$2" ref="$3"
   case "$kind" in
     bam)
-      if [ ! -f "$INPUTS/$fx.bam" ]; then
+      # rebuilt unless it decodes to its SAM exactly (a rerun of the fixture generator makes an
+      # existing BAM stale; mtimes are not trusted)
+      if [ ! -f "$INPUTS/$fx.bam" ] || [ ! -f "$INPUTS/$fx.bam.bai" ] ||
+        ! cmp -s <(samtools view -h --no-PG "$INPUTS/$fx.bam" 2>/dev/null) "$SAMS/$fx.sam"; then
+        echo "building $INPUTS/$fx.bam" >&2
         samtools view -b --no-PG -o "$INPUTS/$fx.bam" "$SAMS/$fx.sam" &&
           samtools index "$INPUTS/$fx.bam" ||
           { echo "BAM build failed: $fx" >&2; return 1; }
@@ -74,16 +79,16 @@ input_for() { # fixture kind ref -> input path (built if missing)
       echo "$INPUTS/$fx.bam"
       ;;
     cram)
+      # always rebuilt (cheap at these sizes; the build is deterministic)
       local out="$INPUTS/$fx.cram"
-      if [ ! -f "$out" ]; then
-        samtools view -C -T "$FIX/$ref" --no-PG --output-fmt-option version=3.0 \
-          --output-fmt-option multi_seq_per_slice=1 -o "$out.tmp" "$SAMS/$fx.sam" &&
-          samtools view -H --no-PG "$out.tmp" | sed $'s/\tUR:[^\t]*//' >"$out.hdr" &&
-          samtools reheader --no-PG "$out.hdr" "$out.tmp" >"$out" &&
-          samtools index "$out" ||
-          { echo "CRAM build failed: $fx" >&2; rm -f "${out:?}" "${out:?}.tmp" "${out:?}.hdr"; return 1; }
-        rm -f "${out:?}.tmp" "${out:?}.hdr"
-      fi
+      echo "building $out" >&2
+      samtools view -C -T "$FIX/$ref" --no-PG --output-fmt-option version=3.0 \
+        --output-fmt-option multi_seq_per_slice=1 -o "$out.tmp" "$SAMS/$fx.sam" &&
+        samtools view -H --no-PG "$out.tmp" | sed $'s/\tUR:[^\t]*//' >"$out.hdr" &&
+        samtools reheader --no-PG "$out.hdr" "$out.tmp" >"$out" &&
+        samtools index "$out" ||
+        { echo "CRAM build failed: $fx" >&2; rm -f "${out:?}" "${out:?}.tmp" "${out:?}.hdr"; return 1; }
+      rm -f "${out:?}.tmp" "${out:?}.hdr"
       echo "$out"
       ;;
     *) echo "unknown input kind '$kind'" >&2; return 1 ;;
