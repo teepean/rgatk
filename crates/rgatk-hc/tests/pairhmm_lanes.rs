@@ -227,6 +227,24 @@ fn results_do_not_depend_on_grouping() {
 }
 
 #[test]
+#[should_panic(expected = "not available on this CPU")]
+fn forcing_an_unavailable_level_panics() {
+    #[cfg(target_arch = "aarch64")]
+    let level = Level::Avx2;
+    #[cfg(not(target_arch = "aarch64"))]
+    let level = Level::Neon;
+    let haps: [&[u8]; 1] = [b"ACGT"];
+    let mut out = [0.0];
+    let _ = compute_likelihoods_at(
+        level,
+        &mut PairHmm::new(),
+        &haps,
+        &[read(b"ACG", 30, 45, 10)],
+        &mut out,
+    );
+}
+
+#[test]
 fn best_level_is_available() {
     let levels = available_levels();
     assert_eq!(levels[0], Level::Scalar);
@@ -241,30 +259,17 @@ fn best_level_is_available() {
         assert_eq!(
             levels.contains(&Level::Avx512),
             std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx2")
         );
         assert!(!levels.contains(&Level::Neon));
     }
     #[cfg(target_arch = "aarch64")]
     assert_eq!(levels, &[Level::Scalar, Level::Neon]);
-    report(&format!("PairHMM levels on this CPU: {levels:?}"));
+    report("PairHMM");
 }
 
-/// Writes to the real stderr: `eprintln!` is captured by the test harness, so CI logs would
-/// not show which levels a runner exercised.
 fn report(msg: &str) {
-    use std::io::Write;
-    let all = [
-        Level::Scalar,
-        Level::Sse2,
-        Level::Avx2,
-        Level::Avx512,
-        Level::Neon,
-    ];
-    let skipped: Vec<Level> = all
-        .into_iter()
-        .filter(|l| !available_levels().contains(l))
-        .collect();
-    let _ = writeln!(std::io::stderr(), "{msg} (skipped: {skipped:?})");
+    common::report_levels(msg);
 }
 
 /// Mixed batches: 1–4 reads of 1–300 bases, 0–19 haplotypes of 0–400 bases (half the batches
@@ -398,9 +403,8 @@ fn run_batches(n: usize) {
     assert!(subnormal > 0, "a lane must end with a subnormal sum");
     assert!(underflow > 0, "a lane must underflow to -Infinity");
     report(&format!(
-        "{n} batches + the edge batch ({errors} with an error, {subnormal} subnormal and \
-         {underflow} underflowed results) at {:?}",
-        available_levels()
+        "PairHMM, {n} batches + the edge batch ({errors} with an error, {subnormal} subnormal \
+         and {underflow} underflowed results)"
     ));
 }
 

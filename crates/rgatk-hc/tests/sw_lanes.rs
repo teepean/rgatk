@@ -6,6 +6,7 @@
 mod common;
 
 use common::{XorShift64, SEED};
+use rgatk_hc::cigar::cigar_string;
 use rgatk_hc::pairhmm::{available_levels, Level};
 use rgatk_hc::sw::{
     align_at, SwOverhang, SwParameters, ALIGNMENT_TO_BEST_HAPLOTYPE, NEW_SW_PARAMETERS,
@@ -125,9 +126,7 @@ fn run_pairs(n: usize) {
         let (r, a) = gen_pair(&mut g);
         check(&r, &a, &PARAMS, &OVERHANGS, &format!("pair {k}"));
     }
-    use std::io::Write;
-    // the real stderr: `eprintln!` is captured by the test harness
-    let _ = writeln!(std::io::stderr(), "{n} pairs at {:?}", available_levels());
+    common::report_levels(&format!("Smith-Waterman, {n} pairs"));
 }
 
 #[test]
@@ -207,4 +206,48 @@ fn cutoff_and_wrapping_match_scalar() {
         let a = bases(&mut g, al);
         check(&r, &a, &[p], &OVERHANGS, &format!("huge case {k}"));
     }
+}
+
+/// The smallest inputs (found by mutating each tie rule) whose alignment depends on it.
+#[test]
+fn hand_built_ties_match_scalar() {
+    for (r, a, p, oh, want) in [
+        // step_right == step_down: right (insertion) wins
+        (
+            "CAT",
+            "TC",
+            ALIGNMENT_TO_BEST_HAPLOTYPE,
+            SwOverhang::Indel,
+            "2D1M1I",
+        ),
+        // a vertical gap where open == extended (`pv == ev`): the gap is extended
+        ("ATTA", "T", ORIGINAL_DEFAULT, SwOverhang::Indel, "1D1M2D"),
+        // the same for a horizontal gap (`ph == eh`)
+        ("G", "TGGC", ORIGINAL_DEFAULT, SwOverhang::Indel, "1I1M2I"),
+    ] {
+        for &level in available_levels() {
+            let x = align_at(level, r.as_bytes(), a.as_bytes(), &p, oh).unwrap();
+            assert_eq!(
+                (cigar_string(&x.cigar), x.offset),
+                (want.to_string(), 0),
+                "{r} {a} {level:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "not available on this CPU")]
+fn forcing_an_unavailable_level_panics() {
+    #[cfg(target_arch = "aarch64")]
+    let level = Level::Avx2;
+    #[cfg(not(target_arch = "aarch64"))]
+    let level = Level::Neon;
+    let _ = align_at(
+        level,
+        b"ACGT",
+        b"AGT",
+        &ORIGINAL_DEFAULT,
+        SwOverhang::SoftClip,
+    );
 }
