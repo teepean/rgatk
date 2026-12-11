@@ -22,8 +22,11 @@ use std::sync::Arc;
 use noodles::sam;
 
 use crate::assembler::{assemble_reads, AssemblyResultSet};
+use crate::clipping::ReadClipper;
 use crate::error::HcError;
 use crate::events::{variation_events, Event};
+use crate::flow::read_group::FlowOrderReadGroups;
+use crate::flow::EngineMode;
 use crate::haplotype::Haplotype;
 use crate::profile::RegionSpan;
 use crate::read_order::{is_paired, mate_is_unmapped, read_coordinate_cmp, read_end, read_start};
@@ -216,9 +219,41 @@ pub fn trim_region_reads(
     reads: &[HcRead],
     padded_span: (i32, i32),
 ) -> Result<Vec<HcRead>, HcError> {
+    trim_reads_with(reads, padded_span, None)
+}
+
+/// [`trim_region_reads`] in `mode`: in flow mode the region clip of a read whose read group in
+/// `header` has a flow order also slices its flow tags (`ReadClipper.hardClipToRegion` through
+/// `hardClipAttributes`).
+pub fn trim_region_reads_in(
+    reads: &[HcRead],
+    padded_span: (i32, i32),
+    header: &sam::Header,
+    mode: &EngineMode,
+) -> Result<Vec<HcRead>, HcError> {
+    match mode.flow() {
+        None => trim_region_reads(reads, padded_span),
+        Some(_) => trim_reads_with(
+            reads,
+            padded_span,
+            Some(&FlowOrderReadGroups::from_header(header)),
+        ),
+    }
+}
+
+/// `AssemblyRegion.trim`'s reads, each clipped by [`ReadClipper::NORMAL`] or, given the flow
+/// read groups, by a clipper that slices the flow tags of a read in one of them.
+fn trim_reads_with(
+    reads: &[HcRead],
+    padded_span: (i32, i32),
+    flow_groups: Option<&FlowOrderReadGroups>,
+) -> Result<Vec<HcRead>, HcError> {
     let mut out = Vec::with_capacity(reads.len());
     for read in reads {
-        let clipped = crate::clipping::hard_clip_to_region(read, padded_span.0, padded_span.1)?;
+        let clipper = ReadClipper {
+            flow_tags: flow_groups.is_some_and(|g| g.has_flow_order(read)),
+        };
+        let clipped = clipper.hard_clip_to_region(read, padded_span.0, padded_span.1)?;
         let overlaps = !clipped.is_unmapped()
             && read_start(&clipped) <= padded_span.1
             && read_end(&clipped) >= padded_span.0;
@@ -313,10 +348,16 @@ fn mate_on_same_contig_or_no_mapped_mate(read: &HcRead) -> bool {
 /// with fewer than 10 unclipped bases, a mapping quality below 20, or a mapped mate on another
 /// contig are removed from `reads`; returned once each (GATK's `LinkedHashSet`), in order.
 pub fn filter_non_passing_reads(reads: &mut Vec<HcRead>) -> Vec<HcRead> {
+    filter_non_passing_reads_in(reads, MAPPING_QUALITY_THRESHOLD)
+}
+
+/// [`filter_non_passing_reads`] with `--mapping-quality-threshold-for-genotyping` `min_mq`
+/// ([`EngineMode::genotyping_min_mq`]: 20 in normal mode, 1 under the flow mode).
+pub fn filter_non_passing_reads_in(reads: &mut Vec<HcRead>, min_mq: u8) -> Vec<HcRead> {
     let mut to_remove: Vec<HcRead> = Vec::new();
     for rec in reads.iter() {
         let fails = unclipped_read_length(rec) < READ_LENGTH_FILTER_THRESHOLD
-            || rec.mapq < MAPPING_QUALITY_THRESHOLD
+            || rec.mapq < min_mq
             || !mate_on_same_contig_or_no_mapped_mate(rec);
         if fails && !to_remove.contains(rec) {
             to_remove.push(rec.clone());
