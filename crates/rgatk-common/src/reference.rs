@@ -23,7 +23,7 @@ pub struct Reference {
 }
 
 /// Port of htsjdk/src/main/java/htsjdk/samtools/util/FileExtensions.java:38-48 (`FASTA`).
-const FASTA_EXTENSIONS: [&str; 10] = [
+pub(crate) const FASTA_EXTENSIONS: [&str; 10] = [
     ".fasta",
     ".fasta.gz",
     ".fas",
@@ -95,6 +95,77 @@ pub fn open(path: &Path) -> Result<Reference, RefError> {
         .set_index(index.clone())
         .build_from_path(path)
         .map_err(read_error)?;
+    Ok(Reference {
+        path: path.to_path_buf(),
+        index,
+    })
+}
+
+/// Opens `path` the way GATK's `CachingIndexedFastaSequenceFile` does
+/// (CachingIndexedFastaSequenceFile.java:173-192; AbstractIndexedFastaSequenceFile.java:102-125):
+/// the FASTA must have a supported extension and open, then its `.fai` (`<name>.fai`) and its
+/// `.dict` ([`crate::dictionary::dict_path`]) must exist, in that order, and the `.dict` must list
+/// the `.fai`'s contigs with the same names, order and lengths. Nothing is hashed.
+pub fn open_gatk(path: &Path) -> Result<Reference, RefError> {
+    check_path(path)?;
+    let dict_path = crate::dictionary::dict_path(path)?;
+    let mut fai_name = path.as_os_str().to_owned();
+    fai_name.push(".fai");
+    let fai_path = PathBuf::from(fai_name);
+    if !fai_path.exists() {
+        return Err(RefError::MissingFai {
+            index: fai_path,
+            fasta: path.to_path_buf(),
+        });
+    }
+    if !dict_path.exists() {
+        return Err(RefError::MissingDict {
+            dict: dict_path,
+            fasta: path.to_path_buf(),
+        });
+    }
+    let index = fasta::fs::read_associated_index(path).map_err(|source| RefError::PathIo {
+        action: "cannot read the .fai index of reference",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let dict = crate::dictionary::read_dict(&dict_path)?;
+    let mismatch = |detail: String| RefError::DictIndexMismatch {
+        fasta: path.to_path_buf(),
+        detail,
+    };
+    let entries: Vec<&fai::Record> = index.as_ref().iter().collect();
+    if dict.contigs.len() != entries.len() {
+        return Err(mismatch(
+            "Sequence dictionary and index contain different numbers of contigs".to_string(),
+        ));
+    }
+    for (sq, entry) in dict.contigs.iter().zip(&entries) {
+        let fai_name = String::from_utf8_lossy(entry.name());
+        if sq.name != fai_name {
+            let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            return Err(mismatch(format!(
+                "Mismatch between sequence dictionary fasta index for {}, sequence '{}' != '{}'.",
+                abs.display(),
+                sq.name,
+                fai_name
+            )));
+        }
+        if sq.length != entry.length() {
+            return Err(mismatch(format!(
+                "Index length does not match dictionary length for contig: {}",
+                sq.name
+            )));
+        }
+    }
+    fasta::io::indexed_reader::Builder::default()
+        .set_index(index.clone())
+        .build_from_path(path)
+        .map_err(|source| RefError::PathIo {
+            action: "cannot read reference",
+            path: path.to_path_buf(),
+            source,
+        })?;
     Ok(Reference {
         path: path.to_path_buf(),
         index,

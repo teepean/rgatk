@@ -148,10 +148,40 @@ impl fmt::Debug for ReadSource {
 }
 
 impl ReadSource {
+    /// Whether the reads header's contig `id` has a read that GATK would pile up: one that, after
+    /// the IUPAC transform, passes the HaplotypeCaller read filters. GATK fetches the contig's
+    /// reference bases only for such reads, so only they make a contig the reference lacks an
+    /// error (oracle cases bam_extra, bam_extra_reads, bam_extra_mq0). The BAM index answers "none"
+    /// without decoding when it has no chunk for the contig.
+    pub fn has_filtered_reads(&mut self, id: usize) -> Result<bool, HcError> {
+        if let Source::Bam { index, .. } = &self.source {
+            let chunks = index.query(id, noodles::core::region::Interval::from(..));
+            if chunks.is_ok_and(|c| c.is_empty()) {
+                return Ok(false);
+            }
+        }
+        let header = self.header.clone();
+        let len = usize::from(header.reference_sequences()[id].length()) as i32;
+        let whole = [Interval {
+            contig: 0,
+            start: 1,
+            end: len,
+        }];
+        for read in self.query_reads_contig(id, &whole)? {
+            let mut read = read?;
+            crate::iupac_transform(&mut read)?;
+            if crate::passes_hc_filters(&read, &header) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Opens `input` (BAM or CRAM, told apart by content), with its index: `read_index` when
     /// given, else the one beside it as htsjdk finds it (`SamFiles.findIndex`). GATK needs an
     /// index to query by interval (`ReadsPathDataSource.java:255`, `raiseExceptionForMissingIndex`).
-    /// The header's `@SQ` lines are checked against `reference` (`Reference::verify_header_md5s`).
+    /// The header's dictionary is checked against `reference`'s as GATK checks it (names and
+    /// lengths; for CRAM the reference must hold every contig of the header). Nothing is hashed.
     pub fn open(
         input: &Path,
         read_index: Option<&Path>,
@@ -177,6 +207,7 @@ impl ReadSource {
                 .map(|f| BufReader::with_capacity(1 << 16, f))
                 .map_err(io_err)
         };
+        let is_cram = matches!(format, Format::Cram);
         let (header, source) = match format {
             Format::Bam => {
                 let mut reader = bam::io::Reader::new(file()?);
@@ -209,7 +240,22 @@ impl ReadSource {
                 )
             }
         };
-        reference.verify_header_md5s(&header)?;
+        // GATKTool.validateSequenceDictionaries: names and lengths only, the reference a superset
+        // of the reads for CRAM (SequenceDictionaryUtils.validateCRAMDictionaryAgainstReference).
+        let reference_dict = rgatk_common::dictionary::SequenceDictionary {
+            contigs: reference
+                .dictionary()
+                .into_iter()
+                .map(|(name, length)| rgatk_common::dictionary::DictContig { name, length })
+                .collect(),
+        };
+        rgatk_common::dictionary::validate_dictionaries(
+            "reference",
+            &reference_dict,
+            "reads",
+            &rgatk_common::dictionary::dictionary_from_sam_header(&header),
+            is_cram,
+        )?;
         Ok(ReadSource {
             path: input.to_path_buf(),
             header,
@@ -251,6 +297,16 @@ impl ReadSource {
         let reads_id = self
             .reads_contig(contig)
             .ok_or(HcError::ContigNotInReads { contig: name })?;
+        self.query_reads_contig(reads_id, padded)
+    }
+
+    /// [`ReadSource::query`] on the reads header's contig `reads_id` (only the intervals'
+    /// `start`/`end` are used).
+    fn query_reads_contig(
+        &mut self,
+        reads_id: usize,
+        padded: &[Interval],
+    ) -> Result<impl Iterator<Item = Result<HcRead, HcError>> + '_, HcError> {
         let intervals = optimize_intervals(
             padded
                 .iter()
