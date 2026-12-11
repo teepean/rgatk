@@ -225,6 +225,13 @@ impl VcfHeader {
         }
         lines.push("##source=HaplotypeCaller".to_owned());
         lines.push(format!("{CHROM_PREFIX}{sample}"));
+        VcfHeader::from_lines(lines, dict.iter().map(|(n, _)| n.clone()).collect())
+    }
+
+    /// A header written exactly as `lines`, the whole header in output order (`##fileformat`
+    /// first, `#CHROM` last), whose records name `contigs` (record contigs are indexes into it).
+    /// The declared INFO, FILTER and FORMAT IDs are those of `lines`.
+    pub fn from_lines(lines: Vec<String>, contigs: Vec<String>) -> VcfHeader {
         let ids = |kind: &str| -> BTreeSet<String> {
             lines.iter().filter_map(|l| declared_id(l, kind)).collect()
         };
@@ -232,7 +239,7 @@ impl VcfHeader {
             info_ids: ids("INFO"),
             filter_ids: ids("FILTER"),
             format_ids: ids("FORMAT"),
-            contigs: dict.iter().map(|(n, _)| n.clone()).collect(),
+            contigs,
             lines,
         }
     }
@@ -487,15 +494,23 @@ pub fn output_kind(path: &Path) -> Result<OutputKind, HcError> {
             "BCF output is not supported by rgatk; use .vcf or .vcf.gz".to_owned(),
         ));
     }
-    let lower = name.to_lowercase();
-    if [".gz", ".gzip", ".bgz", ".bgzf"]
-        .iter()
-        .any(|e| lower.ends_with(e))
-    {
+    if has_block_compressed_extension(path) {
         Ok(OutputKind::Bgzf)
     } else {
         Ok(OutputKind::Vcf)
     }
+}
+
+/// htsjdk `IOUtil.hasBlockCompressedExtension`: the lower-cased file name ends with one of
+/// `FileExtensions.BLOCK_COMPRESSED` (`.gz`, `.gzip`, `.bgz`, `.bgzf`).
+pub fn has_block_compressed_extension(path: &Path) -> bool {
+    let lower = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    [".gz", ".gzip", ".bgz", ".bgzf"]
+        .iter()
+        .any(|e| lower.ends_with(e))
 }
 
 /// `java.util.Date.toString()` (`EEE MMM dd HH:mm:ss zzz yyyy`, English names, the zone's
@@ -521,12 +536,12 @@ pub fn java_date_string_in(unix_seconds: i64, tz: jiff::tz::TimeZone) -> String 
     )
 }
 
-/// The `##GATKCommandLine` header line for `command_line`, dated `date` (a
-/// [`java_date_string`]): `##GATKCommandLine=<ID=HaplotypeCaller,CommandLine="<command_line>",
+/// The `##GATKCommandLine` header line of `tool` for `command_line`, dated `date` (a
+/// [`java_date_string`]): `##GATKCommandLine=<ID=<tool>,CommandLine="<command_line>",
 /// Version="rgatk <version>",Date="<date>">`; empty when `command_line` is (the header then has
 /// no such line). Double quotes in the command line are escaped as htsjdk's
 /// `VCFHeaderLine.escapeQuotes` does.
-pub fn gatk_command_line_header(command_line: &str, date: &str) -> String {
+pub fn gatk_command_line_header(tool: &str, command_line: &str, date: &str) -> String {
     if command_line.is_empty() {
         return String::new();
     }
@@ -540,18 +555,18 @@ pub fn gatk_command_line_header(command_line: &str, date: &str) -> String {
         prev = c;
     }
     format!(
-        "##GATKCommandLine=<ID=HaplotypeCaller,CommandLine=\"{escaped}\",Version=\"rgatk {}\",\
+        "##GATKCommandLine=<ID={tool},CommandLine=\"{escaped}\",Version=\"rgatk {}\",\
          Date=\"{date}\">",
         env!("CARGO_PKG_VERSION")
     )
 }
 
 /// [`gatk_command_line_header`] dated now.
-pub fn gatk_command_line_header_now(command_line: &str) -> String {
+pub fn gatk_command_line_header_now(tool: &str, command_line: &str) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    gatk_command_line_header(command_line, &java_date_string(now))
+    gatk_command_line_header(tool, command_line, &java_date_string(now))
 }
 
 /// A new, uniquely named temporary file in `path`'s directory (`.<name>.XXXXXX.tmp`), removed
@@ -1064,7 +1079,7 @@ impl RecordOutput {
         let mut vcf_header = header(
             &dict,
             sample,
-            &gatk_command_line_header_now(command_line.unwrap_or("")),
+            &gatk_command_line_header_now("HaplotypeCaller", command_line.unwrap_or("")),
         );
         if command_line.is_none() {
             vcf_header = vcf_header.without_tool_lines();

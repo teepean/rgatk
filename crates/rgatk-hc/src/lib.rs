@@ -1,4 +1,4 @@
-//! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal mode) in Rust.
+//! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal and GVCF modes) and GenotypeGVCFs in Rust.
 
 pub mod activity;
 pub mod af_calculator;
@@ -20,6 +20,7 @@ pub mod gatk_math;
 pub mod genotype_counts;
 pub mod genotype_likelihoods;
 pub mod genotyping;
+pub mod ggvcf;
 pub mod graph;
 pub mod gvcf;
 pub mod haplotype;
