@@ -92,8 +92,18 @@ pub struct ActivityChunk {
 }
 
 /// The activity of every position of `chunk`, in position order: what `is_active` gives on the
-/// `LocusIterator`'s pileups. An empty pileup gives `(0.0, 0)`.
+/// `LocusIterator`'s pileups. An empty pileup gives `(0.0, 0)`. Normal mode's
+/// `--min-base-quality-score` ([`chunk_activity_with_mbq`]).
 pub fn chunk_activity(chunk: &ActivityChunk) -> Result<Vec<PositionActivity>, HcError> {
+    chunk_activity_with_mbq(chunk, MIN_BASE_QUALITY_SCORE)
+}
+
+/// [`chunk_activity`] with `is_active`'s `--min-base-quality-score` at `mbq` (the run's mode,
+/// `crate::flow::EngineMode::min_base_quality`).
+pub fn chunk_activity_with_mbq(
+    chunk: &ActivityChunk,
+    mbq: u8,
+) -> Result<Vec<PositionActivity>, HcError> {
     SCRATCH.with_borrow_mut(|pileups| {
         pileup_elements_over_span(&chunk.reads, chunk.start, chunk.end, pileups)?;
         let mut out = Vec::with_capacity(pileups.len());
@@ -108,14 +118,7 @@ pub fn chunk_activity(chunk: &ActivityChunk) -> Result<Vec<PositionActivity>, Hc
                         "an activity chunk at {pos} is past the end of its reference"
                     ))
                 })?;
-            let state = is_active(
-                pos,
-                elements,
-                &chunk.reads,
-                ref_base,
-                chunk.ploidy,
-                MIN_BASE_QUALITY_SCORE,
-            );
+            let state = is_active(pos, elements, &chunk.reads, ref_base, chunk.ploidy, mbq);
             out.push(PositionActivity::of(&state));
             kept += elements.capacity();
         }
@@ -212,12 +215,17 @@ impl Drop for FillOnDrop {
 /// `chunk` as a side job, and the slot it fills: with its activity (or error) once it has run,
 /// with its panic if it panicked (caught: the job itself never panics), or with
 /// [`ChunkOutcome::Dropped`] if the job is dropped unrun. The chunk's reads are released before
-/// the slot is filled.
+/// the slot is filled. Normal mode's `--min-base-quality-score` ([`chunk_job_with_mbq`]).
 pub fn chunk_job(chunk: ActivityChunk) -> (SideJob, Arc<ChunkSlot>) {
+    chunk_job_with_mbq(chunk, MIN_BASE_QUALITY_SCORE)
+}
+
+/// [`chunk_job`] whose activity is [`chunk_activity_with_mbq`] at `mbq`.
+pub fn chunk_job_with_mbq(chunk: ActivityChunk, mbq: u8) -> (SideJob, Arc<ChunkSlot>) {
     let slot = Arc::new(ChunkSlot::default());
     let fill = FillOnDrop(Some(Arc::clone(&slot)));
     let job: SideJob = Box::new(move || {
-        let outcome = match catch_quietly(|| chunk_activity(&chunk)) {
+        let outcome = match catch_quietly(|| chunk_activity_with_mbq(&chunk, mbq)) {
             Ok(result) => ChunkOutcome::Done(result),
             Err(panic) => ChunkOutcome::Panicked(panic),
         };

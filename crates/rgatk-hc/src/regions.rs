@@ -5,6 +5,9 @@
 //! positional downsampler), locus pileups over the unpadded intervals, `isActive` at every locus,
 //! the band-pass activity profile, and regions filled with their reads.
 //!
+//! The run's mode ([`EngineMode`]) sets the read filters' mapping-quality minimum and `isActive`'s
+//! `--min-base-quality-score` ([`find_regions_in`]); nothing else here depends on it.
+//!
 //! Reads are pulled lazily, in the order GATK pulls them: the downsampler is driven as
 //! `PushToPullIterator` (one read ahead; a whole start group filled when its cache runs dry) and a
 //! read is taken only when the locus iterator asks for one, including the one-locus look-ahead of
@@ -28,12 +31,13 @@ use rgatk_common::reference::Reference;
 use rgatk_java::random::JavaRandom;
 
 use crate::downsample::MAX_READS_PER_ALIGNMENT_START;
+use crate::flow::EngineMode;
 use crate::pileup::{LocusIterator, LocusPoll};
 use crate::profile::{BandPassActivityProfile, RegionSpan};
 use crate::read_front::Phase;
 use crate::{
-    is_active, iupac_transform, padded, passes_hc_filters, ActivityState, DownsampleEvent, HcError,
-    HcRead, Interval, PositionalDownsampler, ReadSource,
+    failing_hc_filter_in, is_active, iupac_transform, padded, ActivityState, DownsampleEvent,
+    HcError, HcRead, Interval, PositionalDownsampler, ReadSource,
 };
 
 /// `--min-assembly-region-size` default.
@@ -42,7 +46,7 @@ pub const MIN_ASSEMBLY_REGION_SIZE: i32 = 50;
 pub const MAX_ASSEMBLY_REGION_SIZE: i32 = 300;
 /// `--assembly-region-padding` default (also the shard's read-query padding).
 pub const ASSEMBLY_REGION_PADDING: i32 = 100;
-/// `--min-base-quality-score` default.
+/// `--min-base-quality-score` default (normal mode; `EngineMode::min_base_quality`).
 pub const MIN_BASE_QUALITY_SCORE: u8 = 10;
 
 /// An assembly region with its reads (GATK `AssemblyRegion` as the iterator hands it out).
@@ -136,6 +140,16 @@ pub fn whole_contigs_in_reads_order(
     source: &mut ReadSource,
     reference: &Reference,
 ) -> Result<Vec<Interval>, HcError> {
+    whole_contigs_in_reads_order_in(source, reference, &EngineMode::Normal)
+}
+
+/// [`whole_contigs_in_reads_order`] under `mode`, whose read filters (its mapping-quality minimum)
+/// decide whether a contig the reference lacks has a read GATK piles up.
+pub fn whole_contigs_in_reads_order_in(
+    source: &mut ReadSource,
+    reference: &Reference,
+    mode: &EngineMode,
+) -> Result<Vec<Interval>, HcError> {
     let dict = reference.dictionary();
     let mut out = Vec::new();
     let contigs: Vec<(String, i32)> = source
@@ -153,7 +167,7 @@ pub fn whole_contigs_in_reads_order(
         // A reads contig the reference lacks passes GATK's dictionary check (BAM); GATK fails
         // only once a read there passes its filters (oracle cases in tests/golden/hc/dict/).
         let Some(contig) = dict.iter().position(|(n, _)| *n == name) else {
-            if source.has_filtered_reads(id)? {
+            if source.has_filtered_reads_in(id, mode.read_filter_min_mq())? {
                 return Err(HcError::ContigNotInReference {
                     contig: name,
                     dictionary: dict.iter().map(|(n, _)| n.clone()).collect(),
@@ -559,6 +573,8 @@ impl<'s> Cutter<'s> {
 ///
 /// `sample_ploidy` is `--sample-ploidy` (activity uses at least 2); `rng` is the run's
 /// `Utils.getRandomGenerator()` ([`RunRandom`]). Input whose header has more than one sample is rejected.
+///
+/// This is normal mode: [`find_regions_in`] with [`EngineMode::Normal`].
 pub fn find_regions(
     source: &mut ReadSource,
     reference: &Reference,
@@ -567,11 +583,40 @@ pub fn find_regions(
     rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
 ) -> Result<RegionRunStats, HcError> {
-    find_regions_traced(
+    find_regions_in(
         source,
         reference,
         intervals,
         sample_ploidy,
+        &EngineMode::Normal,
+        rng,
+        sink,
+    )
+}
+
+/// [`find_regions`] under `mode`: the read filters keep reads of mapping quality at least
+/// `mode.read_filter_min_mq()` and `isActive` skips bases of quality at most
+/// `mode.min_base_quality()` (HaplotypeCallerEngine.java:694-698). The sequential reader, the
+/// one-thread path; the chunked reader is [`crate::chunked::find_regions_chunked_in`].
+///
+/// `ReferenceConfidenceModel`'s `flowBasedModel` term of the skip rule (deletions skipped too)
+/// is left out: `isActive`'s deletion quality is the constant 30, above any `-mbq` a run accepts
+/// (0 or 10), so it never skips one (R1 §1.5).
+pub fn find_regions_in(
+    source: &mut ReadSource,
+    reference: &Reference,
+    intervals: &[Interval],
+    sample_ploidy: usize,
+    mode: &EngineMode,
+    rng: &mut dyn RunRandom,
+    sink: &mut RegionSink<'_>,
+) -> Result<RegionRunStats, HcError> {
+    traverse(
+        source,
+        reference,
+        intervals,
+        sample_ploidy,
+        mode,
         rng,
         sink,
         &mut ReaderHooks::default(),
@@ -586,6 +631,30 @@ pub fn find_regions_traced(
     reference: &Reference,
     intervals: &[Interval],
     sample_ploidy: usize,
+    rng: &mut dyn RunRandom,
+    sink: &mut RegionSink<'_>,
+    hooks: &mut ReaderHooks<'_>,
+) -> Result<RegionRunStats, HcError> {
+    traverse(
+        source,
+        reference,
+        intervals,
+        sample_ploidy,
+        &EngineMode::Normal,
+        rng,
+        sink,
+        hooks,
+    )
+}
+
+/// The sequential traversal under `mode`, with `hooks`.
+#[allow(clippy::too_many_arguments)]
+fn traverse(
+    source: &mut ReadSource,
+    reference: &Reference,
+    intervals: &[Interval],
+    sample_ploidy: usize,
+    mode: &EngineMode,
     rng: &mut dyn RunRandom,
     sink: &mut RegionSink<'_>,
     hooks: &mut ReaderHooks<'_>,
@@ -628,6 +697,7 @@ pub fn find_regions_traced(
             &mut stats,
             &mut point,
             hooks.contig_len_cap,
+            mode,
         );
         if result.is_err() {
             point.failed();
@@ -639,7 +709,8 @@ pub fn find_regions_traced(
 
 /// One `MultiIntervalLocalReadShard` through `AssemblyRegionIterator`
 /// (`loadNextAssemblyRegion`, AssemblyRegionIterator.java:119-190). `point` follows the loop
-/// (`read_front::Phase`); `contig_len_cap` is [`ReaderHooks::contig_len_cap`].
+/// (`read_front::Phase`); `contig_len_cap` is [`ReaderHooks::contig_len_cap`]; `mode` gives the
+/// read filters' mapping-quality minimum and `isActive`'s base-quality minimum.
 #[allow(clippy::too_many_arguments)]
 fn run_shard(
     source: &mut ReadSource,
@@ -652,7 +723,9 @@ fn run_shard(
     stats: &mut RegionRunStats,
     point: &mut LoopPoint<'_>,
     contig_len_cap: Option<usize>,
+    mode: &EngineMode,
 ) -> Result<(), HcError> {
+    let (min_mq, mbq) = (mode.read_filter_min_mq(), mode.min_base_quality());
     let contig = shard[0].contig;
     let header = source.header().clone();
     let reads_id = source
@@ -680,7 +753,9 @@ fn run_shard(
         Err(e) => Some(Err(e)),
         Ok(mut read) => match iupac_transform(&mut read) {
             Err(e) => Some(Err(e)),
-            Ok(()) => passes_hc_filters(&read, &header).then_some(Ok(read)),
+            Ok(()) => failing_hc_filter_in(&read, &header, min_mq)
+                .is_none()
+                .then_some(Ok(read)),
         },
     });
     let mut pipeline = ReadPipeline::new(filtered, point, rng)?;
@@ -709,14 +784,7 @@ fn run_shard(
         // nothing and depends on nothing below, so it runs first here.
         pipeline.point.at = pos;
         let ref_base = ref_base_at(checked_bases, name, pos)?;
-        let state = is_active(
-            pos,
-            &pileup,
-            libs.reads(),
-            ref_base,
-            sample_ploidy,
-            MIN_BASE_QUALITY_SCORE,
-        );
+        let state = is_active(pos, &pileup, libs.reads(), ref_base, sample_ploidy, mbq);
         // IntervalAlignmentContextIterator.next has moved LocusIteratorByState on to the next
         // interval locus before AssemblyRegionIterator gets this locus
         // (AssemblyRegionIterator.java:123): the reads starting there are pulled, and the

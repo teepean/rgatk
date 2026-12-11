@@ -9,6 +9,8 @@
 //!   198-260), as tab-separated rows
 //!   `HC_<counter>_<index> \t contig \t pos \t cigar \t 60 \t HC \t CR \t bases`
 //!   for the regions that reach genotyping.
+//!
+//! [`AssemblyWriter`] assembles in the run's [`EngineMode`] ([`AssemblyWriter::with_mode`]).
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -18,7 +20,8 @@ use noodles::sam;
 use crate::assembler::AssemblyResultSet;
 use crate::cigar::cigar_string;
 use crate::error::HcError;
-use crate::region_assembly::{assemble_region_with, RegionAssembly};
+use crate::flow::EngineMode;
+use crate::region_assembly::{assemble_region_with_in, RegionAssembly};
 use crate::regions::AssemblyRegion;
 
 /// `HaplotypeBAMWriter.bestHaplotypeMQ`: with `ALL_POSSIBLE_HAPLOTYPES` every haplotype is
@@ -137,6 +140,9 @@ pub struct AssemblyStats {
     pub genotyped: u64,
     /// Haplotype records written for them (bamout rows).
     pub haplotype_records: u64,
+    /// Flow mode: regions where the adaptive pruner stopped at its variant cap with tied chains
+    /// queued (`FlowAssembly::pruner_tied_at_cut_off`).
+    pub pruner_tied_at_cut_off: u64,
 }
 
 impl AssemblyStats {
@@ -149,6 +155,7 @@ impl AssemblyStats {
         self.trimmed += o.trimmed;
         self.genotyped += o.genotyped;
         self.haplotype_records += o.haplotype_records;
+        self.pruner_tied_at_cut_off += o.pruner_tied_at_cut_off;
     }
 }
 
@@ -166,6 +173,10 @@ pub struct AssemblyWriter<'a> {
     haplotypes_path: PathBuf,
     counter: u64,
     stats: AssemblyStats,
+    mode: EngineMode,
+    /// The active spans (`contig:start-end`) of the regions counted in
+    /// [`AssemblyStats::pruner_tied_at_cut_off`], in order.
+    pruner_tie_spans: Vec<String>,
 }
 
 impl<'a> AssemblyWriter<'a> {
@@ -178,7 +189,15 @@ impl<'a> AssemblyWriter<'a> {
             haplotypes_path: PathBuf::from("--haplotypes-out"),
             counter: 1,
             stats: AssemblyStats::default(),
+            mode: EngineMode::Normal,
+            pruner_tie_spans: Vec::new(),
         }
+    }
+
+    /// Assembles in `mode` ([`assemble_region_with_in`]); the default is normal mode.
+    pub fn with_mode(mut self, mode: EngineMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     /// Names the outputs in write errors.
@@ -190,6 +209,12 @@ impl<'a> AssemblyWriter<'a> {
 
     pub fn stats(&self) -> &AssemblyStats {
         &self.stats
+    }
+
+    /// The active spans, `contig:start-end`, of the regions where flow mode's adaptive pruner
+    /// stopped at its variant cap with tied chains queued, in region order.
+    pub fn pruner_tie_spans(&self) -> &[String] {
+        &self.pruner_tie_spans
     }
 
     /// One region: nothing for an inactive region or one without reads; otherwise its state
@@ -224,7 +249,7 @@ impl<'a> AssemblyWriter<'a> {
                     write_state_reads(*w, region, contig_name).map_err(state_err)?;
                 }
             }
-            assemble_region_with(region, header, &mut |_, untrimmed| {
+            assemble_region_with_in(region, header, &self.mode, &mut |_, untrimmed| {
                 if let Some(w) = state.as_mut() {
                     write_state_haplotypes(*w, untrimmed).map_err(state_err)?;
                 }
@@ -241,6 +266,12 @@ impl<'a> AssemblyWriter<'a> {
                     source,
                 }
             })?;
+        }
+        if ra.flow.is_some_and(|f| f.pruner_tied_at_cut_off) {
+            self.stats.pruner_tied_at_cut_off += 1;
+            let span = &ra.span;
+            self.pruner_tie_spans
+                .push(format!("{contig_name}:{}-{}", span.start, span.end));
         }
         let s = &mut self.stats;
         s.assembled += 1;

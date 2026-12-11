@@ -12,9 +12,10 @@
 //!   prefix / suffix helpers of [`graph_utils`].
 //! - [`kbest`]: `GraphBasedKBestHaplotypeFinder`, the best source-to-sink paths.
 //! - [`kmer`]: `Kmer`; [`read_threading`]: `ReadThreadingGraph`, the de Bruijn graph the reads
-//!   are threaded into; [`chain_pruner`]: low-weight chain pruning; [`dangling`]: dangling-end
-//!   recovery.
+//!   are threaded into; [`chain_pruner`]: low-weight chain pruning; [`adaptive_pruner`]: the
+//!   adaptive chain pruning of flow mode; [`dangling`]: dangling-end recovery.
 
+pub mod adaptive_pruner;
 pub mod base_graph;
 pub mod chain_pruner;
 pub mod dangling;
@@ -30,6 +31,7 @@ pub mod seq_graph;
 pub mod split;
 pub mod vertex;
 
+pub use adaptive_pruner::{prune_adaptive, AdaptivePruning, PruneOutcome};
 pub use base_graph::{BaseGraph, GraphEdge, GraphVertex};
 pub use chain_pruner::{find_all_chains, prune_low_weight_chains, PrunableGraph};
 pub use dangling::DanglingChainMergeHelper;

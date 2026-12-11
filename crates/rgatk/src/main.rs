@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
-use rgatk::cli_compat::{self, CliError, Invocation, ListsGiven, OptionSpec};
+use rgatk::cli_compat::{self, CliError, Invocation, ModeSpec, OptionSpec, OptionsGiven};
 use rgatk::{ggvcf_options, hc_options, markdup_options};
 
 #[derive(Parser, Debug)]
@@ -51,6 +51,8 @@ const NOT_IN_PICARD: &[&str] = &["HaplotypeCaller", "GenotypeGVCFs"];
 struct ToolRules {
     table: &'static [OptionSpec],
     mutex: &'static [(&'static str, &'static str)],
+    /// The tool's modes (`cli_compat::reject_non_defaults`).
+    modes: &'static [ModeSpec],
     /// A GATK tool: Barclay syntax only, the plugin-argument check, these lists unexpanded.
     gatk: Option<GatkToolRules>,
 }
@@ -64,8 +66,9 @@ struct GatkToolRules {
 fn tool_rules(tool: &str) -> ToolRules {
     match tool {
         "HaplotypeCaller" => ToolRules {
-            table: hc_options::HC_OPTIONS,
+            table: hc_options::hc_table(),
             mutex: hc_options::HC_MUTEX,
+            modes: hc_options::HC_MODES,
             gatk: Some(GatkToolRules {
                 no_file_expansion: hc_options::HC_NO_FILE_EXPANSION,
                 plugin_arguments: hc_options::HC_PLUGIN_ARGUMENTS,
@@ -75,6 +78,7 @@ fn tool_rules(tool: &str) -> ToolRules {
         "GenotypeGVCFs" => ToolRules {
             table: ggvcf_options::GGVCF_OPTIONS,
             mutex: ggvcf_options::GGVCF_MUTEX,
+            modes: &[],
             gatk: Some(GatkToolRules {
                 no_file_expansion: ggvcf_options::GGVCF_NO_FILE_EXPANSION,
                 plugin_arguments: ggvcf_options::GGVCF_PLUGIN_ARGUMENTS,
@@ -84,6 +88,7 @@ fn tool_rules(tool: &str) -> ToolRules {
         _ => ToolRules {
             table: markdup_options::MARKDUP_OPTIONS,
             mutex: markdup_options::MARKDUP_MUTEX,
+            modes: &[],
             gatk: None,
         },
     }
@@ -99,16 +104,71 @@ fn print_version() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn main() -> ExitCode {
-    let argv: Vec<OsString> = std::env::args_os().collect();
-    let call = match cli_compat::split_tool(argv.clone()) {
-        Ok(c) => c,
-        Err(CliError::Help) => {
-            let _ = Cli::command().print_long_help();
-            return ExitCode::SUCCESS;
+/// A command line parsed for its tool.
+struct Parsed {
+    cli: Cli,
+    /// The command line recorded in `@PG CL` and the metrics header (MarkDuplicates) or in
+    /// `##GATKCommandLine` (HaplotypeCaller).
+    command_line: String,
+    /// The options given (GATK tools; empty for Picard's).
+    options_given: OptionsGiven,
+}
+
+/// Why parsing stopped short of a [`Parsed`].
+#[derive(Debug)]
+enum Stop {
+    /// `--help` for rgatk itself, or for `tool`.
+    Help {
+        tool: Option<String>,
+    },
+    Version,
+    /// A usage error (exit 2), `prefix: error: message`.
+    Usage {
+        prefix: String,
+        message: String,
+    },
+    /// A Picard tool's clap error, printed as clap prints it (exit 2).
+    Clap(clap::Error),
+}
+
+impl Stop {
+    /// Prints the help, version or error: the exit status.
+    fn report(self) -> ExitCode {
+        match self {
+            Stop::Help { tool: None } => {
+                let _ = Cli::command().print_long_help();
+                ExitCode::SUCCESS
+            }
+            Stop::Help { tool: Some(tool) } => {
+                let mut cmd = Cli::command();
+                cmd.build();
+                let _ = cmd
+                    .find_subcommand_mut(&tool)
+                    .expect("every tool is a subcommand")
+                    .print_long_help();
+                ExitCode::SUCCESS
+            }
+            Stop::Version => print_version(),
+            Stop::Usage { prefix, message } => usage_error(&prefix, &message),
+            Stop::Clap(e) => {
+                let _ = e.print();
+                ExitCode::from(2)
+            }
         }
-        Err(CliError::Version) => return print_version(),
-        Err(CliError::Usage(m)) => return usage_error("rgatk", &m),
+    }
+}
+
+/// `main`'s parsing steps, from `argv` (argv\[0\] included) to the tool's clap arguments.
+fn try_parse_call(argv: &[OsString]) -> Result<Parsed, Stop> {
+    let usage = |prefix: &str, message: String| Stop::Usage {
+        prefix: prefix.to_string(),
+        message,
+    };
+    let call = match cli_compat::split_tool(argv.to_vec()) {
+        Ok(c) => c,
+        Err(CliError::Help) => return Err(Stop::Help { tool: None }),
+        Err(CliError::Version) => return Err(Stop::Version),
+        Err(CliError::Usage(m)) => return Err(usage("rgatk", m)),
     };
     let name = match call.invocation {
         Invocation::Rgatk => "rgatk",
@@ -116,28 +176,28 @@ fn main() -> ExitCode {
         Invocation::Picard => "picard",
     };
     if call.invocation == Invocation::Picard && NOT_IN_PICARD.contains(&call.tool.as_str()) {
-        return usage_error(
+        return Err(usage(
             "rgatk",
-            &format!(
+            format!(
                 "`picard {}` is not supported: Picard has no {}; run it as `gatk {}` or `rgatk {}`",
                 call.tool, call.tool, call.tool, call.tool
             ),
-        );
+        ));
     }
     if !TOOLS.contains(&call.tool.as_str()) {
-        return usage_error(
+        return Err(usage(
             "rgatk",
-            &format!(
+            format!(
                 "`{name} {}` is not supported: rgatk implements only {}",
                 call.tool,
                 TOOLS.join(", ")
             ),
-        );
+        ));
     }
     let prefix = format!("rgatk {}", call.tool);
     let rules = tool_rules(&call.tool);
-    // GATK tools: the list options given come from the same single pass over the arguments
-    // (an arguments file may be readable only once: a FIFO, process substitution).
+    // GATK tools: the options given come from the same single pass over the arguments (an
+    // arguments file may be readable only once: a FIFO, process substitution).
     let normalized = match &rules.gatk {
         Some(g) => cli_compat::normalize_gatk_tool(
             &call.args,
@@ -145,22 +205,20 @@ fn main() -> ExitCode {
             &call.tool,
             g.no_file_expansion,
         )
-        .map(|a| (a.pairs, a.lists_given)),
-        None => cli_compat::normalize(&call.args, rules.table).map(|p| (p, ListsGiven::default())),
+        .map(|a| (a.pairs, a.options_given)),
+        None => {
+            cli_compat::normalize(&call.args, rules.table).map(|p| (p, OptionsGiven::default()))
+        }
     };
-    let (pairs, lists_given) = match normalized {
+    let (pairs, options_given) = match normalized {
         Ok(p) => p,
         Err(CliError::Help) => {
-            let mut cmd = Cli::command();
-            cmd.build();
-            let _ = cmd
-                .find_subcommand_mut(&call.tool)
-                .expect("every tool is a subcommand")
-                .print_long_help();
-            return ExitCode::SUCCESS;
+            return Err(Stop::Help {
+                tool: Some(call.tool),
+            })
         }
-        Err(CliError::Version) => return print_version(),
-        Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
+        Err(CliError::Version) => return Err(Stop::Version),
+        Err(CliError::Usage(m)) => return Err(usage(&prefix, m)),
     };
     let pairs = cli_compat::check_mutex(&pairs, rules.mutex)
         .and_then(|()| match &rules.gatk {
@@ -173,11 +231,17 @@ fn main() -> ExitCode {
             None => Ok(()),
         })
         .and_then(|()| {
-            cli_compat::reject_non_defaults(&pairs, rules.table, call.invocation, &call.tool)
+            cli_compat::reject_non_defaults(
+                &pairs,
+                rules.table,
+                call.invocation,
+                &call.tool,
+                rules.modes,
+            )
         });
     let pairs = match pairs {
         Ok(p) => p,
-        Err(CliError::Usage(m)) => return usage_error(&prefix, &m),
+        Err(CliError::Usage(m)) => return Err(usage(&prefix, m)),
         Err(e) => unreachable!("{e:?}"),
     };
     // The command line recorded in `@PG CL` and the metrics header (MarkDuplicates) or in
@@ -206,17 +270,232 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) if rules.gatk.is_some() => {
             let msg = e.to_string();
-            return usage_error(&prefix, msg.trim_start_matches("error: ").trim_end());
+            return Err(usage(
+                &prefix,
+                msg.trim_start_matches("error: ").trim_end().to_string(),
+            ));
         }
-        Err(e) => {
-            let _ = e.print();
-            return ExitCode::from(2);
-        }
+        Err(e) => return Err(Stop::Clap(e)),
+    };
+    Ok(Parsed {
+        cli,
+        command_line,
+        options_given,
+    })
+}
+
+/// [`try_parse_call`], with the help, version or error printed: the exit status.
+fn parse_call(argv: &[OsString]) -> Result<Parsed, ExitCode> {
+    try_parse_call(argv).map_err(Stop::report)
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    let Parsed {
+        cli,
+        command_line,
+        options_given,
+    } = match parse_call(&argv) {
+        Ok(p) => p,
+        Err(code) => return code,
     };
     match cli.command {
         Command::MarkDuplicates(args) => markdup_cmd::main(*args, command_line),
-        // `-GQB null` alone empties the band list, which the normalised pairs cannot show.
-        Command::HaplotypeCaller(args) => hc_cmd::main(*args, command_line, &lists_given),
+        // `-GQB null` alone empties the band list, which the normalised pairs cannot show; a
+        // flow-mode option given at its default wins over the mode's value.
+        Command::HaplotypeCaller(args) => hc_cmd::main(*args, command_line, &options_given),
         Command::GenotypeGVCFs(args) => ggvcf_cmd::main(*args, command_line),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use rgatk_hc::flow::FlowConfig;
+    use rgatk_hc::HcRunConfig;
+
+    use super::{try_parse_call, Command, Stop};
+
+    /// `rgatk HaplotypeCaller -R r.fa -I i.bam -O o.vcf <args>` through `main`'s parsing steps
+    /// and `HaplotypeCallerArgs::config`: the run's configuration, or the usage message.
+    fn hc_config_for(args: &[&str]) -> Result<HcRunConfig, String> {
+        let mut argv: Vec<OsString> = ["rgatk", "HaplotypeCaller", "-R", "r.fa", "-I", "i.bam"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        argv.extend(["-O", "o.vcf"].iter().map(OsString::from));
+        argv.extend(args.iter().map(OsString::from));
+        let parsed = match try_parse_call(&argv) {
+            Ok(p) => p,
+            Err(Stop::Usage { message, .. }) => return Err(message),
+            Err(other) => panic!("{args:?}: {other:?}"),
+        };
+        match parsed.cli.command {
+            Command::HaplotypeCaller(a) => a.config(parsed.command_line, &parsed.options_given),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn flow_of(args: &[&str]) -> Option<FlowConfig> {
+        hc_config_for(args)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}"))
+            .flow
+    }
+
+    /// GATK's `ModeArgumentUtils.setArgValues`: the mode sets only the options not given, in any
+    /// spelling, alias or arguments file; a value given wins even when it is the default.
+    #[test]
+    fn flow_precedence_follows_gatk() {
+        const ADV: FlowConfig = FlowConfig::ADVANCED;
+        let fm = ["--flow-mode", "ADVANCED"];
+        let with = |extra: &[&str]| {
+            let mut v = fm.to_vec();
+            v.extend_from_slice(extra);
+            flow_of(&v)
+        };
+        assert_eq!(flow_of(&fm), Some(ADV));
+        let mbq10 = FlowConfig {
+            min_base_quality: 10,
+            ..ADV
+        };
+        assert_eq!(with(&["-mbq", "10"]), Some(mbq10));
+        assert_eq!(with(&["--min-base-quality-score", "10"]), Some(mbq10));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("args.txt");
+        std::fs::write(&file, "-mbq 10\n").unwrap();
+        assert_eq!(
+            with(&["--arguments_file", file.to_str().unwrap()]),
+            Some(mbq10)
+        );
+        assert_eq!(
+            with(&["--minimum-mapping-quality", "20"]),
+            Some(FlowConfig {
+                min_mapping_quality: 20,
+                ..ADV
+            })
+        );
+        assert_eq!(
+            with(&["--mapping-quality-threshold-for-genotyping", "20"]),
+            Some(FlowConfig {
+                genotyping_mapping_quality: 20,
+                ..ADV
+            })
+        );
+        assert_eq!(
+            with(&["--apply-frd", "false"]),
+            Some(FlowConfig {
+                apply_frd: false,
+                ..ADV
+            })
+        );
+        assert_eq!(
+            with(&["--flow-filter-alleles", "false"]),
+            Some(FlowConfig {
+                filter_alleles: false,
+                ..ADV
+            })
+        );
+        assert_eq!(
+            with(&["--adaptive-pruning", "false"]),
+            Some(FlowConfig {
+                adaptive_pruning: false,
+                ..ADV
+            })
+        );
+        assert_eq!(
+            with(&["--pruning-lod-threshold", "2.302585092994046"]),
+            Some(FlowConfig {
+                // GATK's default, printed 2.302585092994046.
+                pruning_lod_threshold: std::f64::consts::LN_10,
+                ..ADV
+            })
+        );
+        assert_eq!(
+            with(&[
+                "--enable-dynamic-read-disqualification-for-genotyping",
+                "false"
+            ]),
+            Some(FlowConfig {
+                dynamic_disqualification: false,
+                ..ADV
+            })
+        );
+        // The mode's own values, given: the same configuration.
+        assert_eq!(
+            with(&[
+                "--flow-filter-alleles-sor-threshold",
+                "3.0",
+                "--likelihood-calculation-engine",
+                "FlowBased",
+                "-mbq",
+                "0",
+            ]),
+            Some(ADV)
+        );
+        // The five hidden options at their ADVANCED values.
+        assert_eq!(
+            with(&[
+                "--dynamic-read-disqualification-threshold",
+                "10.0",
+                "--flow-assembly-collapse-hmer-size",
+                "-1",
+                "--override-fragment-softclip-check",
+                "true",
+                "--flow-likelihood-parallel-threads",
+                "2",
+                "--flow-likelihood-optimized-comp",
+                "true",
+            ]),
+            Some(ADV)
+        );
+        assert_eq!(flow_of(&["--flow-mode", "NONE"]), None);
+        assert_eq!(flow_of(&[]), None);
+    }
+
+    /// Values the mode does not allow are usage errors naming the option.
+    #[test]
+    fn flow_refusals() {
+        let refused = |args: &[&str], needle: &str| match hc_config_for(args) {
+            Err(m) => assert!(m.contains(needle), "{args:?}: {m}"),
+            Ok(c) => panic!("{args:?}: accepted, flow {:?}", c.flow),
+        };
+        fn fm<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+            let mut v = vec!["--flow-mode", "ADVANCED"];
+            v.extend_from_slice(extra);
+            v
+        }
+        refused(
+            &fm(&["--flow-likelihood-parallel-threads", "4"]),
+            "--flow-likelihood-parallel-threads",
+        );
+        refused(
+            &fm(&["--flow-assembly-collapse-hmer-size", "0"]),
+            "--flow-assembly-collapse-hmer-size",
+        );
+        refused(
+            &["--override-fragment-softclip-check", "true"],
+            "--override-fragment-softclip-check",
+        );
+        refused(&["-mbq", "0"], "--min-base-quality-score");
+        refused(&fm(&["-mbq", "5"]), "--min-base-quality-score");
+        refused(&["--flow-mode", "advanced"], "--flow-mode");
+        refused(&["--flow-mode", "STANDARD"], "--flow-mode");
+        refused(
+            &fm(&["--likelihood-calculation-engine", "PairHMM"]),
+            "--likelihood-calculation-engine",
+        );
+        refused(
+            &["--likelihood-calculation-engine", "FlowBased"],
+            "--likelihood-calculation-engine",
+        );
+        refused(&fm(&["-ERC", "GVCF"]), "--emit-ref-confidence");
+    }
+
+    /// Without the mode, a hidden mode option at its default changes nothing.
+    #[test]
+    fn hidden_defaults_without_flow() {
+        let c = hc_config_for(&["--flow-likelihood-optimized-comp", "false"]).unwrap();
+        assert_eq!(c.flow, None);
     }
 }

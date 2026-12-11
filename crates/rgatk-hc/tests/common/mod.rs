@@ -156,6 +156,7 @@ pub fn report_levels(what: &str) {
 pub mod asmgen;
 pub mod chunked;
 pub mod clipgen;
+pub mod flowcases;
 pub mod ggvcfcases;
 pub mod readergen;
 pub mod vcfcases;

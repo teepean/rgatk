@@ -3,19 +3,25 @@
 #   scripts/gate/hc-regions.sh INPUT REF [PLOIDY] [-L interval]... [OUTDIR]
 #
 # PLOIDY (default 2) is --sample-ploidy; each `-L x` is passed to both tools; OUTDIR defaults to
-# data/hc/regions/gate-<input basename> (git-ignored: real data stays in data/).
+# data/hc/regions/gate-<input basename> (git-ignored: real data stays in data/). GATK_EXTRA
+# (word-split) is appended to GATK's arguments and RGATK_EXTRA to rgatk-hc-regions', e.g.
+# GATK_EXTRA='--flow-mode ADVANCED -AX QualByDepth' for a flow-mode region gate.
 #
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I INPUT -O OUTDIR/gatk.vcf.gz
 #   --sample-ploidy PLOIDY [-L ..] --assembly-region-out OUTDIR/gatk.igv --verbosity DEBUG
-# under scripts/lib/time-l (BSD time -l output) with GATK_XMX (default 16g). Its log is OUTDIR/gatk.log without the
-# per-locus DEBUG lines (`AssemblyRegionIterator pileup:` and `ActivityProfileState{`, tens of GB
-# on a chromosome), ending with `exit=<code>`. GATK's outputs are reused instead of rerun when
-# OUTDIR/gatk.igv exists, gatk.log ends with `exit=0` and OUTDIR/gatk.cmd (the GATK argument list)
-# is absent or equal to this run's; SKIP_GATK=1 requires reuse (fails if there is nothing to
-# reuse), SKIP_GATK=0 always reruns.
+#   [GATK_EXTRA]
+# under scripts/lib/time-l (BSD time -l output) with GATK_XMX (default 16g). Its log is
+# OUTDIR/gatk.log with only the lines that are not DEBUG log lines, and the DEBUG lines
+# `Processing assembly region at` (the per-locus DEBUG lines are tens of GB on a chromosome, and
+# flow mode's FlowBasedRead logs every read at DEBUG), ending with `exit=<code>`. GATK's outputs
+# are reused instead of rerun when OUTDIR/gatk.igv exists, gatk.log ends with `exit=0` and
+# OUTDIR/gatk.cmd (the GATK argument list) is absent or equal to this run's; SKIP_GATK=1 requires
+# reuse (fails if there is nothing to reuse), SKIP_GATK=0 always reruns. GATK_ONLY=1 stops after
+# the GATK run.
 #
 # rgatk: target/release/rgatk-hc-regions (built here with `cargo build --release -p rgatk-hc`),
-# single-threaded, under scripts/lib/time-l, writing OUTDIR/rgatk.{igv,regions.tsv,events.tsv,log}.
+# single-threaded, under scripts/lib/time-l, writing OUTDIR/rgatk.{igv,regions.tsv,events.tsv,log},
+# with RGATK_EXTRA (word-split) appended to its arguments.
 #
 # Compares OUTDIR/gatk.igv with rgatk.igv byte for byte and OUTDIR/gatk.regions.tsv (the DEBUG
 # lines `Processing assembly region at <span> isActive: <b> numReads: <n>` as `span \t b \t n`)
@@ -51,9 +57,16 @@ done
 [ -n "$OUTDIR" ] || OUTDIR="$ROOT/data/hc/regions/gate-$(basename "$INPUT")"
 mkdir -p "$OUTDIR" || exit 1
 export GATK_XMX="${GATK_XMX:-16g}"
+EXTRA=()
+# shellcheck disable=SC2206
+[ -z "${GATK_EXTRA:-}" ] || EXTRA=(${GATK_EXTRA})
+REXTRA=()
+# shellcheck disable=SC2206
+[ -z "${RGATK_EXTRA:-}" ] || REXTRA=(${RGATK_EXTRA})
 
 GATK_ARGS=(HaplotypeCaller -R "$REF" -I "$INPUT" -O "$OUTDIR/gatk.vcf.gz" --sample-ploidy "$PLOIDY"
-  "${LARGS[@]+"${LARGS[@]}"}" --assembly-region-out "$OUTDIR/gatk.igv" --verbosity DEBUG)
+  "${LARGS[@]+"${LARGS[@]}"}" --assembly-region-out "$OUTDIR/gatk.igv" --verbosity DEBUG
+  "${EXTRA[@]+"${EXTRA[@]}"}")
 CMD_LINE="$(printf '%s\n' "${GATK_ARGS[@]}")"
 
 gatk_done() { # 0 if OUTDIR holds a finished GATK run of this command
@@ -68,11 +81,11 @@ if [ "${SKIP_GATK:-}" = 1 ]; then
 elif [ "${SKIP_GATK:-}" != 0 ] && gatk_done; then
   echo "GATK: reusing $OUTDIR/gatk.{igv,log}"
 else
-  echo "GATK: running (GATK_XMX=$GATK_XMX)"
+  echo "GATK: running (GATK_XMX=$GATK_XMX${GATK_EXTRA:+, extra: $GATK_EXTRA})"
   printf '%s\n' "$CMD_LINE" >"$OUTDIR/gatk.cmd"
+  # every line except DEBUG log lines, and the DEBUG `Processing assembly region at` lines
   "$ROOT/scripts/lib/time-l" "$ROOT/scripts/oracle/gatk" "${GATK_ARGS[@]}" </dev/null 2>&1 |
-    LC_ALL=C grep -v -F -e 'AssemblyRegionIterator pileup: ' \
-      -e 'AssemblyRegionIterator - ActivityProfileState{' >"$OUTDIR/gatk.log"
+    LC_ALL=C sed -e '/ Processing assembly region at /b' -e '/^[0-9:.]* DEBUG /d' >"$OUTDIR/gatk.log"
   rc=${PIPESTATUS[0]}
   echo "exit=$rc" >>"$OUTDIR/gatk.log"
   [ "$rc" -eq 0 ] || { echo "GATK failed (exit $rc), see $OUTDIR/gatk.log" >&2; echo "GATE FAIL"; exit 1; }
@@ -81,12 +94,15 @@ LC_ALL=C grep -F 'Processing assembly region at ' "$OUTDIR/gatk.log" |
   sed -E 's/.*Processing assembly region at ([^ ]+) isActive: ([a-z]+) numReads: ([0-9]+)$/\1	\2	\3/' \
     >"$OUTDIR/gatk.regions.tsv"
 
+if [ "${GATK_ONLY:-}" = 1 ]; then echo "GATK_ONLY=1: done"; exit 0; fi
+command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 (cd "$ROOT" && cargo build --release -q -p rgatk-hc) || { echo "cargo build failed" >&2; exit 1; }
-echo "rgatk: running"
+echo "rgatk: running${RGATK_EXTRA:+ (extra: $RGATK_EXTRA)}"
 "$ROOT/scripts/lib/time-l" "$ROOT/target/release/rgatk-hc-regions" -R "$REF" -I "$INPUT" \
   --sample-ploidy "$PLOIDY" "${LARGS[@]+"${LARGS[@]}"}" \
   --assembly-region-out "$OUTDIR/rgatk.igv" --region-reads-out "$OUTDIR/rgatk.regions.tsv" \
-  --downsample-events-out "$OUTDIR/rgatk.events.tsv" </dev/null >"$OUTDIR/rgatk.log" 2>&1
+  --downsample-events-out "$OUTDIR/rgatk.events.tsv" "${REXTRA[@]+"${REXTRA[@]}"}" \
+  </dev/null >"$OUTDIR/rgatk.log" 2>&1
 rc=$?
 echo "exit=$rc" >>"$OUTDIR/rgatk.log"
 [ "$rc" -eq 0 ] || { echo "rgatk failed (exit $rc), see $OUTDIR/rgatk.log" >&2; echo "GATE FAIL"; exit 1; }

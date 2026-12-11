@@ -1,11 +1,11 @@
 // Ported from GATK 4.6.2.0 GATKReadFilterPluginDescriptor.java, GATKAnnotationPluginDescriptor.java,
-// CommandLineProgram.java (plugin argument checks, BadTempDir) and HaplotypeCallerEngine.java
-// (validateAndInitializeArgs: the --floor-blocks error) (Copyright Broad Institute, Inc.; Apache
-// License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk
-// contributors, 2026.
+// CommandLineProgram.java (plugin argument checks, BadTempDir), HaplotypeCallerEngine.java
+// (validateAndInitializeArgs: the --floor-blocks error), HaplotypeCaller.java and
+// ModeArgumentUtils.java (the --flow-mode values) (Copyright Broad Institute, Inc.; Apache License
+// 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! `rgatk HaplotypeCaller`: GATK's options for germline calling in normal (VCF) mode and in
-//! `-ERC GVCF` mode.
+//! `-ERC GVCF` mode, and `--flow-mode ADVANCED`'s command line.
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -16,11 +16,12 @@ use rgatk::gatk_args::{
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
+use rgatk_hc::flow::FlowConfig;
 use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
 use rgatk_hc::run::Tuning;
 use rgatk_hc::{run_haplotype_caller, HcError, HcRunConfig};
 
-use crate::cli_compat::ListsGiven;
+use crate::cli_compat::OptionsGiven;
 use crate::signals::{install_cancel_handler, EXIT_INTERRUPTED};
 
 const PREFIX: &str = "rgatk HaplotypeCaller";
@@ -59,6 +60,27 @@ fn parse_erc(s: &str) -> Result<bool, String> {
         )),
         _ => Err(format!("expected NONE, BP_RESOLUTION or GVCF, got {s:?}")),
     }
+}
+
+/// `--flow-mode`: GATK's `FlowMode` values (case sensitive, as Barclay converts enums);
+/// `STANDARD` is not reproduced. True for `ADVANCED`.
+fn parse_flow_mode(s: &str) -> Result<bool, String> {
+    match s {
+        "NONE" => Ok(false),
+        "ADVANCED" => Ok(true),
+        "STANDARD" => Err(format!(
+            "{SUPPORTS_ONLY} --flow-mode NONE or ADVANCED, not STANDARD"
+        )),
+        _ => Err(format!("expected NONE, STANDARD or ADVANCED, got {s:?}")),
+    }
+}
+
+/// A mapping or base quality the mode sets (an `int` or `byte` in GATK): the values
+/// `cli_compat::reject_non_defaults` lets through are small and non-negative.
+fn quality(s: &str) -> Result<u8, String> {
+    java_int(s).and_then(|q| {
+        u8::try_from(q).map_err(|_| format!("expected a quality of 0 to 255, got {s:?}"))
+    })
 }
 
 /// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.6.2.0
@@ -111,6 +133,44 @@ pub struct HaplotypeCallerArgs {
     /// GVCF: write each block's band lower bound as its GQ (no PL or MIN_DP).
     #[arg(long = "floor-blocks", action = ArgAction::Set, value_parser = parse_bool, default_value = "false")]
     floor_blocks: bool,
+    /// NONE, or ADVANCED for Ultima flow-based reads (VCF output only); STANDARD is refused.
+    /// ADVANCED sets the options below to its values unless they are given; each accepts
+    /// GATK's default or the mode's value.
+    #[arg(long = "flow-mode", action = ArgAction::Set, value_parser = parse_flow_mode, default_value = "NONE")]
+    flow_mode: bool,
+
+    // The visible options --flow-mode ADVANCED sets (cli_compat::OptionClass::Mode): GATK's
+    // default, or the mode's value under the mode.
+    /// --flow-mode ADVANCED: true.
+    #[arg(long = "adaptive-pruning", value_parser = parse_bool)]
+    adaptive_pruning: Option<bool>,
+    /// --flow-mode ADVANCED: 3.0.
+    #[arg(long = "pruning-lod-threshold", value_parser = java_double)]
+    pruning_lod_threshold: Option<f64>,
+    /// --flow-mode ADVANCED: true.
+    #[arg(long = "enable-dynamic-read-disqualification-for-genotyping", value_parser = parse_bool)]
+    enable_dynamic_read_disqualification_for_genotyping: Option<bool>,
+    /// --flow-mode ADVANCED: true.
+    #[arg(long = "apply-frd", value_parser = parse_bool)]
+    apply_frd: Option<bool>,
+    /// --flow-mode ADVANCED: 1.
+    #[arg(long = "minimum-mapping-quality", value_parser = quality)]
+    minimum_mapping_quality: Option<u8>,
+    /// --flow-mode ADVANCED: 1.
+    #[arg(long = "mapping-quality-threshold-for-genotyping", value_parser = quality)]
+    mapping_quality_threshold_for_genotyping: Option<u8>,
+    /// --flow-mode ADVANCED: 0. GATK short name -mbq.
+    #[arg(long = "min-base-quality-score", value_parser = quality)]
+    min_base_quality_score: Option<u8>,
+    /// --flow-mode ADVANCED: true.
+    #[arg(long = "flow-filter-alleles", value_parser = parse_bool)]
+    flow_filter_alleles: Option<bool>,
+    /// 3.0, the default and --flow-mode ADVANCED's value alike.
+    #[arg(long = "flow-filter-alleles-sor-threshold", value_parser = java_double)]
+    flow_filter_alleles_sor_threshold: Option<f64>,
+    /// PairHMM; --flow-mode ADVANCED: FlowBased (PairHMM is refused under the mode).
+    #[arg(long = "likelihood-calculation-engine")]
+    likelihood_calculation_engine: Option<String>,
 
     // No effect on the output: checked, then ignored.
     /// No effect; must be an existing directory with read/write access, as in GATK.
@@ -151,9 +211,14 @@ pub struct HaplotypeCallerArgs {
 const SUPPORTS_ONLY: &str = "rgatk HaplotypeCaller supports only";
 
 impl HaplotypeCallerArgs {
-    /// The run's configuration, or the usage message. `lists_given`: the list options on the
-    /// command line (`-GQB` even only as `null`, which leaves the list empty).
-    fn config(self, command_line: String, lists_given: &ListsGiven) -> Result<HcRunConfig, String> {
+    /// The run's configuration, or the usage message. `options_given`: the options on the
+    /// command line (`-GQB` even only as `null`, which leaves the list empty; a mode option even
+    /// at its default, which then wins over the mode's value).
+    pub(crate) fn config(
+        self,
+        command_line: String,
+        options_given: &OptionsGiven,
+    ) -> Result<HcRunConfig, String> {
         if self.input.len() != 1 {
             return Err(format!(
                 "{SUPPORTS_ONLY} one --input (got {})",
@@ -209,10 +274,11 @@ impl HaplotypeCallerArgs {
                 self.sample_ploidy
             ));
         }
+        let flow = self.flow_config(options_given)?;
         // The bands are checked by the run, before any output (GATK's makeVCFWriter). A list
         // given replaces the default, even when `null` left it empty (an error there).
         let gvcf = self.emit_ref_confidence.then(|| GvcfOptions {
-            bands: if lists_given.contains("gvcf-gq-bands") {
+            bands: if options_given.contains("gvcf-gq-bands") {
                 self.gvcf_gq_bands
             } else {
                 DEFAULT_GQ_BANDS.to_vec()
@@ -237,21 +303,90 @@ impl HaplotypeCallerArgs {
             cancel: CancelFlag::new(),
             gvcf,
             tuning: Tuning::default(),
+            flow,
         })
+    }
+
+    /// `--flow-mode ADVANCED`'s values, or `None` without it. As GATK's
+    /// `ModeArgumentUtils.setArgValues` (HaplotypeCaller.customCommandLineValidation), the mode
+    /// sets only the options not given: a value given wins, even the default. The hidden mode
+    /// options only reach here at the mode's value (`cli_compat::reject_non_defaults`).
+    fn flow_config(&self, options_given: &OptionsGiven) -> Result<Option<FlowConfig>, String> {
+        if !self.flow_mode {
+            return Ok(None);
+        }
+        // Design calls: the GVCF reference model in flow mode is plan 3c-2; PairHMM likelihoods
+        // through flow mode's allele filtering are not reproduced.
+        if self.emit_ref_confidence {
+            return Err(format!(
+                "{SUPPORTS_ONLY} --emit-ref-confidence NONE with --flow-mode ADVANCED"
+            ));
+        }
+        if self.likelihood_calculation_engine.as_deref() == Some("PairHMM") {
+            return Err(format!(
+                "{SUPPORTS_ONLY} --likelihood-calculation-engine FlowBased with --flow-mode \
+                 ADVANCED (got PairHMM)"
+            ));
+        }
+        let mut c = FlowConfig::ADVANCED;
+        let given = |long: &str| options_given.contains(long);
+        if let (true, Some(v)) = (
+            given("minimum-mapping-quality"),
+            self.minimum_mapping_quality,
+        ) {
+            c.min_mapping_quality = v;
+        }
+        if let (true, Some(v)) = (
+            given("mapping-quality-threshold-for-genotyping"),
+            self.mapping_quality_threshold_for_genotyping,
+        ) {
+            c.genotyping_mapping_quality = v;
+        }
+        if let (true, Some(v)) = (given("min-base-quality-score"), self.min_base_quality_score) {
+            c.min_base_quality = v;
+        }
+        if let (true, Some(v)) = (given("adaptive-pruning"), self.adaptive_pruning) {
+            c.adaptive_pruning = v;
+        }
+        if let (true, Some(v)) = (given("pruning-lod-threshold"), self.pruning_lod_threshold) {
+            c.pruning_lod_threshold = v;
+        }
+        if let (true, Some(v)) = (
+            given("enable-dynamic-read-disqualification-for-genotyping"),
+            self.enable_dynamic_read_disqualification_for_genotyping,
+        ) {
+            c.dynamic_disqualification = v;
+        }
+        if let (true, Some(v)) = (given("apply-frd"), self.apply_frd) {
+            c.apply_frd = v;
+        }
+        if let (true, Some(v)) = (given("flow-filter-alleles"), self.flow_filter_alleles) {
+            c.filter_alleles = v;
+        }
+        Ok(Some(c))
     }
 }
 
 /// Runs the subcommand: usage problems exit 2, runtime errors exit 1, an interrupted run 130.
-/// `lists_given`: the list options on the command line, from the same pass as `args`
+/// `options_given`: the options on the command line, from the same pass as `args`
 /// ([`crate::cli_compat::normalize_gatk_tool`]; see [`HaplotypeCallerArgs::config`]).
-pub fn main(args: HaplotypeCallerArgs, command_line: String, lists_given: &ListsGiven) -> ExitCode {
-    let config = match args.config(command_line, lists_given) {
+pub fn main(
+    args: HaplotypeCallerArgs,
+    command_line: String,
+    options_given: &OptionsGiven,
+) -> ExitCode {
+    let config = match args.config(command_line, options_given) {
         Ok(c) => c,
         Err(msg) => {
             eprintln!("{PREFIX}: error: {msg}");
             return ExitCode::from(2);
         }
     };
+    // Plan 3c-1a: the flow-mode calling path is not complete yet (plan 3c-1b).
+    if config.flow.is_some() {
+        eprintln!("{PREFIX}: error: --flow-mode ADVANCED is not available in this build");
+        return ExitCode::from(2);
+    }
     install_cancel_handler(PREFIX, &config.cancel);
     match run_haplotype_caller(&config) {
         Ok(s) => {

@@ -1,0 +1,642 @@
+// Generates the HaplotypeCaller flow-mode (plan 3c-1a) numeric fixtures for crates/rgatk-hc by
+// calling the real GATK 4.6.2.0 methods from the GATK local jar. Run from the repo root:
+//   jshell -J-Duser.language=en -J-Duser.country=US -R-Duser.language=en -R-Duser.country=US \
+//     --class-path oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar scripts/oracle/hc-flow-fixtures.jsh
+//
+// Each section is a method; the bottom of the file calls them in order. Doubles are written as raw
+// bits, 16 hex digits (Double.doubleToRawLongBits); "EXC" marks a call where GATK throws.
+//
+// Section "quality" -> crates/rgatk-hc/tests/data/flow_quality.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_quality.rs), one row per line:
+//   qualToErrorProb\t<q>\t<p>          QualityUtils.qualToErrorProb((byte) q), q = 0..93
+//   qualToLogProb\t<q>\t<p>            NaturalLogUtils.qualToLogProb((byte) q), q = 0..93
+//   errorProbToQual\t<p>\t<qual|EXC>   QualityUtils.errorProbToQual(p) & 0xff
+//   logLikelihoodRatio\t<r>\t<a>\t<p>\t<llr|EXC>
+//                                      Mutect2Engine.logLikelihoodRatio(r, a, p), r, a = 0..40
+// All four methods are public, so no reflection is needed.
+//
+// Section "clipping" -> crates/rgatk-hc/tests/data/flow_{clipping,finalize}.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_clipping.rs). The reads are SAM text lines parsed by htsjdk's own
+// SAMLineParser against FLOW_HEADER (rg1 has FO, rg2 has none), so B:C/B:S/B:I carry htsjdk's
+// unsigned flag and an H value is its byte[]. Both files start with the header lines:
+//   header\t<SAM header line>
+// flow_clipping.tsv, one row per (read, read-group variant, operation):
+//   clip\t<case>\t<op>\t<a>\t<b>\t<out>\t<SAM fields...>
+//     case = <read>.<rg1|rg2|none|rgX> (rgX names a read group the header lacks);
+//     op   = lowQualEnds (a = the byte), softClipped, revert, revertWithTags, toRegion (a, b),
+//            leftTail (a), rightTail (a), bothEnds (a, b), adaptor: ReadClipper's public statics,
+//            and revertWithTags the private AssemblyBasedCallerUtils.revertSoftClippedBases (the
+//            os/oe wrapper, by reflection). Each op gets a freshly parsed read.
+// flow_finalize.tsv:
+//   region\t<i>\t<start>\t<end>        the active span (padding 100, contig 1, LN 1000000)
+//   read\t<i>\t<SAM fields...>          the region's reads, in order
+//   out\t<i>\t<read|EXC>                finalizeRegion's reads, in order, after
+//       AssemblyBasedCallerUtils.finalizeRegion(region, false, false, (byte) -1, header,
+//       samples, true, false, true, true) (the flow-mode arguments).
+// <out>/<read> = [name|]flags|start|end|cigar|bases|quals hex|mapq|tlen|tags, GATK's getters;
+// tags sorted, ';'-joined, each <tag>:<type>:<value>: Z:<s>, A:<c>, i:<integer>, f:<float bits>,
+// B<c|C|s|S|i|I|f>:<v,...> (unsigned arrays widened, floats as 8 hex digits of the raw bits).
+//
+// Section "pruner" -> crates/rgatk-hc/tests/data/flow_pruner.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_pruner.rs): AdaptiveChainPruner on built ReadThreadingGraphs; the
+// format is described at the section.
+import java.nio.file.*;
+import java.util.*;
+import htsjdk.samtools.*;
+import htsjdk.samtools.util.BufferedLineReader;
+import org.broadinstitute.hellbender.engine.AssemblyRegion;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.AssemblyBasedCallerUtils;
+import org.broadinstitute.hellbender.utils.NaturalLogUtils;
+import org.broadinstitute.hellbender.utils.QualityUtils;
+import org.broadinstitute.hellbender.utils.SimpleInterval;
+import org.broadinstitute.hellbender.utils.clipping.ReadClipper;
+import org.broadinstitute.hellbender.utils.genotyper.IndexedSampleList;
+import org.broadinstitute.hellbender.utils.read.GATKRead;
+import org.broadinstitute.hellbender.utils.read.SAMRecordToGATKReadAdapter;
+import org.broadinstitute.hellbender.tools.walkers.mutect.Mutect2Engine;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.AdaptiveChainPruner;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.BaseEdge;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.BaseGraph;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.BaseVertex;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.MultiSampleEdge;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.readthreading.AbstractReadThreadingGraph;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.readthreading.MultiDeBruijnVertex;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.readthreading.ReadThreadingGraph;
+import org.broadinstitute.hellbender.utils.read.ArtificialReadUtils;
+
+String OUT_DIR = "crates/rgatk-hc/tests/data/";
+
+String hex(double d) { return String.format("%016x", Double.doubleToRawLongBits(d)); }
+
+// ---------------------------------------------------------------------------------------------
+// quality: the qual tables, errorProbToQual and the AdaptiveChainPruner log-likelihood ratio
+// ---------------------------------------------------------------------------------------------
+String qualOrExc(double p) {
+    try { return Integer.toString(QualityUtils.errorProbToQual(p) & 0xff); }
+    catch (IllegalArgumentException e) { return "EXC"; }
+}
+
+String llrOrExc(int r, int a, double p) {
+    try { return hex(Mutect2Engine.logLikelihoodRatio(r, a, p)); }
+    catch (IllegalArgumentException e) { return "EXC"; }
+}
+
+void writeQuality() throws Exception {
+    var out = new ArrayList<String>();
+    for (int q = 0; q <= 93; q++) out.add("qualToErrorProb\t" + q + "\t" + hex(QualityUtils.qualToErrorProb((byte) q)));
+    for (int q = 0; q <= 93; q++) out.add("qualToLogProb\t" + q + "\t" + hex(NaturalLogUtils.qualToLogProb((byte) q)));
+    // The plan's probabilities, then 2^-k for k = 1..60, then the validateArg edges (NaN, below 0,
+    // above 1) and the signed zero and the subnormal ends.
+    var ps = new ArrayList<Double>(List.of(0.0, 1e-300, 0.001, 0.5, 1.0));
+    for (int k = 1; k <= 60; k++) ps.add(Math.scalb(1.0, -k));
+    ps.addAll(List.of(Double.NaN, -Double.MIN_VALUE, -1.0, Math.nextUp(1.0), Double.POSITIVE_INFINITY,
+                      Double.NEGATIVE_INFINITY, -0.0, Double.MIN_VALUE));
+    for (double p : ps) out.add("errorProbToQual\t" + hex(p) + "\t" + qualOrExc(p));
+    double[] llrPs = {0.0, 1e-4, 0.001, 0.01, 0.1, 0.5};
+    for (double p : llrPs)
+        for (int r = 0; r <= 40; r++)
+            for (int a = 0; a <= 40; a++)
+                out.add("logLikelihoodRatio\t" + r + "\t" + a + "\t" + hex(p) + "\t" + llrOrExc(r, a, p));
+    Files.write(Paths.get(OUT_DIR + "flow_quality.tsv"), out);
+    System.out.println("flow_quality.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
+// clipping: ReadClipper's hard clips with the flow tags (hardClipAttributes), the os/oe revert
+// wrapper, and finalizeRegion with the flow-mode arguments
+// ---------------------------------------------------------------------------------------------
+String[] FLOW_HEADER = {
+    "@HD\tVN:1.6\tSO:coordinate",
+    "@SQ\tSN:1\tLN:1000000",
+    "@RG\tID:rg1\tSM:S\tPL:ULTIMA\tFO:TGCA",
+    "@RG\tID:rg2\tSM:S\tPL:ILLUMINA",
+};
+SAMFileHeader FLOW_HDR = new SAMTextHeaderCodec().decode(
+        BufferedLineReader.fromString(String.join("\n", FLOW_HEADER) + "\n"), null);
+// SILENT: the rgX variant names a read group the header lacks, as a read can.
+SAMLineParser FLOW_PARSER = new SAMLineParser(new DefaultSAMRecordFactory(), ValidationStringency.SILENT, FLOW_HDR, null, null);
+java.lang.reflect.Method REVERT_WITH_TAGS;
+{
+    REVERT_WITH_TAGS = AssemblyBasedCallerUtils.class.getDeclaredMethod("revertSoftClippedBases", GATKRead.class);
+    REVERT_WITH_TAGS.setAccessible(true);
+}
+
+class FlowGen {
+    long s;
+    FlowGen(long seed) { s = seed; }
+    long next() { s ^= s << 13; s ^= s >>> 7; s ^= s << 17; return s; }
+    int nextInt(int n) { return (int) ((next() >>> 1) % n); }
+}
+
+String hexBytes(byte[] b) { StringBuilder sb = new StringBuilder(); for (byte x : b) sb.append(String.format("%02x", x & 0xff)); return sb.toString(); }
+
+// One tag of a read spec: <tag>:<kind>:<length>, kind Bc/BC/Bs/BS/Bi/BI/Bf (a B array), Z or H,
+// the length relative to the read's ("+1", "0", "-1") or absolute ("=5"); or a literal <tag>:i:<n>.
+String flowTag(String spec, int readLen, FlowGen g) {
+    String[] p = spec.split(":");
+    if (p[1].equals("i")) return spec;
+    int n = p[2].startsWith("=") ? Integer.parseInt(p[2].substring(1)) : readLen + Integer.parseInt(p[2]);
+    StringBuilder sb = new StringBuilder(p[0]);
+    String zChars = "ACGTacgt0123456789=-+_.xyz";
+    switch (p[1]) {
+        case "Z": sb.append(":Z:"); for (int i = 0; i < n; i++) sb.append(zChars.charAt(g.nextInt(zChars.length()))); return sb.toString();
+        case "H": sb.append(":H:"); for (int i = 0; i < n; i++) sb.append(String.format("%02X", g.nextInt(256))); return sb.toString();
+        default: break;
+    }
+    char sub = p[1].charAt(1);
+    sb.append(":B:").append(sub);
+    for (int i = 0; i < n; i++) {
+        sb.append(',');
+        switch (sub) {
+            case 'c': sb.append(g.nextInt(256) - 128); break;
+            case 'C': sb.append(g.nextInt(256)); break;
+            case 's': sb.append(g.nextInt(65536) - 32768); break;
+            case 'S': sb.append(g.nextInt(65536)); break;
+            case 'i': sb.append((int) g.next()); break;
+            case 'I': sb.append(g.next() & 0xffffffffL); break;
+            case 'f': sb.append(String.valueOf((float) ((g.nextInt(2001) - 1000) / 8.0))); break;
+            default: throw new IllegalArgumentException(spec);
+        }
+    }
+    return sb.toString();
+}
+
+int[] flowQuals(String pattern, int n, FlowGen g) {
+    int[] q = new int[n];
+    for (int i = 0; i < n; i++) {
+        switch (pattern) {
+            case "ends": q[i] = i < 3 ? new int[] {2, 5, 9}[i] : i >= n - 2 ? new int[] {8, 3}[i - (n - 2)] : 20 + g.nextInt(21); break;
+            case "hi": q[i] = 15 + g.nextInt(26); break;
+            case "low": q[i] = g.nextInt(10); break;
+            default: throw new IllegalArgumentException(pattern);
+        }
+    }
+    return q;
+}
+
+// A read spec: "<name> <flag> <pos> <mapq> <cigar> <rnext> <pnext> <tlen> <quals: ends|hi|low|none>
+// <tag spec>..."; "none" is SEQ and QUAL "*". rg is the RG value, or null for none.
+String flowSamLine(String spec, String rg, FlowGen g) {
+    String[] t = spec.split(" ");
+    int len = TextCigarCodec.decode(t[4]).getReadLength();
+    var f = new ArrayList<String>(List.of(t[0], t[1], "1", t[2], t[3], t[4], t[5], t[6], t[7]));
+    if (t[8].equals("none")) { f.add("*"); f.add("*"); len = 0; }
+    else {
+        StringBuilder seq = new StringBuilder(), qual = new StringBuilder();
+        for (int i = 0; i < len; i++) seq.append("ACGT".charAt(g.nextInt(4)));
+        for (int q : flowQuals(t[8], len, g)) qual.append((char) (q + 33));
+        f.add(seq.toString()); f.add(qual.toString());
+    }
+    for (int i = 9; i < t.length; i++) f.add(flowTag(t[i], len, g));
+    if (rg != null) f.add("RG:Z:" + rg);
+    return String.join("\t", f);
+}
+
+GATKRead flowRead(String samLine) { return new SAMRecordToGATKReadAdapter(FLOW_PARSER.parseLine(samLine)); }
+
+String flowTags(SAMRecord s) {
+    var parts = new ArrayList<String>();
+    for (SAMRecord.SAMTagAndValue tv : s.getAttributes()) {
+        Object v = tv.value;
+        String d;
+        if (v instanceof String) d = "Z:" + v;
+        else if (v instanceof Character) d = "A:" + v;
+        else if (v instanceof Float) d = "f:" + String.format("%08x", Float.floatToRawIntBits((Float) v));
+        else if (v instanceof Number) d = "i:" + ((Number) v).longValue();
+        else {
+            boolean u = v instanceof float[] ? false : s.isUnsignedArrayAttribute(tv.tag);
+            var vals = new ArrayList<String>();
+            char sub;
+            if (v instanceof byte[]) { sub = 'c'; for (byte x : (byte[]) v) vals.add(Long.toString(u ? x & 0xffL : x)); }
+            else if (v instanceof short[]) { sub = 's'; for (short x : (short[]) v) vals.add(Long.toString(u ? x & 0xffffL : x)); }
+            else if (v instanceof int[]) { sub = 'i'; for (int x : (int[]) v) vals.add(Long.toString(u ? x & 0xffffffffL : x)); }
+            else if (v instanceof float[]) { sub = 'f'; for (float x : (float[]) v) vals.add(String.format("%08x", Float.floatToRawIntBits(x))); }
+            else throw new IllegalStateException(v.getClass().getName());
+            d = "B" + (u ? Character.toUpperCase(sub) : sub) + ":" + String.join(",", vals);
+        }
+        parts.add(tv.tag + ":" + d);
+    }
+    Collections.sort(parts);
+    return String.join(";", parts);
+}
+
+String flowDescribe(GATKRead r, boolean withName) {
+    SAMRecord s = ((SAMRecordToGATKReadAdapter) r).getEncapsulatedSamRecord();
+    return (withName ? r.getName() + "|" : "") + s.getFlags() + "|" + r.getStart() + "|" + r.getEnd() + "|"
+        + TextCigarCodec.encode(r.getCigar()) + "|" + new String(r.getBases()) + "|" + hexBytes(r.getBaseQualities()) + "|"
+        + r.getMappingQuality() + "|" + r.getFragmentLength() + "|" + flowTags(s);
+}
+
+GATKRead flowOp(String op, GATKRead r, int a, int b) throws Exception {
+    switch (op) {
+        case "lowQualEnds": return ReadClipper.hardClipLowQualEnds(r, (byte) a);
+        case "softClipped": return ReadClipper.hardClipSoftClippedBases(r);
+        case "revert": return ReadClipper.revertSoftClippedBases(r);
+        case "revertWithTags": return (GATKRead) REVERT_WITH_TAGS.invoke(null, r);
+        case "toRegion": return ReadClipper.hardClipToRegion(r, a, b);
+        case "leftTail": return ReadClipper.hardClipByReferenceCoordinatesLeftTail(r, a);
+        case "rightTail": return ReadClipper.hardClipByReferenceCoordinatesRightTail(r, a);
+        case "bothEnds": return ReadClipper.hardClipBothEndsByReferenceCoordinates(r, a, b);
+        case "adaptor": return ReadClipper.hardClipAdaptorSequence(r);
+        default: throw new IllegalArgumentException(op);
+    }
+}
+
+String[] FLOW_CLIP_READS = {
+    "all_tags 0 100 60 3S10M2I5M4S * 0 0 ends tp:Bc:0 t0:Z:0 kr:Bs:0 ti:Bi:0 kh:Bf:0 kf:H:0 kd:BI:0 XX:Bc:0 XS:Z:0 NM:i:3",
+    "unsigned 16 200 60 2S12M1D6M2S * 0 0 hi tp:BC:0 kr:BS:0 kd:BI:0 t0:Z:-1 kh:Bf:1 kf:Bc:0 ti:Bi:-1",
+    "short_tp 0 300 60 4S16M * 0 0 ends tp:Bc:-1 t0:Z:0 kd:H:-1 kh:Bf:0",
+    "near_start 0 3 60 6S14M * 0 0 ends tp:Bc:0 t0:Z:0 ti:Bi:0 kf:H:0",
+    "empty_after_clip 0 400 60 12M * 0 0 low tp:Bc:0 t0:Z:0 kr:Bs:0",
+    "no_seq 0 500 60 3S8M * 0 0 none t0:Z:=5 XX:Bc:=2",
+    "adaptor 97 600 60 2S18M = 602 15 hi tp:Bc:0 t0:Z:0 kh:Bf:0",
+};
+
+void writeClipping() throws Exception {
+    var out = new ArrayList<String>();
+    for (String h : FLOW_HEADER) out.add("header\t" + h);
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0xC11B);
+    for (String spec : FLOW_CLIP_READS) {
+        String name = spec.split(" ")[0];
+        for (String rg : new String[] {"rg1", "rg2", null, "rgX"}) {
+            String line = flowSamLine(spec, rg, g);
+            GATKRead probe = flowRead(line);
+            int s = probe.getStart(), e = probe.getEnd();
+            int[][] args = {{-1, 0}, {9, 0}, {0, 0}, {0, 0}, {0, 0}, {s + 3, e - 4}, {e + 10, e + 20}, {s + 4, 0}, {e - 5, 0}, {s + 2, e - 2}, {0, 0}};
+            String[] ops = {"lowQualEnds", "lowQualEnds", "softClipped", "revert", "revertWithTags", "toRegion", "toRegion", "leftTail", "rightTail", "bothEnds", "adaptor"};
+            for (int k = 0; k < ops.length; k++) {
+                String res;
+                try { res = flowDescribe(flowOp(ops[k], flowRead(line), args[k][0], args[k][1]), false); }
+                catch (Exception ex) { res = "EXC"; }
+                out.add("clip\t" + name + "." + (rg == null ? "none" : rg) + "\t" + ops[k] + "\t" + args[k][0] + "\t" + args[k][1] + "\t" + res + "\t" + line);
+            }
+        }
+    }
+    Files.write(Paths.get(OUT_DIR + "flow_clipping.tsv"), out);
+    System.out.println("flow_clipping.tsv lines: " + out.size());
+}
+
+// Four regions: {start, end} and their reads as {spec, rg}, in alignment-start order.
+Object[][] FLOW_REGIONS = {
+    {150, 250, new String[][] {
+        {"a 0 45 60 5S20M * 0 0 ends tp:Bc:0 t0:Z:0 kr:Bs:0 kh:Bf:0 kf:H:0", "rg1"},
+        {"b 16 60 60 3S15M2S * 0 0 ends tp:Bc:0 t0:Z:0 kr:Bs:0 kh:Bf:0 kf:H:0", "rg2"},
+        {"c 0 120 60 4S10M1I10M3S * 0 0 hi tp:BC:0 t0:Z:-1 ti:BI:0", "rg1"},
+        {"d 0 200 60 25M * 0 0 ends tp:Bc:0 t0:Z:0", "rg1"},
+        {"e 16 330 60 18M6S * 0 0 hi tp:Bc:0 t0:Z:0 kd:Bi:0 XX:Bc:0", "rg1"},
+        {"f 0 340 60 20M * 0 0 hi tp:Bc:0 t0:Z:0", "rg2"}}},
+    {20, 90, new String[][] {
+        {"a 0 1 60 2S10M * 0 0 ends tp:Bc:0 t0:Z:0", "rg1"},
+        {"b 0 2 60 5S10M * 0 0 hi tp:Bc:0 t0:Z:0", "rg2"},
+        {"c 16 3 60 6S14M * 0 0 ends tp:Bc:0 t0:Z:0 ti:Bi:0 kf:H:0", "rg1"},
+        {"d 0 5 60 4S20M2S * 0 0 hi tp:BS:0 t0:Z:0", "rg1"},
+        {"e 0 180 60 5M10S * 0 0 hi tp:Bc:0 t0:Z:0 kh:Bf:0", "rg1"}}},
+    {500, 600, new String[][] {
+        {"p 99 480 60 3S30M = 495 50 hi tp:Bc:0 t0:Z:0 kr:Bs:0", "rg1"},
+        {"p 147 495 60 30M5S = 480 -50 hi tp:Bc:0 t0:Z:0 kr:Bs:0", "rg1"},
+        {"u 0 520 60 2S20M * 0 0 hi tp:Bc:0 t0:Z:0", "rg2"},
+        {"m 97 600 60 25M = 900 450 hi tp:Bc:0 t0:Z:0", "rg1"}}},
+    {1000, 1100, new String[][] {
+        {"a 0 880 60 25S30M * 0 0 hi tp:Bc:0 t0:Z:0 kh:Bf:0", "rg1"},
+        {"b 0 950 1 10M2D10M4S * 0 0 ends tp:Bc:0 t0:Z:0", "rg1"},
+        {"c 0 960 60 8M * 0 0 none t0:Z:=3", "rg1"},
+        {"d 16 1180 60 30M3S * 0 0 hi tp:Bc:0 t0:Z:0", "rg2"},
+        {"e 0 1190 60 8S10M * 0 0 hi tp:Bc:0 t0:Z:0 ti:BI:0", "rg1"},
+        {"f 0 1195 60 10M * 0 0 hi tp:Bc:1 t0:Z:0", "rg1"}}},
+};
+
+void writeFinalizeFlow() throws Exception {
+    var out = new ArrayList<String>();
+    for (String h : FLOW_HEADER) out.add("header\t" + h);
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0xF10F);
+    for (int i = 0; i < FLOW_REGIONS.length; i++) {
+        int ss = (Integer) FLOW_REGIONS[i][0], se = (Integer) FLOW_REGIONS[i][1];
+        out.add("region\t" + i + "\t" + ss + "\t" + se);
+        var lines = new ArrayList<String>();
+        for (String[] r : (String[][]) FLOW_REGIONS[i][2]) {
+            String line = flowSamLine(r[0], r[1], g);
+            lines.add(line);
+            out.add("read\t" + i + "\t" + line);
+        }
+        try {
+            AssemblyRegion region = new AssemblyRegion(new SimpleInterval("1", ss, se), true, 100, FLOW_HDR);
+            for (String l : lines) region.add(flowRead(l));
+            AssemblyBasedCallerUtils.finalizeRegion(region, false, false, (byte) -1, FLOW_HDR, new IndexedSampleList("S"), true, false, true, true);
+            for (GATKRead r : region.getReads()) out.add("out\t" + i + "\t" + flowDescribe(r, true));
+        } catch (RuntimeException ex) { out.add("out\t" + i + "\tEXC"); }
+    }
+    Files.write(Paths.get(OUT_DIR + "flow_finalize.tsv"), out);
+    System.out.println("flow_finalize.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
+// pruner: AdaptiveChainPruner on built read-threading graphs
+// ---------------------------------------------------------------------------------------------
+// Each graph is built as ReadThreadingAssembler.createGraph builds it (hc-rtg-fixtures.jsh): the
+// package-private constructor (kmer, debug false, the minimum base quality, 1 pruning sample,
+// -1 dangling-end matching bases) by reflection, threading not only from existing vertices, the
+// reference with count 1, then the reads (addRead, by reflection), buildGraphIfNecessary. Then
+// new AdaptiveChainPruner<>(0.001, lod, 9.210340371976184, 100).pruneLowWeightChains(g), once per
+// lod in {3.0, 2.302585092994046}, each on a freshly built graph.
+//
+// -> crates/rgatk-hc/tests/data/flow_pruner.tsv (Rust side: crates/rgatk-hc/tests/flow_pruner.rs):
+//   hand\t<case>\t<k>\t<min base quality>\t<reference>   a hand case and its reference
+//   hap\t<case>\t<i>\t<bases>                           its haplotype i (1-based; 0 is the reference)
+//   tile\t<case>\t<hap>\t<len>\t<step>\t<offset>\t<copies>\t<qual>
+//       reads in order: from haplotype <hap>, a read of <len> bases at offset, offset + step, ...
+//       while it fits, each added <copies> times, every base quality <qual>, read group rg1
+//   out\t<case>\t<text>                                 the hand case's text, or for a text
+//                                                       over PR_LONG characters:
+//   outd\t<case>\t<FNV-1a 64 hex of the text>\t<summary>  summary = the text with each graph
+//                                                       cut to its V<n> E<m> counts
+//   rand\t<i>\t<text>                                   random case i's text, i < PR_EXPLICIT
+//   digest\t<i>\t<FNV-1a 64 hex of the text>            every random case
+//   total\t<n>\t<FNV-1a 64 hex over every random text + '\n'>
+// The random cases come from prGenCase (twin: flow_pruner.rs `gen_case`), draw for draw.
+// <text> = k<k> q<min base quality> | B <graph built> | P0 <after lod 3.0> | P1 <after lod 2.30..>,
+// each graph in the rtg dump format of hc-rtg-fixtures.jsh (vertex ids per graph, first seen;
+// edges <src>><dst>:<multiplicity>:<pruning multiplicity>[r]); "EXC <message>" if the pruner throws.
+java.lang.reflect.Constructor<ReadThreadingGraph> PR_RTG_CTOR;
+java.lang.reflect.Method PR_ADD_READ;
+{
+    PR_RTG_CTOR = ReadThreadingGraph.class.getDeclaredConstructor(int.class, boolean.class, byte.class, int.class, int.class);
+    PR_RTG_CTOR.setAccessible(true);
+    PR_ADD_READ = AbstractReadThreadingGraph.class.getDeclaredMethod("addRead", GATKRead.class, SAMFileHeader.class);
+    PR_ADD_READ.setAccessible(true);
+}
+SAMFileHeader PR_HEADER = ArtificialReadUtils.createArtificialSamHeader();
+{
+    SAMReadGroupRecord prRg1 = new SAMReadGroupRecord("rg1"); prRg1.setSample("S1"); PR_HEADER.addReadGroup(prRg1);
+    SAMReadGroupRecord prRg2 = new SAMReadGroupRecord("rg2"); prRg2.setSample("S2"); PR_HEADER.addReadGroup(prRg2);
+}
+double[] PR_LODS = {3.0, 2.302585092994046};
+int PR_CASES = 1500;
+int PR_EXPLICIT = 6;
+int PR_LONG = 20000;
+
+class PrRead { byte[] bases; byte[] quals; String rg; PrRead(byte[] b, byte[] q, String r) { bases = b; quals = q; rg = r; } }
+class PrCase { int k; int minBq; byte[] ref; List<PrRead> reads = new ArrayList<>(); }
+
+Map<Object, Integer> PR_SEEN = new IdentityHashMap<>();
+String prVid(Object v, String seq) {
+    Integer id = PR_SEEN.get(v);
+    if (id != null) return Integer.toString(id);
+    PR_SEEN.put(v, PR_SEEN.size());
+    return (PR_SEEN.size() - 1) + "=" + seq;
+}
+
+<V extends BaseVertex, E extends BaseEdge> String prGraphText(BaseGraph<V, E> g) {
+    StringBuilder sb = new StringBuilder();
+    sb.append("V").append(g.vertexSet().size()).append(':');
+    sb.append(g.vertexSet().stream().map(v -> prVid(v, v.getSequenceString())).collect(java.util.stream.Collectors.joining(",")));
+    sb.append(" E").append(g.edgeSet().size()).append(':');
+    sb.append(g.edgeSet().stream().map(e -> PR_SEEN.get(g.getEdgeSource(e)) + ">" + PR_SEEN.get(g.getEdgeTarget(e)) + ":" + e.getMultiplicity()
+            + ":" + e.getPruningMultiplicity() + (e.isRef() ? "r" : "")).collect(java.util.stream.Collectors.joining(",")));
+    return sb.toString();
+}
+
+String prRun(PrCase c) throws Exception {
+    StringBuilder out = new StringBuilder("k" + c.k + " q" + c.minBq);
+    for (int li = 0; li < PR_LODS.length; li++) {
+        PR_SEEN.clear();
+        ReadThreadingGraph g = PR_RTG_CTOR.newInstance(c.k, false, (byte) c.minBq, 1, -1);
+        g.setThreadingStartOnlyAtExistingVertex(false);
+        g.addSequence("ref", c.ref, 1, true);
+        for (PrRead r : c.reads) {
+            GATKRead read = ArtificialReadUtils.createArtificialRead(r.bases, r.quals, r.bases.length + "M");
+            read.setReadGroup(r.rg);
+            PR_ADD_READ.invoke(g, read, PR_HEADER);
+        }
+        g.buildGraphIfNecessary();
+        String built = prGraphText(g);
+        if (li == 0) out.append(" | B ").append(built);
+        String after;
+        try {
+            new AdaptiveChainPruner<MultiDeBruijnVertex, MultiSampleEdge>(0.001, PR_LODS[li], 9.210340371976184, 100).pruneLowWeightChains(g);
+            after = prGraphText(g);
+        } catch (RuntimeException e) { after = "EXC " + e.getMessage(); }
+        out.append(" | P").append(li).append(' ').append(after);
+    }
+    return out.toString();
+}
+
+byte[] PR_ACGT = "ACGT".getBytes();
+byte[] prRandomBases(FlowGen g, int n) { byte[] b = new byte[n]; for (int i = 0; i < n; i++) b[i] = PR_ACGT[g.nextInt(4)]; return b; }
+byte[] prCat(byte[] a, byte[] b) { byte[] r = Arrays.copyOf(a, a.length + b.length); System.arraycopy(b, 0, r, a.length, b.length); return r; }
+
+// The random cases (twin: flow_pruner.rs gen_case): kmer 10 or 25, a reference with periodic
+// repeats one time in three, up to 3 alternative haplotypes (SNPs, insertions, deletions, extra
+// heads and tails), reads with Ns, substitutions and qualities 0-4 among 10-19 and 30-39.
+PrCase prGenCase(FlowGen g) {
+    PrCase c = new PrCase();
+    c.k = g.nextInt(2) == 0 ? 10 : 25;
+    c.minBq = g.nextInt(4) == 0 ? 10 : 0;
+    int refLen = c.k + 40 + g.nextInt(160);
+    byte[] ref = new byte[refLen];
+    int period = g.nextInt(3) == 0 ? 1 + g.nextInt(6) : 0;
+    for (int i = 0; i < refLen; i++) {
+        if (period > 0 && i >= period && g.nextInt(10) < 7) ref[i] = ref[i - period];
+        else ref[i] = PR_ACGT[g.nextInt(4)];
+    }
+    c.ref = ref;
+    List<byte[]> haps = new ArrayList<>();
+    haps.add(ref);
+    int nAlt = g.nextInt(4);
+    for (int a = 0; a < nAlt; a++) {
+        byte[] h = ref.clone();
+        int nMut = 1 + g.nextInt(3);
+        for (int m = 0; m < nMut; m++) {
+            int pos = g.nextInt(h.length);
+            int type = g.nextInt(3);
+            if (type == 0) {
+                h[pos] = PR_ACGT[g.nextInt(4)];
+            } else if (type == 1) {
+                byte[] ins = prRandomBases(g, 1 + g.nextInt(8));
+                h = prCat(prCat(Arrays.copyOfRange(h, 0, pos), ins), Arrays.copyOfRange(h, pos, h.length));
+            } else {
+                int end = Math.min(h.length - 1, pos + 1 + g.nextInt(8));
+                if (end > pos) h = prCat(Arrays.copyOfRange(h, 0, pos), Arrays.copyOfRange(h, end, h.length));
+            }
+        }
+        if (g.nextInt(3) == 0) h = prCat(prRandomBases(g, 1 + g.nextInt(12)), h);
+        if (g.nextInt(3) == 0) h = prCat(h, prRandomBases(g, 1 + g.nextInt(12)));
+        haps.add(h);
+    }
+    int nReads = 5 + g.nextInt(80);
+    for (int r = 0; r < nReads; r++) {
+        byte[] h = g.nextInt(3) == 0 ? ref : haps.get(g.nextInt(haps.size()));
+        int len = Math.min(20 + g.nextInt(80), h.length);
+        int start = g.nextInt(h.length - len + 1);
+        byte[] bases = Arrays.copyOfRange(h, start, start + len);
+        byte[] quals = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int x = g.nextInt(100);
+            if (x == 0) bases[i] = 'N';
+            else if (x < 4) bases[i] = PR_ACGT[g.nextInt(4)];
+            int q = g.nextInt(40);
+            quals[i] = (byte) (q < 3 ? g.nextInt(5) : (q < 6 ? 10 + g.nextInt(10) : 30 + g.nextInt(10)));
+        }
+        String rg = g.nextInt(5) == 0 ? "rg2" : "rg1";
+        int copies = g.nextInt(4) == 0 ? 2 : 1;
+        for (int i = 0; i < copies; i++) c.reads.add(new PrRead(bases, quals, rg));
+    }
+    return c;
+}
+
+// Hand cases: a reference, haplotypes and read tilings (written out, so the Rust side needs no
+// generator for them).
+class PrHand {
+    String name; int k; int minBq; byte[] ref; List<byte[]> haps = new ArrayList<>(); List<int[]> tiles = new ArrayList<>();
+    PrHand(String n, int kk, int q, byte[] r) { name = n; k = kk; minBq = q; ref = r; }
+    PrHand hap(byte[] h) { haps.add(h); return this; }
+    // {hap, len, step, offset, copies, qual}
+    PrHand tile(int hap, int len, int step, int offset, int copies, int qual) { tiles.add(new int[] {hap, len, step, offset, copies, qual}); return this; }
+}
+
+PrCase prHandCase(PrHand h) {
+    PrCase c = new PrCase();
+    c.k = h.k; c.minBq = h.minBq; c.ref = h.ref;
+    for (int[] t : h.tiles) {
+        byte[] s = t[0] == 0 ? h.ref : h.haps.get(t[0] - 1);
+        for (int start = t[3]; start + t[1] <= s.length; start += t[2]) {
+            byte[] q = new byte[t[1]];
+            Arrays.fill(q, (byte) t[5]);
+            for (int i = 0; i < t[4]; i++) c.reads.add(new PrRead(Arrays.copyOfRange(s, start, start + t[1]), q, "rg1"));
+        }
+    }
+    return c;
+}
+
+// The k-mers of s, each once, none in `seen` (which receives them); false otherwise.
+boolean prUniqueKmers(byte[] s, int k, Set<String> seen) {
+    for (int i = 0; i + k <= s.length; i++) if (!seen.add(new String(s, i, k))) return false;
+    return true;
+}
+
+// A random sequence of n bases whose k-mers are unique and absent from `seen` (which receives them).
+byte[] prUnique(FlowGen g, int n, int k, Set<String> seen) {
+    while (true) {
+        byte[] s = prRandomBases(g, n);
+        Set<String> trial = new HashSet<>(seen);
+        if (prUniqueKmers(s, k, trial)) { seen.clear(); seen.addAll(trial); return s; }
+    }
+}
+
+byte[] prWithBase(byte[] s, int pos, char b) { byte[] r = s.clone(); r[pos] = (byte) b; return r; }
+char prOther(byte b, int n) { String o = "ACGT".replace(Character.toString((char) b), ""); return o.charAt(n); }
+
+List<PrHand> prHands() {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0x9A0E);
+    var hands = new ArrayList<PrHand>();
+    for (int k : new int[] {10, 25}) {
+        // clean: error-free reads, a balanced SNP (the first pass finds no error chain: rate 0)
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 160, k, seen);
+        byte[] alt = prWithBase(ref, 80, prOther(ref[80], 0));
+        hands.add(new PrHand("clean.k" + k, k, 0, ref).hap(alt).tile(0, 60, 2, 0, 1, 30).tile(1, 60, 2, 1, 1, 30));
+    }
+    {
+        // rare alleles: a well-supported SNP, a weak one and a single-read one
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 220, 10, seen);
+        byte[] a1 = prWithBase(ref, 60, prOther(ref[60], 0));
+        byte[] a2 = prWithBase(ref, 120, prOther(ref[120], 1));
+        byte[] a3 = prWithBase(ref, 170, prOther(ref[170], 2));
+        hands.add(new PrHand("rare", 10, 0, ref).hap(a1).hap(a2).hap(a3)
+                .tile(0, 50, 1, 0, 1, 30).tile(1, 50, 3, 0, 1, 30).tile(2, 50, 13, 5, 1, 30).tile(3, 50, 200, 140, 1, 20));
+    }
+    {
+        // ref-edge chains: the reference barely covered, the alternative everywhere; a reference
+        // stretch no read covers
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 200, 10, seen);
+        byte[] alt = prWithBase(ref, 100, prOther(ref[100], 2));
+        hands.add(new PrHand("ref_edges", 10, 0, ref).hap(alt).tile(0, 50, 37, 0, 1, 30).tile(1, 60, 1, 0, 1, 30).tile(1, 40, 2, 120, 1, 30));
+        byte[] ins = prCat(prCat(Arrays.copyOfRange(ref, 0, 90), "TTGACCA".getBytes()), Arrays.copyOfRange(ref, 90, ref.length));
+        byte[] del = prCat(Arrays.copyOfRange(ref, 0, 140), Arrays.copyOfRange(ref, 146, ref.length));
+        hands.add(new PrHand("ref_edges.indels", 10, 0, ref).hap(ins).hap(del).tile(0, 45, 50, 3, 1, 30).tile(1, 55, 2, 0, 1, 30).tile(2, 50, 2, 1, 1, 25));
+    }
+    {
+        // more than 100 variant forks, no ties: a SNP every 40 bases (k = 25), unique k-mers
+        int n = 135;
+        while (true) {
+            Set<String> seen = new HashSet<>();
+            byte[] ref = prUnique(g, 60 + 40 * n, 25, seen);
+            byte[] alt = ref.clone();
+            for (int i = 0; i < n; i++) { int p = 30 + 40 * i; alt[p] = (byte) prOther(ref[p], i % 3); }
+            Set<String> altSeen = new HashSet<>(seen);
+            boolean ok = true;
+            for (int i = 0; i + 25 <= alt.length && ok; i++) {
+                String km = new String(alt, i, 25);
+                if (!km.equals(new String(ref, i, 25)) && !altSeen.add(km)) ok = false;
+            }
+            if (!ok) continue;
+            hands.add(new PrHand("over_100", 25, 0, ref).hap(alt).tile(0, 100, 3, 0, 1, 30).tile(1, 100, 4, 1, 1, 30));
+            // the same graph with a lower alternative depth (other log odds, the same cut-off)
+            hands.add(new PrHand("over_100.thin", 25, 0, ref).hap(alt).tile(0, 100, 2, 0, 1, 30).tile(1, 100, 9, 4, 1, 30));
+            break;
+        }
+    }
+    {
+        // seeding: an island (no k-mer shared with the reference) with a 2-way fork (each fork
+        // vertex has exactly 2 seedable entries: not seeded), and with a 3-way fork (seeded)
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 160, 10, seen);
+        byte[] island = prUnique(g, 120, 10, seen);
+        byte[] ia = prWithBase(island, 60, prOther(island[60], 0));
+        byte[] ib = prWithBase(island, 60, prOther(island[60], 1));
+        hands.add(new PrHand("seed_two", 10, 0, ref).hap(island).hap(ia)
+                .tile(0, 50, 1, 0, 1, 30).tile(1, 40, 2, 0, 1, 30).tile(2, 40, 2, 1, 1, 30));
+        hands.add(new PrHand("seed_three", 10, 0, ref).hap(island).hap(ia).hap(ib)
+                .tile(0, 50, 1, 0, 1, 30).tile(1, 40, 2, 0, 1, 30).tile(2, 40, 2, 1, 1, 30).tile(3, 40, 3, 0, 1, 30));
+    }
+    {
+        // the reference alone, and an empty-read edge (no read reaches the graph)
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 80, 10, seen);
+        hands.add(new PrHand("ref_only", 10, 0, ref));
+        hands.add(new PrHand("ref_only.q10", 10, 10, ref).tile(0, 30, 5, 0, 1, 5));
+    }
+    return hands;
+}
+
+long prFnv(String s) {
+    long h = 0xcbf29ce484222325L;
+    for (byte b : s.getBytes()) { h ^= (b & 0xffL); h *= 0x100000001b3L; }
+    return h;
+}
+
+void writePruner() throws Exception {
+    var out = new ArrayList<String>();
+    for (PrHand h : prHands()) {
+        out.add("hand\t" + h.name + "\t" + h.k + "\t" + h.minBq + "\t" + new String(h.ref));
+        for (int i = 0; i < h.haps.size(); i++) out.add("hap\t" + h.name + "\t" + (i + 1) + "\t" + new String(h.haps.get(i)));
+        for (int[] t : h.tiles) out.add("tile\t" + h.name + "\t" + t[0] + "\t" + t[1] + "\t" + t[2] + "\t" + t[3] + "\t" + t[4] + "\t" + t[5]);
+        String text = prRun(prHandCase(h));
+        if (text.length() <= PR_LONG) out.add("out\t" + h.name + "\t" + text);
+        else out.add("outd\t" + h.name + "\t" + String.format("%016x", prFnv(text)) + "\t" + text.replaceAll("(V[0-9]+):[^ ]* (E[0-9]+):[^ ]*", "$1 $2"));
+    }
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0xAC9E);
+    long total = 0xcbf29ce484222325L;
+    for (int i = 0; i < PR_CASES; i++) {
+        String s = prRun(prGenCase(g));
+        if (i < PR_EXPLICIT) out.add("rand\t" + i + "\t" + s);
+        long one = 0xcbf29ce484222325L;
+        for (byte b : s.getBytes()) { one ^= (b & 0xffL); one *= 0x100000001b3L; total ^= (b & 0xffL); total *= 0x100000001b3L; }
+        total ^= '\n'; total *= 0x100000001b3L;
+        out.add("digest\t" + i + "\t" + String.format("%016x", one));
+    }
+    out.add("total\t" + PR_CASES + "\t" + String.format("%016x", total));
+    Files.write(Paths.get(OUT_DIR + "flow_pruner.tsv"), out);
+    System.out.println("flow_pruner.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Driver
+// ---------------------------------------------------------------------------------------------
+Files.createDirectories(Paths.get(OUT_DIR));
+writeQuality();
+writeClipping();
+writeFinalizeFlow();
+writePruner();
+/exit

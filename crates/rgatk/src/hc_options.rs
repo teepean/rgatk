@@ -1,11 +1,18 @@
+// Ported from GATK 4.6.2.0 HaplotypeCallerArgumentCollection.java, LikelihoodEngineArgumentCollection.java,
+// AssemblyBasedCallerArgumentCollection.java, FlowBasedAlignmentArgumentCollection.java,
+// HaplotypeCallerEngine.java, IntervalArgumentCollection.java, OptionalIntervalArgumentCollection.java,
+// GATKReadFilterPluginDescriptor.java and GATKAnnotationPluginDescriptor.java (Copyright Broad
+// Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to
+// Rust by rgatk contributors, 2026.
+
 //! The HaplotypeCaller option table: every option `gatk HaplotypeCaller --help` lists
 //! (tests/fixtures/cli/hc-help.txt, GATK 4.6.2.0), with GATK's short names, plus rgatk's own
 //! `RGATK_` options.
 //!
 //! Classes (what rgatk does with each value is in `hc_cmd.rs`):
 //! - `Implemented`: reproduced. `--input` and `--read-index` take one value; `-AX` only
-//!   `QualByDepth`; `-ERC` only `NONE` and `GVCF`. Barclay's `help`, `version` and
-//!   `arguments_file` are implemented by the normaliser itself
+//!   `QualByDepth`; `-ERC` only `NONE` and `GVCF`; `--flow-mode` only `NONE` and `ADVANCED`.
+//!   Barclay's `help`, `version` and `arguments_file` are implemented by the normaliser itself
 //!   (`cli_compat::normalize_gatk_tool`).
 //! - `NoEffect`: checked (numbers, enum values; `--tmp-dir` must be a directory, as GATK checks),
 //!   then ignored: they change nothing in the VCF.
@@ -15,15 +22,23 @@
 //!   help) are refused at any value unless their plugin is one of the tool's defaults
 //!   ([`HC_PLUGIN_ARGUMENTS`], `cli_compat::check_plugin_arguments`), as GATK refuses them.
 //! - `Rgatk`: rgatk extensions; not in GATK's listing.
+//! - `Mode`: set by `--flow-mode ADVANCED` ([`HC_MODES`]). Accepted at its default, or under the
+//!   mode at the mode's value; the value given wins over the mode's, as in GATK.
+//! - `HiddenMode`: the options the mode sets that the help does not list ([`HC_HIDDEN_OPTIONS`]).
+//!   Accepted only at the mode's value under the mode, and at the default without it; dropped.
 //!
 //! Defaults are GATK's as `--help` prints them (`table_covers_gatk_help` checks them). Every
-//! option whose class is not `RejectedUnlessDefault` (and not one of Barclay's special
-//! arguments) is a clap argument of `rgatk HaplotypeCaller` (`hc_cmd` test
-//! `clap_arguments_follow_option_classes`).
-use crate::cli_compat::OptionClass::{Implemented, NoEffect, RejectedUnlessDefault, Rgatk};
+//! option of [`HC_OPTIONS`] whose class is not `RejectedUnlessDefault` (and not one of Barclay's
+//! special arguments) is a clap argument of `rgatk HaplotypeCaller` (`hc_cmd` test
+//! `clap_arguments_follow_option_classes`); the hidden ones never are.
+use std::sync::LazyLock;
+
+use crate::cli_compat::OptionClass::{
+    HiddenMode, Implemented, Mode, NoEffect, RejectedUnlessDefault, Rgatk,
+};
 use crate::cli_compat::OptionDefault::{self, Is, Null};
 use crate::cli_compat::OptionKind::{self, Flag, List, Value};
-use crate::cli_compat::{OptionClass, OptionSpec};
+use crate::cli_compat::{ModeSpec, OptionClass, OptionSpec};
 
 const fn opt(
     long: &'static str,
@@ -175,7 +190,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("dragen-mode", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("dragstr-het-hom-ratio", &[], Value, RejectedUnlessDefault, Is("2")),
     opt("dragstr-params-path", &[], Value, RejectedUnlessDefault, Null),
-    opt("enable-dynamic-read-disqualification-for-genotyping", &[], Flag, RejectedUnlessDefault, Is("false")),
+    opt("enable-dynamic-read-disqualification-for-genotyping", &[], Flag, Mode, Is("false")),
     opt("exclude-intervals", &["XL"], List, RejectedUnlessDefault, Null),
     opt("flow-order-for-annotations", &[], List, RejectedUnlessDefault, Null),
     opt("founder-id", &[], List, RejectedUnlessDefault, Null),
@@ -199,7 +214,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("max-reads-per-alignment-start", &[], Value, RejectedUnlessDefault, Is("50")),
     opt("max-variants-per-shard", &[], Value, RejectedUnlessDefault, Is("0")),
     opt("min-assembly-region-size", &[], Value, RejectedUnlessDefault, Is("50")),
-    opt("min-base-quality-score", &["mbq"], Value, RejectedUnlessDefault, Is("10")),
+    opt("min-base-quality-score", &["mbq"], Value, Mode, Is("10")),
     // Only the native (GKL) PairHMM reads these two (spec "What wgsextract-cli passes"); rgatk
     // computes GATK's Java PairHMM, which the oracle runs too.
     opt("native-pair-hmm-threads", &[], Value, NoEffect, Is("4")),
@@ -234,13 +249,13 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("version", &[], Flag, Implemented, Is("false")),
     // Advanced arguments.
     opt("active-probability-threshold", &[], Value, RejectedUnlessDefault, Is("0.002")),
-    opt("adaptive-pruning", &[], Flag, RejectedUnlessDefault, Is("false")),
+    opt("adaptive-pruning", &[], Flag, Mode, Is("false")),
     opt("adaptive-pruning-initial-error-rate", &[], Value, RejectedUnlessDefault, Is("0.001")),
     opt("all-site-pls", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("allele-informative-reads-overlap-margin", &[], Value, RejectedUnlessDefault, Is("2")),
     opt("allow-non-unique-kmers-in-ref", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("apply-bqd", &[], Flag, RejectedUnlessDefault, Is("false")),
-    opt("apply-frd", &[], Flag, RejectedUnlessDefault, Is("false")),
+    opt("apply-frd", &[], Flag, Mode, Is("false")),
     opt("bam-output", &["bamout"], Value, RejectedUnlessDefault, Null),
     opt("bam-writer-type", &[], Value, RejectedUnlessDefault, Is("CALLED_HAPLOTYPES")),
     opt("comparison", &["comp"], List, RejectedUnlessDefault, Null),
@@ -264,13 +279,13 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("flow-assembly-collapse-partial-mode", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("flow-disallow-probs-larger-than-call", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("flow-fill-empty-bins-value", &[], Value, RejectedUnlessDefault, Is("0.001")),
-    opt("flow-filter-alleles", &[], Flag, RejectedUnlessDefault, Is("false")),
+    opt("flow-filter-alleles", &[], Flag, Mode, Is("false")),
     opt("flow-filter-alleles-qual-threshold", &[], Value, RejectedUnlessDefault, Is("30.0")),
-    opt("flow-filter-alleles-sor-threshold", &[], Value, RejectedUnlessDefault, Is("3.0")),
+    opt("flow-filter-alleles-sor-threshold", &[], Value, Mode, Is("3.0")),
     opt("flow-filter-lone-alleles", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("flow-lump-probs", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("flow-matrix-mods", &[], Value, RejectedUnlessDefault, Null),
-    opt("flow-mode", &[], Value, RejectedUnlessDefault, Is("NONE")),
+    opt("flow-mode", &[], Value, Implemented, Is("NONE")),
     opt("flow-probability-scaling-factor", &[], Value, RejectedUnlessDefault, Is("10")),
     opt("flow-quantization-bins", &[], Value, RejectedUnlessDefault, Is("121")),
     opt("flow-remove-non-single-base-pair-indels", &[], Flag, RejectedUnlessDefault, Is("false")),
@@ -285,9 +300,9 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("indel-size-to-eliminate-in-ref-model", &[], Value, RejectedUnlessDefault, Is("10")),
     opt("keep-boundary-flows", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("kmer-size", &[], List, RejectedUnlessDefault, Is("[10, 25]")),
-    opt("likelihood-calculation-engine", &[], Value, RejectedUnlessDefault, Is("PairHMM")),
+    opt("likelihood-calculation-engine", &[], Value, Mode, Is("PairHMM")),
     opt("linked-de-bruijn-graph", &[], Flag, RejectedUnlessDefault, Is("false")),
-    opt("mapping-quality-threshold-for-genotyping", &[], Value, RejectedUnlessDefault, Is("20")),
+    opt("mapping-quality-threshold-for-genotyping", &[], Value, Mode, Is("20")),
     opt("max-alternate-alleles", &[], Value, RejectedUnlessDefault, Is("6")),
     opt("max-effective-depth-adjustment-for-frd", &[], Value, RejectedUnlessDefault, Is("0")),
     opt("max-genotype-count", &[], Value, RejectedUnlessDefault, Is("1024")),
@@ -304,7 +319,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("pcr-indel-model", &[], Value, RejectedUnlessDefault, Is("CONSERVATIVE")),
     opt("phred-scaled-global-read-mismapping-rate", &[], Value, RejectedUnlessDefault, Is("45")),
     opt("pileup-detection", &[], Flag, RejectedUnlessDefault, Is("false")),
-    opt("pruning-lod-threshold", &[], Value, RejectedUnlessDefault, Is("2.302585092994046")),
+    opt("pruning-lod-threshold", &[], Value, Mode, Is("2.302585092994046")),
     opt("pruning-seeding-lod-threshold", &[], Value, RejectedUnlessDefault, Is("9.210340371976184")),
     opt("recover-all-dangling-branches", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("reference-model-deletion-quality", &[], Value, RejectedUnlessDefault, Is("30")),
@@ -344,7 +359,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("read-filter-expression", &[], List, RejectedUnlessDefault, Null),
     opt("library", &[], List, RejectedUnlessDefault, Null),
     opt("maximum-mapping-quality", &[], Value, RejectedUnlessDefault, Null),
-    opt("minimum-mapping-quality", &[], Value, RejectedUnlessDefault, Is("20")),
+    opt("minimum-mapping-quality", &[], Value, Mode, Is("20")),
     opt("mate-too-distant-length", &[], Value, RejectedUnlessDefault, Is("1000")),
     opt("dont-require-soft-clips-both-ends", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("filter-too-short", &[], Value, RejectedUnlessDefault, Is("30")),
@@ -365,6 +380,89 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     // rgatk's own. Default: the available parallelism (`rgatk_common::threads::Threads::available`).
     opt("RGATK_THREADS", &[], Value, Rgatk, Null),
 ];
+
+/// `--flow-mode ADVANCED`: the options it sets and their values, in GATK's order
+/// (`HaplotypeCallerArgumentCollection.FlowMode`: ADVANCED's pairs, then its parent STANDARD's,
+/// gatk/.../haplotypecaller/HaplotypeCallerArgumentCollection.java:341-360). Doubles are spelled
+/// with a decimal point, so `cli_compat::same_value` compares them as doubles. `hc_cmd` resolves
+/// the visible ones into `rgatk_hc::flow::FlowConfig`.
+pub const HC_MODES: &[ModeSpec] = &[ModeSpec {
+    option: "flow-mode",
+    value: "ADVANCED",
+    sets: &[
+        ("adaptive-pruning", "true"),
+        ("pruning-lod-threshold", "3.0"),
+        (
+            "enable-dynamic-read-disqualification-for-genotyping",
+            "true",
+        ),
+        ("dynamic-read-disqualification-threshold", "10.0"),
+        ("apply-frd", "true"),
+        ("minimum-mapping-quality", "1"),
+        ("mapping-quality-threshold-for-genotyping", "1"),
+        ("min-base-quality-score", "0"),
+        ("flow-filter-alleles", "true"),
+        ("flow-filter-alleles-sor-threshold", "3.0"),
+        ("flow-assembly-collapse-hmer-size", "-1"),
+        ("override-fragment-softclip-check", "true"),
+        ("flow-likelihood-parallel-threads", "2"),
+        ("flow-likelihood-optimized-comp", "true"),
+        ("likelihood-calculation-engine", "FlowBased"),
+    ],
+}];
+
+/// The options `--flow-mode ADVANCED` sets that `--help` does not list (`@Hidden`), with GATK's
+/// defaults. Barclay accepts them like any other.
+pub const HC_HIDDEN_OPTIONS: &[OptionSpec] = &[
+    // LikelihoodEngineArgumentCollection.java:122-124
+    // (PairHMMLikelihoodCalculationEngine.DEFAULT_DYNAMIC_DISQUALIFICATION_SCALE_FACTOR).
+    opt(
+        "dynamic-read-disqualification-threshold",
+        &[],
+        Value,
+        HiddenMode,
+        Is("1.0"),
+    ),
+    // AssemblyBasedCallerArgumentCollection.java:336-339.
+    opt(
+        "flow-assembly-collapse-hmer-size",
+        &[],
+        Value,
+        HiddenMode,
+        Is("0"),
+    ),
+    // AssemblyBasedCallerArgumentCollection.java:153-155.
+    opt(
+        "override-fragment-softclip-check",
+        &[],
+        Flag,
+        HiddenMode,
+        Is("false"),
+    ),
+    // FlowBasedAlignmentArgumentCollection.java:18-20.
+    opt(
+        "flow-likelihood-parallel-threads",
+        &[],
+        Value,
+        HiddenMode,
+        Is("0"),
+    ),
+    // FlowBasedAlignmentArgumentCollection.java:22-26.
+    opt(
+        "flow-likelihood-optimized-comp",
+        &[],
+        Flag,
+        HiddenMode,
+        Is("false"),
+    ),
+];
+
+/// The table `rgatk HaplotypeCaller` parses with: [`HC_OPTIONS`], then [`HC_HIDDEN_OPTIONS`].
+pub fn hc_table() -> &'static [OptionSpec] {
+    static TABLE: LazyLock<Vec<OptionSpec>> =
+        LazyLock::new(|| [HC_OPTIONS, HC_HIDDEN_OPTIONS].concat());
+    &TABLE
+}
 
 #[cfg(test)]
 mod tests {
@@ -477,6 +575,7 @@ mod tests {
                 "create-output-variant-index",
                 "emit-ref-confidence",
                 "floor-blocks",
+                "flow-mode",
                 "gvcf-gq-bands",
                 "input",
                 "intervals",
@@ -508,17 +607,16 @@ mod tests {
         for long in [
             "indel-size-to-eliminate-in-ref-model",
             "reference-model-deletion-quality",
-            "flow-mode",
             "bam-output",
             "dbsnp",
             "alleles",
             "max-reads-per-alignment-start",
-            "min-base-quality-score",
             "annotation",
             "smith-waterman-dangling-end-gap-open-penalty",
         ] {
             assert_eq!(class(long), RejectedUnlessDefault, "{long}");
         }
+        assert_eq!(class("min-base-quality-score"), Mode);
         for (a, b) in HC_MUTEX {
             assert_eq!(class(a), RejectedUnlessDefault, "{a}");
             assert_eq!(class(b), RejectedUnlessDefault, "{b}");
@@ -566,5 +664,122 @@ mod tests {
         let mut defaults: Vec<String> = values("--disable-read-filter");
         defaults.extend(values("--annotations-to-exclude"));
         assert_eq!(defaults, HC_DEFAULT_PLUGINS);
+    }
+
+    /// The mode table of the flow-mode design: `--flow-mode ADVANCED` sets 15 options; the ten
+    /// the help lists are `Mode`, the five it does not are `HiddenMode` with GATK's defaults.
+    #[test]
+    fn flow_mode_table_follows_the_spec() {
+        let table = hc_table();
+        assert_eq!(table.len(), HC_OPTIONS.len() + HC_HIDDEN_OPTIONS.len());
+        let spec = |long: &str| table.iter().find(|o| o.long == long).unwrap();
+        assert_eq!(spec("flow-mode").class, Implemented);
+        assert_eq!(HC_MODES.len(), 1);
+        let m = &HC_MODES[0];
+        assert_eq!((m.option, m.value), ("flow-mode", "ADVANCED"));
+        let expected: [(&str, OptionKind, &str, &str, OptionClass); 15] = [
+            ("adaptive-pruning", Flag, "false", "true", Mode),
+            (
+                "pruning-lod-threshold",
+                Value,
+                "2.302585092994046",
+                "3.0",
+                Mode,
+            ),
+            (
+                "enable-dynamic-read-disqualification-for-genotyping",
+                Flag,
+                "false",
+                "true",
+                Mode,
+            ),
+            (
+                "dynamic-read-disqualification-threshold",
+                Value,
+                "1.0",
+                "10.0",
+                HiddenMode,
+            ),
+            ("apply-frd", Flag, "false", "true", Mode),
+            ("minimum-mapping-quality", Value, "20", "1", Mode),
+            (
+                "mapping-quality-threshold-for-genotyping",
+                Value,
+                "20",
+                "1",
+                Mode,
+            ),
+            ("min-base-quality-score", Value, "10", "0", Mode),
+            ("flow-filter-alleles", Flag, "false", "true", Mode),
+            (
+                "flow-filter-alleles-sor-threshold",
+                Value,
+                "3.0",
+                "3.0",
+                Mode,
+            ),
+            (
+                "flow-assembly-collapse-hmer-size",
+                Value,
+                "0",
+                "-1",
+                HiddenMode,
+            ),
+            (
+                "override-fragment-softclip-check",
+                Flag,
+                "false",
+                "true",
+                HiddenMode,
+            ),
+            (
+                "flow-likelihood-parallel-threads",
+                Value,
+                "0",
+                "2",
+                HiddenMode,
+            ),
+            (
+                "flow-likelihood-optimized-comp",
+                Flag,
+                "false",
+                "true",
+                HiddenMode,
+            ),
+            (
+                "likelihood-calculation-engine",
+                Value,
+                "PairHMM",
+                "FlowBased",
+                Mode,
+            ),
+        ];
+        let sets: Vec<(&str, &str)> = m.sets.to_vec();
+        let want: Vec<(&str, &str)> = expected.iter().map(|e| (e.0, e.3)).collect();
+        assert_eq!(sets, want);
+        for (long, kind, default, _, class) in expected {
+            let o = spec(long);
+            assert_eq!(
+                (o.kind, o.default_value(Invocation::Gatk), o.class),
+                (kind, Some(default), class),
+                "{long}"
+            );
+        }
+        // Every Mode / HiddenMode option is one the mode sets; hidden ones only in the hidden
+        // table.
+        for o in table
+            .iter()
+            .filter(|o| matches!(o.class, Mode | HiddenMode))
+        {
+            assert!(m.sets.iter().any(|(l, _)| *l == o.long), "{}", o.long);
+            assert_eq!(
+                o.class == HiddenMode,
+                HC_HIDDEN_OPTIONS.contains(o),
+                "{}",
+                o.long
+            );
+        }
+        assert_eq!(table.iter().filter(|o| o.class == Mode).count(), 10);
+        assert_eq!(table.iter().filter(|o| o.class == HiddenMode).count(), 5);
     }
 }

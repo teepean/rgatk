@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # Run the GATK oracle: scripts/oracle/gatk <Tool> <args...>
-# GATK_XMX sets the Java heap (default 8g).
+# GATK_XMX sets the Java heap (default 8g). GATK_JAVA_OPTS (word-split, empty by default) adds
+# JVM options before -jar; Linux flow-mode truth needs
+#   GATK_JAVA_OPTS='-XX:+UnlockDiagnosticVMOptions -XX:-UseLibmIntrinsic'
+# (HotSpot's x86-64 libm intrinsics change Math.log10/pow/exp in the last ulp; without them Linux
+# GATK flow mode is byte-identical to the Mac's).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 JH="$("$ROOT/scripts/oracle/java-home")"
+JOPTS=()
+# shellcheck disable=SC2206
+[ -z "${GATK_JAVA_OPTS:-}" ] || JOPTS=(${GATK_JAVA_OPTS})
 exec "$JH/bin/java" -Duser.language=en -Duser.country=US -Xmx${GATK_XMX:-8g} \
+  "${JOPTS[@]+"${JOPTS[@]}"}" \
   -jar "$ROOT/oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar" "$@"

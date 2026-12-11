@@ -1,19 +1,20 @@
 //! Bit-exact `java.lang.StrictMath` / `java.lang.Math` for the methods GATK calls:
-//! `log`, `log10`, `exp`, `pow`, `log1p` (fdlibm algorithms), and `Math.round(double)`,
+//! `log`, `log10`, `exp`, `pow`, `log1p`, `expm1` (fdlibm algorithms), and `Math.round(double)`,
 //! `Math.max(double, double)`, `Math.min(double, double)`.
 //!
-//! Sources. `log`, `log10`, `log1p`, `exp`, `pow` and the `scalbn` helper are written from
-//! netlib fdlibm 5.3 (<http://www.netlib.org/fdlibm/>: `e_log.c`, `e_log10.c`, `s_log1p.c`,
-//! `e_exp.c`, `e_pow.c`, `s_scalbn.c`, `s_copysign.c`, `fdlibm.h`, `readme`): same constants (bit
-//! patterns from the hex comments of those files), same operation order, word access through
-//! `hi` / `lo` / `with_hi` / `with_lo` in place of the `__HI` / `__LO` macros. `round`,
-//! `max` and `min` are written from the Java SE 17 API documentation of `java.lang.Math`
-//! (docs.oracle.com). No OpenJDK source was consulted. Where the C relies on an expression
-//! whose only purpose is to produce NaN, +-inf, 0 or to raise an IEEE flag (`(x-x)/zero`,
-//! `-two54/zero`, `huge+x>one`), the value is written directly: Rust has no FP flags and the
-//! fixtures compare NaN as "any NaN". There are no other deviations from netlib: the
-//! fixtures (`tests/data/hc/jmath_specials.tsv`, `jmath_digests.tsv`) match bit for bit, and
-//! `jmath_math_digests.tsv` pins `Math.* == StrictMath.*` on the oracle JVM (JDK 17.0.21 arm64).
+//! Sources. `log`, `log10`, `log1p`, `exp`, `expm1`, `pow` and the `scalbn` helper are written
+//! from netlib fdlibm 5.3 (<http://www.netlib.org/fdlibm/>: `e_log.c`, `e_log10.c`, `s_log1p.c`,
+//! `e_exp.c`, `s_expm1.c`, `e_pow.c`, `s_scalbn.c`, `s_copysign.c`, `fdlibm.h`, `readme`): same
+//! constants (bit patterns from the hex comments of those files), same operation order, word
+//! access through `hi` / `lo` / `with_hi` / `with_lo` in place of the `__HI` / `__LO` macros.
+//! `round`, `max` and `min` are written from the Java SE 17 API documentation of
+//! `java.lang.Math` (docs.oracle.com). No OpenJDK source was consulted. Where the C relies on an
+//! expression whose only purpose is to produce NaN, +-inf, 0, -1 or to raise an IEEE flag
+//! (`(x-x)/zero`, `-two54/zero`, `huge+x>one`, `x+tiny<0.0`), the value is written directly: Rust
+//! has no FP flags and the fixtures compare NaN as "any NaN". There are no other deviations from
+//! netlib: the fixtures (`tests/data/hc/jmath_specials.tsv`, `jmath_digests.tsv`) match bit for
+//! bit, and `jmath_math_digests.tsv` pins `Math.* == StrictMath.*` on the oracle JVM (JDK 17.0.21
+//! arm64; `scripts/oracle/jmath-math-check.sh` re-checks it on any JVM).
 //!
 //! fdlibm notices (preserved as the fdlibm files require; also in NOTICE):
 //!
@@ -25,7 +26,7 @@
 //! software is freely granted, provided that this notice
 //! is preserved.
 //!
-//! `e_exp.c`, `e_pow.c`, `fdlibm.h`:
+//! `e_exp.c`, `s_expm1.c`, `e_pow.c`, `fdlibm.h`:
 //! Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
 //!
 //! Permission to use, copy, modify, and distribute this
@@ -367,6 +368,122 @@ pub fn exp(x: f64) -> f64 {
         with_hi(y, hi(y).wrapping_add(k << 20)) // add k to y's exponent
     } else {
         with_hi(y, hi(y).wrapping_add((k + 1000) << 20)) * TWOM1000
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// s_expm1.c
+// ---------------------------------------------------------------------------------------------
+
+// `one`, `huge`, `o_threshold`, `ln2_hi`, `ln2_lo` and `invln2` of `s_expm1.c` are the same bit
+// patterns as `HUGE`, `O_THRESHOLD`, `LN2HI[0]`, `LN2LO[0]` and `INVLN2` of `e_exp.c` above.
+const EXPM1_Q1: f64 = f64::from_bits(0xBFA1_1111_1111_10F4);
+const EXPM1_Q2: f64 = f64::from_bits(0x3F5A_01A0_19FE_5585);
+const EXPM1_Q3: f64 = f64::from_bits(0xBF14_CE19_9EAA_DBB7);
+const EXPM1_Q4: f64 = f64::from_bits(0x3ED0_CFCA_86E6_5239);
+const EXPM1_Q5: f64 = f64::from_bits(0xBE8A_FDB7_6E09_C32D);
+
+/// `StrictMath.expm1(x)` / `Math.expm1(x)`: `e^x - 1` (fdlibm `expm1`).
+pub fn expm1(x: f64) -> f64 {
+    let mut x = x;
+    let mut hx = hi(x) as u32; // high word of x
+    let xsb = hx & 0x8000_0000; // sign bit of x
+    hx &= 0x7fff_ffff; // high word of |x|
+
+    // filter out huge and non-finite argument
+    if hx >= 0x4043_687A {
+        // |x| >= 56*ln2
+        if hx >= 0x4086_2E42 {
+            // |x| >= 709.78...
+            if hx >= 0x7ff0_0000 {
+                if ((hx & 0xfffff) | lo(x)) != 0 {
+                    return x + x; // NaN
+                }
+                return if xsb == 0 { x } else { -1.0 }; // exp(+-inf) = {inf, -1}
+            }
+            if x > O_THRESHOLD {
+                return HUGE * HUGE; // overflow
+            }
+        }
+        if xsb != 0 {
+            // x < -56*ln2: C `if(x+tiny<0.0) return tiny-one;`, the test only raises inexact
+            // and is always true here, and tiny-one rounds to -1
+            return -1.0;
+        }
+    }
+
+    // argument reduction
+    let k: i32;
+    let mut c = 0.0;
+    if hx > 0x3fd6_2e42 {
+        // |x| > 0.5 ln2
+        let hi_part;
+        let lo_part;
+        if hx < 0x3FF0_A2B2 {
+            // and |x| < 1.5 ln2
+            if xsb == 0 {
+                hi_part = x - LN2HI[0];
+                lo_part = LN2LO[0];
+                k = 1;
+            } else {
+                hi_part = x + LN2HI[0];
+                lo_part = -LN2LO[0];
+                k = -1;
+            }
+        } else {
+            // C (int) cast: truncation toward zero
+            k = (INVLN2 * x + if xsb == 0 { 0.5 } else { -0.5 }) as i32;
+            let t = f64::from(k);
+            hi_part = x - t * LN2HI[0]; // t*ln2_hi is exact here
+            lo_part = t * LN2LO[0];
+        }
+        x = hi_part - lo_part;
+        c = (hi_part - x) - lo_part;
+    } else if hx < 0x3c90_0000 {
+        // |x| < 2**-54, return x; C: `t = huge+x; return x - (t-(huge+x));`, where the
+        // subtracted term is exactly 0 (it only raises inexact)
+        return x;
+    } else {
+        k = 0;
+    }
+
+    // x is now in primary range
+    let hfx = 0.5 * x;
+    let hxs = x * hfx;
+    let r1 = 1.0
+        + hxs
+            * (EXPM1_Q1 + hxs * (EXPM1_Q2 + hxs * (EXPM1_Q3 + hxs * (EXPM1_Q4 + hxs * EXPM1_Q5))));
+    let t = 3.0 - r1 * hfx;
+    let mut e = hxs * ((r1 - t) / (6.0 - x * t));
+    if k == 0 {
+        return x - (x * e - hxs); // c is 0
+    }
+    e = x * (e - c) - c;
+    e -= hxs;
+    if k == -1 {
+        return 0.5 * (x - e) - 0.5;
+    }
+    if k == 1 {
+        if x < -0.25 {
+            return -2.0 * (e - (x + 0.5));
+        }
+        return 1.0 + 2.0 * (x - e);
+    }
+    if k <= -2 || k > 56 {
+        // suffice to return exp(x)-1
+        let y = 1.0 - (e - x);
+        let y = with_hi(y, hi(y).wrapping_add(k << 20)); // add k to y's exponent
+        return y - 1.0;
+    }
+    if k < 20 {
+        let t = from_hi(0x3ff0_0000 - (0x20_0000 >> k)); // t = 1-2^-k
+        let y = t - (e - x);
+        with_hi(y, hi(y).wrapping_add(k << 20)) // add k to y's exponent
+    } else {
+        let t = from_hi((0x3ff - k) << 20); // 2^-k
+        let mut y = x - (e + t);
+        y += 1.0;
+        with_hi(y, hi(y).wrapping_add(k << 20)) // add k to y's exponent
     }
 }
 

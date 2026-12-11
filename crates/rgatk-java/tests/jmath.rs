@@ -11,6 +11,7 @@ fn call1(f: &str, x: f64) -> f64 {
         "log10" => jmath::log10(x),
         "exp" => jmath::exp(x),
         "log1p" => jmath::log1p(x),
+        "expm1" => jmath::expm1(x),
         _ => panic!("unknown fn {f}"),
     }
 }
@@ -163,7 +164,7 @@ fn digests_match_java() {
         }
         n += 1;
     }
-    assert_eq!(n, 9, "digest lines");
+    assert_eq!(n, 12, "digest lines");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -188,7 +189,7 @@ fn math_digests_equal_strictmath() {
         assert_eq!(&s[twin.len()..], p[3], "Math.{f}/{} != StrictMath", p[1]);
         n += 1;
     }
-    assert_eq!(n, 8, "Math digest lines");
+    assert_eq!(n, 11, "Math digest lines");
 }
 
 /// Interface pins from the plan: `Math.max/min` zero and NaN handling, `Math.round` ties.

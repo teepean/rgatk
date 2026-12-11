@@ -1,0 +1,1 @@
+java.lang.RuntimeException: Malformed Ultima read group identified, aborting: SAMReadGroupRecord{SM=s1, PL=ULTIMA}

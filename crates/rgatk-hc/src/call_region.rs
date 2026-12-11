@@ -34,6 +34,7 @@ pub use crate::annotate::qual_by_depth::QdValue;
 use crate::calling::{calculate_genotypes, CallingMode};
 use crate::error::HcError;
 use crate::events::EventMap;
+use crate::flow::EngineMode;
 use crate::genotyping::{
     genotype_region_events_with_maps, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
 };
@@ -47,7 +48,9 @@ use crate::par::ResultBytes;
 use crate::read_likelihood_engine::{compute_read_likelihoods_with, LikelihoodSplit};
 use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
-use crate::region_assembly::{assemble_region, RegionAssembly, TrimmedAssembly};
+use crate::region_assembly::{
+    assemble_region, assemble_region_in, RegionAssembly, TrimmedAssembly,
+};
 use crate::regions::AssemblyRegion;
 use crate::variant::{Allele, VariantContext};
 use crate::vcf_out::{RecordOutput, VcfHeader};
@@ -211,6 +214,32 @@ pub fn call_region_with(
     let GenotypedRegion { events, failed, .. } =
         genotype_trimmed_region(region, &ra, t, ploidy, CallingMode::Normal, ctx)?;
     finish_genotyped_events(events, failed, ploidy, options)
+}
+
+/// [`call_region_with`] in `mode`. `Normal` is [`call_region_with`]. Under `Flow` the region is
+/// assembled and trimmed as flow mode does ([`assemble_region_in`]: its read-group errors are
+/// raised there), and then, once assembly is done, the region stage stops with
+/// `HcError::Internal("flow likelihoods: plan 3c-1b")`: the flow likelihoods and what follows
+/// are not ported, and nothing falls back to normal mode's. Only tests and the developer tool
+/// reach it (`rgatk HaplotypeCaller` refuses the mode).
+pub fn call_region_in(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ploidy: usize,
+    options: AnnotationOptions,
+    mode: &EngineMode,
+    ctx: &RegionContext<'_>,
+) -> Result<RegionCalls, HcError> {
+    if mode.flow().is_none() {
+        return call_region_with(region, header, ploidy, options, ctx);
+    }
+    if region_stage_is_empty(region) {
+        return Ok(RegionCalls::default());
+    }
+    match assemble_region_in(region, header, mode)? {
+        None => Ok(RegionCalls::default()),
+        Some(_) => Err(HcError::Internal("flow likelihoods: plan 3c-1b".to_owned())),
+    }
 }
 
 /// [`finish_events`] for the events of [`genotype_trimmed_region`], then the error of the event

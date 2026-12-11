@@ -11,11 +11,13 @@
 //! | `Math.exp` / `StrictMath.exp` | [`jmath::exp`] |
 //! | `Math.pow` / `StrictMath.pow` | [`jmath::pow`] |
 //! | `Math.log1p` / `StrictMath.log1p` | [`jmath::log1p`] |
+//! | `Math.expm1` / `StrictMath.expm1` | [`jmath::expm1`] |
 //! | `Math.round(double)` (half up toward +inf) | [`jmath::round`] |
 //! | `Math.max(double, double)` / `Math.min(double, double)` (NaN and signed-zero rules) | [`jmath::max`] / [`jmath::min`] |
 //! | `FastMath.log` / `exp` / `pow` / `log1p` / `sin` (Commons Math 3.5) | [`commons_math::fast_math::log`] / `exp` / `pow` / `log1p` / `sin` |
 //! | `FastMath.sqrt` / `abs` / `floor` / `ceil` / `rint` / `round` | [`commons_math::fast_math::sqrt`] / `abs` / `floor` / `ceil` / `rint` / `round` |
 //! | `Gamma.logGamma` / `gamma` / `digamma` / `regularizedGammaP` / `regularizedGammaQ` | [`commons_math::gamma::log_gamma`] / `gamma` / `digamma` / `regularized_gamma_p` / `regularized_gamma_q` |
+//! | `Precision.equals(double, double)` (1 ulp) / `equals(x, y, int maxUlps)` / `equals(x, y, double eps)` | [`commons_math::precision::equals`] / `equals_ulps` / `equals_eps` |
 //! | `Erf.erf` / `erfc` / `erfInv` | [`commons_math::erf::erf`] / `erfc` / `erf_inv` |
 //! | `CombinatoricsUtils.binomialCoefficient` / `binomialCoefficientDouble` / `binomialCoefficientLog` / `factorialLog` | [`commons_math::combinatorics::binomial_coefficient`] / `binomial_coefficient_double` / `binomial_coefficient_log` / `factorial_log` |
 //! | `new HypergeometricDistribution(N, K, n).logProbability(x)` | [`commons_math::distribution::HypergeometricDistribution`]`::new` / `log_probability` |

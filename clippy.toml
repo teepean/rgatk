@@ -7,7 +7,7 @@ disallowed-methods = [
     { path = "f64::log", reason = "not fdlibm; no Java-exact port" },
     { path = "f64::exp", reason = "use rgatk_java::jmath::exp (fdlibm)" },
     { path = "f64::exp2", reason = "not fdlibm; use rgatk_java::jmath::pow(2.0, x)" },
-    { path = "f64::exp_m1", reason = "not fdlibm; no Java-exact port" },
+    { path = "f64::exp_m1", reason = "use rgatk_java::jmath::expm1 (fdlibm)" },
     { path = "f64::ln_1p", reason = "use rgatk_java::jmath::log1p (fdlibm)" },
     { path = "f64::powf", reason = "use rgatk_java::jmath::pow (fdlibm)" },
     { path = "f64::powi", reason = "use rgatk_java::jmath::pow (fdlibm)" },

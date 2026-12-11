@@ -20,3 +20,4 @@ pub mod erf;
 pub mod fast_math;
 mod fast_math_literal_arrays;
 pub mod gamma;
+pub mod precision;

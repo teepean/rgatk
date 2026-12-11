@@ -1,0 +1,1 @@
+java.lang.NullPointerException: Cannot invoke "String.substring(int, int)" because "rgInfo.flowOrder" is null
