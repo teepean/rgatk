@@ -730,6 +730,13 @@ pub trait ResultBytes {
     fn result_bytes(&self) -> usize;
 }
 
+/// A bypassed region carries nothing: the front-end-only run of `rgatk-hc-regions`.
+impl ResultBytes for () {
+    fn result_bytes(&self) -> usize {
+        0
+    }
+}
+
 /// How far the reader of [`run_ordered`] may run ahead of the ordered stage.
 ///
 /// A region's stage time is heavy-tailed (most take well under a millisecond, a few take seconds

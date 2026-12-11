@@ -742,3 +742,39 @@ fn draw_points_match_one_thread() {
         "{gaussians} inputs with ordered-stage draws"
     );
 }
+
+/// `rgatk-hc-regions --threads N` without `-O` runs the front end alone on N threads: the same
+/// downsample events and summary line as one thread.
+#[test]
+fn threaded_front_end_matches_one_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |threads: &str| {
+        let events = dir.path().join(format!("events.t{threads}.tsv"));
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgatk-hc-regions"))
+            .arg("-R")
+            .arg(root().join("tests/fixtures/hc/ref.fa"))
+            .arg("-I")
+            .arg(root().join("tests/golden/hc/inputs/downsample.bam"))
+            .args(["--threads", threads, "--downsample-events-out"])
+            .arg(&events)
+            .env("RGATK_HC_STATS", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "threads {threads}: {stderr}");
+        let summary: Vec<String> = stderr
+            .lines()
+            .filter(|l| l.starts_with("rgatk-hc-regions:"))
+            .map(str::to_string)
+            .collect();
+        // The chunked reader runs (and reports) only above one thread.
+        let chunked = stderr.contains("RGATK_HC_STATS reader:");
+        assert_eq!(chunked, threads != "1", "threads {threads}: {stderr}");
+        (fs::read_to_string(&events).unwrap(), summary)
+    };
+    let (one_events, one_summary) = run("1");
+    let (three_events, three_summary) = run("3");
+    assert!(!one_events.is_empty(), "the fixture has downsampled starts");
+    assert_eq!(three_events, one_events, "downsample events");
+    assert_eq!(three_summary, one_summary, "summary lines");
+}
