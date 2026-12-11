@@ -135,22 +135,22 @@ not show the reader or ordered stage as the bound on the Mac.
 
 ## Linux
 
-**Pending.** Not yet run; to be filled in by the "Linux version port" session. Branch:
-`hc-reader-chunks` (pushed by the coordinator). Commands, on the 32-thread machine
-(`MYH_CRAM` must not contain spaces, because the script word-splits it):
+Run by the "Linux version port" session after the merge. Before is main 90ec3f1, after is main
+9ad2a3d (#17). The machine is the 32-thread x86 Ryzen box, `THREADS=32`, `RUNS=2`, interleaved. A
+15 s CPU sampler saw no competing load above 50% for the whole run (one brief desktop blip).
 
-```bash
-git fetch && git checkout hc-reader-chunks
-cargo build --release -p rgatk -p rgatk-hc
-B=$(mktemp -d); git worktree add --detach "$B/main" 90ec3f1
-(cd "$B/main" && cargo build --release -p rgatk -p rgatk-hc)
-# before (main 90ec3f1) against after, 2 interleaved runs each, 32 threads (front-end before: 1 thread)
-THREADS=32 MYH_CRAM=<the CRAM> scripts/gate/hc-reader-bench.sh "$B/main/target/release" target/release \
-  fe.ug10mb vcf.ug10mb vcf.ug.chr20 gvcf.myh.xnonpar gvcf.myh.wg
-git worktree remove "$B/main"
-```
+**Every record md5 matched the expected value in every run, before and after**, and the bench ended
+`ALL NOT SLOWER`.
 
-Expected md5 of the records, in every run, before and after (Mac GATK's records, without GKL):
+| Case | Before | After | Ratio | Peak RSS before → after |
+|---|---:|---:|---:|---|
+| `fe.ug10mb` | (no t32 before) | 4.68 s (4.72, 4.64) | – | – → 139 MB |
+| `vcf.ug10mb` | 18.89 s (18.89, 18.89) | 11.61 s (11.59, 11.62) | 0.615 | 158 → 234 MB |
+| `vcf.ug.chr20` | 157.93 s (158.00, 157.85) | 116.61 s (116.60, 116.63) | 0.738 | 699 → 816 MB |
+| `gvcf.myh.xnonpar` | 26.73 s (26.05, 27.41) | 22.29 s (22.06, 22.52) | 0.834 | 468 → 1,086 MB |
+| `gvcf.myh.wg` | 879.60 s (881.23, 877.97) | 694.55 s (694.25, 694.86) | 0.790 | 1,978 → 2,276 MB |
+
+Expected md5 of the records (Mac GATK's records, without GKL), matched in every run:
 
 | Case | md5 | Records |
 |---|---|---:|
@@ -159,7 +159,41 @@ Expected md5 of the records, in every run, before and after (Mac GATK's records,
 | `gvcf.myh.xnonpar` | `1aa06b48cf031b2925424260901e60ff` | 9,463,757 |
 | `gvcf.myh.wg` | `0240f5da58dd80b361eac7f95eb9cff8` | 58,749,130 |
 
-Report back: the bench table (real time and max RSS), the `RGATK_HC_STATS reader:` lines and the
-ordered-stage lines, and any md5 mismatch (it blocks the merge and is debugged first). Linux gains
-are reported, not gated. The results then go in this section, committed as
-`docs(hc): reader chunks Linux timings`.
+`fe.ug10mb` wrote no downsampling events (empty file), as on the Mac.
+
+### RGATK_HC_STATS reader lines (32 threads, after, run 1)
+
+| Case | Chunks | Positions | Reader waits (chunk results) | Draw catch-ups | In-flight max | Reads cached |
+|---|---:|---:|---|---:|---:|---:|
+| `fe.ug10mb` | 9,766 | 10,000,000 | 3, 0.001 s | 0 | 58 | 831 |
+| `vcf.ug10mb` | 9,766 | 10,000,000 | 1, 0.001 s | 0 | 58 | 995 |
+| `vcf.ug.chr20` | 62,956 | 64,444,167 | 45, 0.592 s | 38 | 111 | 12,476 |
+| `gvcf.myh.xnonpar` | 148,679 | 152,231,523 | 5, 0.014 s | 0 | 128 | 1,418 |
+| `gvcf.myh.wg` | 3,029,703 | 3,101,976,562 | 565, 7.294 s | 0 | 128 | 24,027 |
+
+`vcf.ug.chr20` shows the same 38 draw catch-ups as the Mac t3/t10 gate.
+
+### Ordered stage, helpers and waits (run 1, before → after)
+
+| Case | Ordered busy | Ordered waited for results | Workers slept (woken for nothing) | Reader waited for room |
+|---|---|---|---|---|
+| `gvcf.myh.wg` | 167.7 of 881.2 s (19.0%) → 283.2 of 694.2 s (40.8%) | 1,486,524×, 706.2 s → 558,929×, 397.0 s | 21.40M (2.50M) → 21.46M (3.70M) | 64×, 41.0 s → 156×, 44.5 s |
+| `gvcf.myh.xnonpar` | 17.7 of 26.1 s (68.1%) → 21.1 of 22.1 s (95.6%) | 20,876×, 7.9 s → 8×, 0.2 s | 918,568 → 959,663 | 0 → 9×, 1.2 s |
+| `vcf.ug.chr20` | – | 48,245×, 156.0 s → 23,509×, 113.4 s | 536,919 (138,717) → 327,339 (44,652) | 3×, 1.7 s → 17×, 6.6 s |
+| `vcf.ug10mb` | – | 7,836×, 18.6 s → 3,713×, 11.2 s | 88,070 → 55,784 | – |
+
+Ordered busy splits (after): `gvcf.myh.wg` combiner 178.2 s, writer 105.0 s; `gvcf.myh.xnonpar`
+combiner 12.3 s, writer 8.8 s. On `gvcf.myh.wg`, helpers shared 7,095 regions and 608,126 units;
+helpers ran 488,636 units before and 472,993 after. On `vcf.ug.chr20` the reader waited at
+downsampler draws 24.4 s before and 29.0 s after.
+
+### What the Linux run shows
+
+- At 32 threads the change pays: 0.62–0.83 of main's time, against 0.95–1.00 on the 10-core Mac.
+  The reader was the limit at 32 threads; at 10 it was not.
+- `gvcf.myh.xnonpar` is now bound by the ordered stage (95.6% busy, combiner and writer on one
+  thread). That stage is the next ceiling for ploidy-1 GVCF at high thread counts.
+- On `gvcf.myh.wg` the ordered stage still waits 397 s of 694 s, so the workers or the reader remain
+  the limit there.
+- Peak RSS rises in every case, most on `gvcf.myh.xnonpar` (2.3×, 468 → 1,086 MB); `gvcf.myh.wg`
+  rises 15% (1,978 → 2,276 MB). The rise follows from more chunks and cached reads in flight.
