@@ -275,14 +275,20 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   is not one of HaplotypeCaller's defaults is refused, as GATK refuses it. `rgatk
   HaplotypeCaller --help` lists the options.
 - **Threads**: `--RGATK_THREADS N` (default all cores) runs N region workers besides a reader
-  thread and the writing thread; `1` runs everything on one thread. The VCF records are the same
-  for any count, and the option is left out of `##GATKCommandLine`. In GVCF mode,
-  `RGATK_HC_STATS=1` in the environment prints the ordered stage's busy time and share of the run
-  (combiner and writer) on stderr at the end.
+  thread and the writing thread; `1` runs everything on one thread. Workers that have no region
+  of their own help compute a heavy region's read likelihoods. With BGZF output and N > 1 the
+  records are encoded, compressed and written on threads of their own: an encoder, a writer and
+  N/4 compressors (1 to 4). The VCF records are the same for any count (and so are the `.gz` and
+  `.tbi` bytes, but for the date in `##GATKCommandLine`), and the option is left out of
+  `##GATKCommandLine`. `RGATK_HC_STATS=1` in the environment prints on stderr at the end: in
+  GVCF mode, the ordered stage's busy time and share of the run (combiner and writer); for any
+  run with N > 1, what the helpers did and how long the reader waited at downsampler draws, and
+  how often and how long the workers, the reader and the writing thread waited for each other.
 - **Errors and Ctrl-C**: the VCF is written to a hidden `.<name>.XXXXXX.tmp` beside `-O` and
   renamed into place on success; on an error or a signal nothing is left behind (except when `-O` is written directly, to a pipe
   or device, and after a second Ctrl-C, which ends the process at once and can leave the output
-  or temporary files). Exit codes as for
+  or temporary files). A failed run that writes BGZF directly to a device or FIFO with N > 1 ends
+  that output without its last block and the BGZF end-of-file block. Exit codes as for
   MarkDuplicates (0, 1 runtime error, 2 usage error, 130 interrupted).
 
 ## Known differences from GATK (MarkDuplicates)

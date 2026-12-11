@@ -250,7 +250,8 @@ pub struct LikelihoodSplit {
 }
 
 impl Default for LikelihoodSplit {
-    /// About 10 ms and 1 ms of scalar PairHMM.
+    /// 8 million and 1 million PairHMM cells: about 10 ms and 1 ms of the scalar loop, about a
+    /// third of that with the vectorised kernel that computes them now.
     fn default() -> Self {
         LikelihoodSplit {
             min_work: 8_000_000,

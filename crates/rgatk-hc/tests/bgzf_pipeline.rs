@@ -2,8 +2,8 @@
 //! `bgzf::io::Writer`, which wrote every `.vcf.gz` before it: the same file bytes and the same
 //! virtual positions for every item, with any number of compressors, including items that end
 //! exactly on a block boundary and an item longer than a block; a writer that fails surfaces its
-//! error and leaves no thread behind; and the VCF writer gives the same files with and without
-//! the pipeline.
+//! error, and a panic on the pipeline's threads its payload, and leaves no thread behind; and the
+//! VCF writer gives the same files with and without the pipeline.
 
 mod common;
 
@@ -434,6 +434,119 @@ fn a_failing_writer_reports_its_error() {
     assert_eq!(errors.len(), 1, "one error, from push or abort");
     assert_disk_full(&errors[0], "abort");
     assert_eq!(dropped, 3, "abort");
+}
+
+/// The payload of a panic thrown in the pipeline by [`panicking_pipeline`]: which closure threw
+/// it, and at which item's key.
+#[derive(Debug, PartialEq)]
+struct Boom(&'static str, u64);
+
+/// Where [`panicking_pipeline`]'s closures panic.
+#[derive(Clone, Copy, Debug)]
+enum PanicIn {
+    /// `encode`, on the encoder thread, at the item of this key.
+    Encode(u64),
+    /// `chunks` (the index), on the writer thread, at the item of this key.
+    Chunks(u64),
+}
+
+/// A pipeline of 2 compressors writing to a [`FailingWriter`] that never fails, whose `encode` or
+/// `chunks` panics with a [`Boom`] payload as `at` says; the writer and both closures each own an
+/// [`Owned`].
+fn panicking_pipeline(at: PanicIn, dropped: &Arc<AtomicUsize>) -> FailingPipeline {
+    let writer = FailingWriter {
+        written: 0,
+        limit: usize::MAX,
+        _owned: Owned(Arc::clone(dropped)),
+    };
+    let encoder_owns = Owned(Arc::clone(dropped));
+    let index_owns = Owned(Arc::clone(dropped));
+    Pipeline::start(
+        writer,
+        NonZeroUsize::new(2).unwrap(),
+        move |(bytes, key): (Vec<u8>, u64)| -> Result<(Vec<u8>, Option<u64>), HcError> {
+            let _ = &encoder_owns;
+            if matches!(at, PanicIn::Encode(k) if k == key) {
+                std::panic::panic_any(Boom("encode", key));
+            }
+            Ok((bytes, Some(key)))
+        },
+        Box::new(move |key: u64, _: VirtualPosition, _: VirtualPosition| {
+            let _ = &index_owns;
+            if matches!(at, PanicIn::Chunks(k) if k == key) {
+                std::panic::panic_any(Boom("chunks", key));
+            }
+            Ok(())
+        }),
+    )
+}
+
+/// How a test run of [`panicking_pipeline`] ends.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Finish,
+    Abort,
+}
+
+/// `items` lines through [`panicking_pipeline`] panicking at `at`, then `end`: the payload of the
+/// panic raised on the calling thread (by a push, or by the end), if any, and the drops of the
+/// three [`Owned`] once the pipeline is gone.
+fn run_panicking(at: PanicIn, items: u64, end: End) -> (Option<Boom>, usize) {
+    watchdog(move || {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let pipeline = panicking_pipeline(at, &dropped);
+        let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let mut pipeline = pipeline;
+            let mut rng = XorShift64::new(common::SEED);
+            for key in 0..items {
+                pipeline.push((random_line(&mut rng, 300), key))?;
+            }
+            match end {
+                End::Finish => pipeline.finish().map(drop),
+                End::Abort => pipeline.abort().map_or(Ok(()), Err),
+            }
+        }));
+        let payload = match raised {
+            Ok(outcome) => panic!("no panic raised, but {outcome:?}"),
+            Err(payload) => payload.downcast::<Boom>().ok().map(|b| *b),
+        };
+        (payload, dropped.load(Ordering::SeqCst))
+    })
+}
+
+/// A panic in `encode` (on the encoder thread) or in `chunks` (on the writer thread) is raised
+/// again on the calling thread with its payload: by a `push` or `finish` when it comes among
+/// thousands of items, by `finish` or `abort` when every item is still in the calling thread's
+/// batch at the end. Every thread has ended then: what the writer and the two closures owned is
+/// dropped.
+#[test]
+fn a_panic_in_the_pipeline_is_raised_with_its_payload() {
+    let cases = [
+        (
+            PanicIn::Encode(1_000),
+            5_000,
+            End::Finish,
+            Boom("encode", 1_000),
+        ),
+        (
+            PanicIn::Chunks(1_000),
+            5_000,
+            End::Finish,
+            Boom("chunks", 1_000),
+        ),
+        (PanicIn::Encode(10), 100, End::Finish, Boom("encode", 10)),
+        (PanicIn::Encode(10), 100, End::Abort, Boom("encode", 10)),
+        (PanicIn::Chunks(10), 100, End::Finish, Boom("chunks", 10)),
+        (PanicIn::Chunks(10), 100, End::Abort, Boom("chunks", 10)),
+    ];
+    for (at, items, end, want) in cases {
+        let (payload, dropped) = run_panicking(at, items, end);
+        assert_eq!(payload, Some(want), "{at:?}, {items} items, {end:?}");
+        assert_eq!(
+            dropped, 3,
+            "{at:?}, {items} items, {end:?}: every thread ended"
+        );
+    }
 }
 
 /// Records over two contigs, each with a genotype and INFO, about 300 KB of text.

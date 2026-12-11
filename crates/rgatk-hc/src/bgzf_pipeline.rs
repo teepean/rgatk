@@ -33,8 +33,8 @@
 //! **No path hangs.** Every wait has a counterpart that either makes progress or goes away, and a
 //! thread that goes away first records its failure, then drops its channel ends:
 //!
-//! - the caller waits for room in the encoder's input (a few batches of items): the encoder takes
-//!   them, or it has stopped and the send fails;
+//! - the caller waits for room in the encoder's input (`INPUT_MESSAGES` batches of items): the
+//!   encoder takes them, or it has stopped and the send fails;
 //! - the encoder waits for a credit before cutting a block (at most `2 x compressors + 2` blocks
 //!   are cut and not yet written), and for room in the writer's events: the writer returns a
 //!   credit with every block it writes and takes the events, or it has stopped and the waits fail;
@@ -71,10 +71,14 @@ use crate::error::HcError;
 /// DEFLATE overhead of an uncompressible block (15).
 pub const BGZF_BLOCK_DATA: usize = 65_495;
 
-/// Items the caller sends to the encoder as one message.
-const BATCH_ITEMS: usize = 256;
+/// Items the caller sends to the encoder as one message: each message may wake the encoder, and
+/// the end of each wakes the writer, so fewer, larger messages mean fewer wake-ups.
+const BATCH_ITEMS: usize = 1024;
 
-/// Messages (batches) that may wait for the encoder.
+/// Messages (batches) that may wait for the encoder: 4,096 items, so that the caller seldom
+/// waits when the encoder thread is not running for a while (on a busy machine). With 1,024
+/// items (4 batches of 256) the calling thread of a GVCF run at 32 threads on 10 cores waited for
+/// the encoder 5,663 times, 6.1 s in all; with 4,096 (16 of 256), 78 times, 0.2 s.
 const INPUT_MESSAGES: usize = 4;
 
 /// One BGZF frame holding `data` (at most [`BGZF_BLOCK_DATA`] bytes; none for empty data):
