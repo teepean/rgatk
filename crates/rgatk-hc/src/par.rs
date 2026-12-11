@@ -15,7 +15,9 @@
 //!   units of heavy regions that their owners share: a worker without a region helps with those
 //!   first;
 //! - the **calling thread** puts the results back in region order and runs the ordered stage
-//!   ([`RngTurn`]: the QD draws), then writes.
+//!   ([`RngTurn`]: the QD draws), then writes. When the next result in region order has not
+//!   come, it sleeps until that result's sender wakes it: later results wait for their turn
+//!   without waking it.
 //!
 //! [`SharedRandom`] is the one generator. The reader's draw (its [`ReaderRandom`] handle) waits
 //! until the ordered stage has finished every region handed out so far, then draws under the
@@ -36,9 +38,9 @@
 //! of regions handed out is not finished. So a slow region at the head holds back the ordered
 //! stage but not the reader and the other workers, until the results queued behind it fill the
 //! window. In VCF mode, whose results are mostly empty, the count is what bounds their memory
-//! (at the default count, about 55–70 MiB of waiting results at worst); in GVCF mode, whose
-//! results hold an item per position, the byte budget does. The output cannot depend on the
-//! window: the results are still taken in region order.
+//! (at the default count, about 55–70 MiB of waiting results when they are empty); in GVCF mode,
+//! whose results hold an item per position, the byte budget does. The output cannot depend on
+//! the window: the results are still taken in region order.
 //!
 //! No wait can block forever. The ordered stage only waits for regions already handed out, which
 //! the workers finish without needing anything else: a worker whose region shares its units
@@ -64,19 +66,26 @@
 //! - for room with the workers: until fewer than [`pool_window`] regions are with them, which
 //!   the workers finish without the reader.
 //!
+//! Once held back, the reader waits for room with a margin: a quarter of the pool free (for a
+//! region to the workers), a quarter of the count, and a quarter of the byte budget or every
+//! region handed out finished. So it then hands out regions in a run instead of one each time a
+//! region is done. The margin changes none of the above: the workers empty the pool, and the
+//! ordered stage finishes every region handed out, without the reader.
+//!
 //! The wait for room in the window and with the workers is one wait, under the generator's lock,
-//! and every change that can end it is made under that lock and notified: a region finished, a
-//! worker done with a region, the waiting bytes coming back within the budget as the ordered
-//! stage takes a result, the run stopping. When the run stops (the end, the first error in
-//! region order, a reached panic, cancellation) the generator is marked stopped, which wakes
-//! every waiting reader and lets it go on, and the queue is stopped, which drops the regions not
-//! yet taken, wakes every waiting worker and ends the claims of shared units; the reader then
-//! stops at its next region, every worker once its current region or unit is done, and every
-//! thread is joined before returning.
+//! and every change that can end it, or a draw's wait, is made under that lock: a region
+//! finished, a worker done with a region, the ordered stage taking a result, the run stopping.
+//! The reader is the only thread that waits there; it records what it waits for, and a change
+//! wakes it only when that ends the wait, not at every region a worker or the ordered stage is
+//! done with. When the run stops (the end, the first error in region order, a reached panic,
+//! cancellation) the generator is marked stopped, which wakes every waiting reader and lets it
+//! go on, and the queue is stopped, which drops the regions not yet taken, wakes every waiting
+//! worker and ends the claims of shared units; the reader then stops at its next region, every
+//! worker once its current region or unit is done, and every thread is joined before returning.
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, TryRecvError};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -85,7 +94,7 @@ use rgatk_common::panic::{catch_quietly, Caught};
 use rgatk_common::threads::Threads;
 use rgatk_java::random::JavaRandom;
 
-use crate::help::{HelpCounts, Helpers, Next, WorkQueue};
+use crate::help::{HelpCounts, Helpers, Next, QueueWaits, WorkQueue};
 use crate::regions::{AssemblyRegion, RegionRunStats, RegionSink, RunRandom};
 use crate::HcError;
 
@@ -115,6 +124,64 @@ struct RunState {
     waiting_bytes: usize,
     /// How long the reader's draws waited for the ordered stage.
     draw_wait: Duration,
+    /// What the reader waits for, if it waits and no change has woken it yet.
+    reader: ReaderWait,
+    /// How the reader waited for room.
+    room: RoomWaits,
+}
+
+impl RunState {
+    /// Whether a change just made under the lock ends the reader's wait. If so the reader is
+    /// woken (the caller notifies once the lock is released) and no longer counted as waiting,
+    /// so that the changes made before it runs again do not wake it a second time.
+    fn wakes_reader(&mut self) -> bool {
+        let wake = self.reader.ends(self);
+        if wake {
+            self.reader = ReaderWait::No;
+        }
+        wake
+    }
+}
+
+/// What the reader waits for, if anything: a change under the lock of [`SharedRandom`] wakes it
+/// only when that ends its wait.
+#[derive(Clone, Copy, Debug)]
+enum ReaderWait {
+    /// It does not wait, or a change has woken it.
+    No,
+    /// A draw: until the ordered stage has finished this many regions.
+    Draw(u64),
+    /// Room to hand out region `index`, to the workers when `pool` is set: until the window, and
+    /// the pool, have room again with a margin (`Window::resumes`, `pool_resumes`).
+    Room {
+        index: u64,
+        window: Window,
+        pool: Option<usize>,
+    },
+}
+
+impl ReaderWait {
+    /// Whether the wait ends in `state` (the run's stopping ends any wait too).
+    fn ends(self, state: &RunState) -> bool {
+        match self {
+            ReaderWait::No => false,
+            ReaderWait::Draw(at_least) => state.finished >= at_least,
+            ReaderWait::Room {
+                index,
+                window,
+                pool,
+            } => {
+                pool.is_none_or(|pool| pool_resumes(pool, state.pooled))
+                    && window.resumes(index, state)
+            }
+        }
+    }
+}
+
+/// Whether a reader held back by a full pool of `pool` regions may go on with `pooled` regions
+/// with the workers: once a quarter of the pool is free (at least one region).
+fn pool_resumes(pool: usize, pooled: usize) -> bool {
+    pooled < pool - pool / 4
 }
 
 /// The run's one generator, shared by the reader (the downsampler's draws) and the ordered
@@ -144,6 +211,8 @@ impl SharedRandom {
                 pooled: 0,
                 waiting_bytes: 0,
                 draw_wait: Duration::ZERO,
+                reader: ReaderWait::No,
+                room: RoomWaits::default(),
             }),
             mode,
             cv: Condvar::new(),
@@ -182,8 +251,10 @@ impl SharedRandom {
         if state.finished < at_least && !self.is_stopped() {
             let start = Instant::now();
             while state.finished < at_least && !self.is_stopped() {
+                state.reader = ReaderWait::Draw(at_least);
                 state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
             }
+            state.reader = ReaderWait::No;
             state.draw_wait += start.elapsed();
         }
         state
@@ -194,9 +265,15 @@ impl SharedRandom {
         self.lock().draw_wait
     }
 
+    /// How the reader has waited for room.
+    pub fn reader_room_waits(&self) -> RoomWaits {
+        self.lock().room
+    }
+
     /// Waits until region `index` may be handed out: room in `window` and, for a region to the
-    /// workers (`pool` set), fewer than `pool` regions with them. Returns the lock, or None once
-    /// the run stops.
+    /// workers (`pool` set), fewer than `pool` regions with them. Once it has to wait, it waits
+    /// until there is room with a margin (see the module documentation). Returns the lock, or
+    /// None once the run stops.
     fn wait_for_room(
         &self,
         index: u64,
@@ -204,15 +281,35 @@ impl SharedRandom {
         pool: Option<usize>,
     ) -> Option<MutexGuard<'_, RunState>> {
         let mut state = self.lock();
+        if self.is_stopped() {
+            return None;
+        }
+        let pool_full = pool.is_some_and(|pool| state.pooled >= pool);
+        if !pool_full && !window.holds_back(index, &state) {
+            return Some(state);
+        }
+        if pool_full {
+            state.room.pool += 1;
+        } else if window.count_holds_back(index, &state) {
+            state.room.count += 1;
+        } else {
+            state.room.bytes += 1;
+        }
+        let start = Instant::now();
+        let wait = ReaderWait::Room {
+            index,
+            window,
+            pool,
+        };
         loop {
-            if self.is_stopped() {
-                return None;
-            }
-            let pool_full = pool.is_some_and(|pool| state.pooled >= pool);
-            if !pool_full && !window.holds_back(index, &state) {
-                return Some(state);
-            }
+            state.reader = wait;
             state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
+            let stopped = self.is_stopped();
+            if stopped || wait.ends(&state) {
+                state.reader = ReaderWait::No;
+                state.room.time += start.elapsed();
+                return (!stopped).then_some(state);
+            }
         }
     }
 
@@ -249,28 +346,31 @@ impl SharedRandom {
         let mut state = self.lock();
         state.pooled -= 1;
         state.waiting_bytes += bytes;
-        drop(state);
-        self.cv.notify_all();
+        self.notify_if(state.wakes_reader(), state);
     }
 
-    /// The ordered stage takes a result of `bytes`: it no longer waits. Wakes the reader when
-    /// that brings the waiting bytes back within `budget`: the only wait a take can end.
-    fn take(&self, bytes: usize, budget: usize) {
+    /// The ordered stage takes a result of `bytes`: it no longer waits. Wakes the reader if that
+    /// ends its wait for room. (The budget is the one of the window the reader waits on, which
+    /// is `_budget` in a run.)
+    fn take(&self, bytes: usize, _budget: usize) {
         let mut state = self.lock();
-        let was_over = state.waiting_bytes > budget;
         state.waiting_bytes -= bytes;
-        let back_within = was_over && state.waiting_bytes <= budget;
-        drop(state);
-        if back_within {
-            self.cv.notify_all();
-        }
+        self.notify_if(state.wakes_reader(), state);
     }
 
-    /// Marks region `region` finished and wakes a waiting draw.
+    /// Marks region `region` finished and wakes the reader if that ends its wait (for a draw, or
+    /// for room).
     fn finish(&self, mut state: MutexGuard<'_, RunState>, region: u64) {
         state.finished = state.finished.max(region + 1);
+        self.notify_if(state.wakes_reader(), state);
+    }
+
+    /// Releases the lock, then wakes the reader if `wake`.
+    fn notify_if(&self, wake: bool, state: MutexGuard<'_, RunState>) {
         drop(state);
-        self.cv.notify_all();
+        if wake {
+            self.cv.notify_all();
+        }
     }
 
     /// Stops the run: a waiting draw wakes and no draw waits again.
@@ -368,6 +468,37 @@ pub struct PoolStats {
     /// How long the reader's downsampler draws waited for the ordered stage (always zero in
     /// [`RngMode::ReaderOnly`]).
     pub reader_wait: Duration,
+    /// How the threads waited for each other.
+    pub waits: Waits,
+}
+
+/// How the threads of a [`run_ordered`] run waited for each other (`RGATK_HC_STATS`), beyond
+/// the reader's draws: each wait puts a thread to sleep until another wakes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// The workers, for work.
+    pub workers: QueueWaits,
+    /// The reader, for room in the window or with the workers.
+    pub room: RoomWaits,
+    /// The calling thread, for the next result in region order: the times it slept for it (woken
+    /// by that result's sender, not by later ones, or after 50 ms to look at the cancel flag).
+    pub ordered: u64,
+    /// The time the calling thread slept for results in all.
+    pub ordered_time: Duration,
+}
+
+/// How the reader of a [`run_ordered`] run waited for room before handing out a region
+/// (`RGATK_HC_STATS`), by what held it back first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomWaits {
+    /// The pool was full ([`pool_window`] regions with the workers).
+    pub pool: u64,
+    /// The window's count of regions handed out and not finished was reached.
+    pub count: u64,
+    /// The waiting results were over the window's byte budget.
+    pub bytes: u64,
+    /// The time the reader waited in all.
+    pub time: Duration,
 }
 
 /// Why [`run_ordered`] stopped early: an error, or the panic of the region whose turn came.
@@ -410,6 +541,77 @@ impl<R: ResultBytes> Waiting<R> {
     }
 }
 
+/// Wakes the calling thread of [`run_ordered`] when the result it sleeps for, the next in region
+/// order, is sent, and not for the results of later regions: those wait in its pending map until
+/// their turn, and each would otherwise wake it to find the next one still missing.
+///
+/// The results still go through the channel; a sender calls [`Head::sent`] after each send. The
+/// calling thread, before it sleeps, says which index it waits for, then looks at the channel
+/// once more; a sender looks at that index after its send. Both look after a sequentially
+/// consistent fence, so at least one sees the other's write: the calling thread finds the result
+/// in the channel and does not sleep, or the sender of that index wakes it. It also wakes after
+/// [`CANCEL_POLL`] at the latest, to look at the cancel flag.
+struct Head {
+    /// The index the calling thread sleeps for, or [`Head::NONE`].
+    waits_for: AtomicU64,
+    /// Set by the sender of that index; the calling thread clears it.
+    woken: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Head {
+    const NONE: u64 = u64::MAX;
+
+    fn new() -> Self {
+        Head {
+            waits_for: AtomicU64::new(Head::NONE),
+            woken: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn woken(&self) -> MutexGuard<'_, bool> {
+        self.woken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// After the result at `index` was sent: wakes the calling thread if it sleeps for it.
+    fn sent(&self, index: u64) {
+        fence(Ordering::SeqCst);
+        if self.waits_for.load(Ordering::SeqCst) == index {
+            *self.woken() = true;
+            self.cv.notify_one();
+        }
+    }
+
+    /// The calling thread will sleep for the result at `index`; it then looks at the channel
+    /// once more before [`Head::sleep`] (see [`Head`]).
+    fn announce(&self, index: u64) {
+        self.waits_for.store(index, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+    }
+
+    /// The calling thread no longer sleeps for a result.
+    fn withdraw(&self) {
+        self.waits_for.store(Head::NONE, Ordering::SeqCst);
+    }
+
+    /// Sleeps until the sender of the announced index wakes this thread, or `timeout` passes;
+    /// then withdraws.
+    fn sleep(&self, timeout: Duration) {
+        let mut woken = self.woken();
+        if !*woken {
+            woken = self
+                .cv
+                .wait_timeout(woken, timeout)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *woken = false;
+        drop(woken);
+        self.withdraw();
+    }
+}
+
 /// The most regions with the workers (queued or being worked on): `max(64, 32 × threads)`.
 /// These are the regions holding their reads (shared with their neighbours); a worker drops
 /// them when it is done, so this bounds the reads in flight to a few hundred regions' worth (tens
@@ -445,8 +647,10 @@ pub trait ResultBytes {
 ///
 /// So the budget is soft: a result is never refused, whatever its size, and the reader waits for
 /// bytes only while some region it handed out is not finished, that is while something is
-/// waiting to be taken. The output does not depend on the window: the ordered stage still takes
-/// the results in region order.
+/// waiting to be taken. Once it waits, it goes on when the window has room with a margin: fewer
+/// than three quarters of `max_regions` handed out and not finished, and the waiting bytes within
+/// three quarters of `result_bytes` (or no region handed out unfinished). The output does not
+/// depend on the window: the ordered stage still takes the results in region order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
     /// The budget for the results produced and not yet taken by the ordered stage, as their
@@ -458,7 +662,9 @@ pub struct Window {
     /// included: 524,288 by default, about 8 times the fixed window this replaced (roughly 5
     /// minutes of deep-data work behind a slow region). It is what bounds the waiting results in
     /// VCF mode, which are mostly empty (each weighed at 168 bytes, its slot included, so 512 MiB
-    /// would be over 3 million of them): about 55–70 MiB of them at worst. Taken as 1 when 0.
+    /// would be over 3 million of them): about 55–70 MiB of them when they are all empty, more
+    /// for the few that hold records or the realigned reads of a deferred call. Taken as 1 when
+    /// 0.
     pub max_regions: u64,
 }
 
@@ -475,8 +681,23 @@ impl Window {
     /// Whether the reader must wait before handing out region `index`, in the run's `state`.
     fn holds_back(&self, index: u64, state: &RunState) -> bool {
         let unfinished = index.saturating_sub(state.finished);
-        unfinished >= self.max_regions.max(1)
+        self.count_holds_back(index, state)
             || (state.waiting_bytes > self.result_bytes && unfinished > 0)
+    }
+
+    /// Whether the count holds the reader back before handing out region `index`.
+    fn count_holds_back(&self, index: u64, state: &RunState) -> bool {
+        index.saturating_sub(state.finished) >= self.max_regions.max(1)
+    }
+
+    /// Whether a reader held back before handing out region `index` may go on in `state`: the
+    /// window has room with a margin of a quarter of each limit (see [`Window`]). Room with the
+    /// margin is room: `holds_back` is false then.
+    fn resumes(&self, index: u64, state: &RunState) -> bool {
+        let unfinished = index.saturating_sub(state.finished);
+        let cap = self.max_regions.max(1);
+        unfinished < cap - cap / 4
+            && (unfinished == 0 || state.waiting_bytes <= self.result_bytes - self.result_bytes / 4)
     }
 }
 
@@ -524,7 +745,11 @@ where
     let shared = &shared;
     let queue = Jobs::new();
     let queue = &queue;
+    let head = Head::new();
+    let head = &head;
     let work = &work;
+    // The calling thread's waits for results: how many, and how long in all.
+    let (mut ordered_waits, mut ordered_wait) = (0u64, Duration::ZERO);
     let result = std::thread::scope(|scope| {
         let (done_tx, done_rx) = mpsc::channel::<(u64, Slot<R>)>();
         // Declared last, dropped first: stops the generator and the queue before anything else
@@ -551,6 +776,7 @@ where
                         reader_done
                             .send((index, Slot::Bypassed(r)))
                             .map_err(|_| HcError::Interrupted)?;
+                        head.sent(index);
                         handed_out.set(index + 1);
                         return Ok(());
                     }
@@ -574,20 +800,26 @@ where
                 Ok(end) => Slot::End(end),
                 Err(panic) => Slot::Panicked(panic),
             };
-            let _ = reader_done.send((handed_out.get(), slot));
+            if reader_done.send((handed_out.get(), slot)).is_ok() {
+                head.sent(handed_out.get());
+            }
         });
         for _ in 0..threads.get() {
             let done_tx = done_tx.clone();
             scope.spawn(move || {
                 let helpers = queue.helpers();
-                while let Some(next) = queue.next() {
+                // Whether the worker comes back from a region (not from helping).
+                let mut job_done = false;
+                while let Some(next) = queue.next(job_done) {
                     let (index, region) = match next {
                         Next::Help(task) => {
                             queue.help(&*task);
+                            job_done = false;
                             continue;
                         }
                         Next::Job(job) => job,
                     };
+                    job_done = true;
                     // A panic is handed on as the region's outcome: raised if its turn comes,
                     // dropped if the run stops before.
                     let slot = match catch_quietly(|| work(&region, &helpers).map(Waiting::new)) {
@@ -600,11 +832,11 @@ where
                         _ => 0,
                     };
                     drop(region);
-                    queue.job_done();
                     shared.leave_pool(bytes);
                     if done_tx.send((index, slot)).is_err() {
                         break;
                     }
+                    head.sent(index);
                 }
             });
         }
@@ -612,37 +844,64 @@ where
 
         let mut pending: BTreeMap<u64, Slot<R>> = BTreeMap::new();
         let mut next = 0u64;
+        // The reader always sends its end before it finishes, and every region before it is sent
+        // by a worker first: not reached.
+        let disconnected = || {
+            Err(Stop::Error(HcError::Internal(
+                "the region reader ended without sending its end".into(),
+            )))
+        };
         let result = 'run: loop {
             if cancel.is_cancelled() {
                 break 'run Err(Stop::Error(HcError::Interrupted));
             }
-            match done_rx.recv_timeout(CANCEL_POLL) {
-                Ok((index, slot)) => {
-                    pending.insert(index, slot);
-                    while let Some(slot) = pending.remove(&next) {
-                        match slot {
-                            Slot::Done(Ok(w)) | Slot::Bypassed(w) => {
-                                shared.take(w.bytes, window.result_bytes);
-                                if let Err(e) = ordered(w.result, shared.turn(next)) {
-                                    break 'run Err(Stop::Error(e));
-                                }
-                                next += 1;
-                            }
-                            Slot::Done(Err(e)) => break 'run Err(Stop::Error(e)),
-                            Slot::Panicked(panic) => break 'run Err(Stop::Panic(panic)),
-                            Slot::End(end) => break 'run end.map_err(Stop::Error),
-                        }
+            // Every result sent so far, to the pending map.
+            let gone = loop {
+                match done_rx.try_recv() {
+                    Ok((index, slot)) => {
+                        pending.insert(index, slot);
                     }
+                    Err(TryRecvError::Empty) => break false,
+                    Err(TryRecvError::Disconnected) => break true,
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                // The reader always sends its end before it finishes, and every region before
-                // it is sent by a worker first: not reached.
-                Err(RecvTimeoutError::Disconnected) => {
-                    break 'run Err(Stop::Error(HcError::Internal(
-                        "the region reader ended without sending its end".into(),
-                    )));
+            };
+            if let Some(slot) = pending.remove(&next) {
+                match slot {
+                    Slot::Done(Ok(w)) | Slot::Bypassed(w) => {
+                        shared.take(w.bytes, window.result_bytes);
+                        if let Err(e) = ordered(w.result, shared.turn(next)) {
+                            break 'run Err(Stop::Error(e));
+                        }
+                        next += 1;
+                    }
+                    Slot::Done(Err(e)) => break 'run Err(Stop::Error(e)),
+                    Slot::Panicked(panic) => break 'run Err(Stop::Panic(panic)),
+                    Slot::End(end) => break 'run end.map_err(Stop::Error),
                 }
+                continue;
             }
+            if gone {
+                break 'run disconnected();
+            }
+            // The next result has not come: sleep until its sender wakes this thread (see
+            // `Head`), unless a result came meanwhile.
+            head.announce(next);
+            match done_rx.try_recv() {
+                Ok((index, slot)) => {
+                    head.withdraw();
+                    pending.insert(index, slot);
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    head.withdraw();
+                    break 'run disconnected();
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            let start = Instant::now();
+            head.sleep(CANCEL_POLL);
+            ordered_waits += 1;
+            ordered_wait += start.elapsed();
         };
         // Stops the reader (no waits, no takers for its regions; it ends at its next region) and
         // the workers (the regions not taken are dropped, no more units are claimed, a waiting
@@ -657,6 +916,12 @@ where
     let pool = PoolStats {
         helpers: queue.counts(),
         reader_wait: shared.reader_draw_wait(),
+        waits: Waits {
+            workers: queue.waits(),
+            room: shared.reader_room_waits(),
+            ordered: ordered_waits,
+            ordered_time: ordered_wait,
+        },
     };
     match result {
         Ok(stats) => {
@@ -1116,5 +1381,199 @@ mod tests {
             "{most} regions handed out while region 0 was held (at most {bound})"
         );
         assert_eq!(seen, (0..REGIONS).collect::<Vec<_>>());
+    }
+
+    /// `enter` (a reader's wait for room) is still waiting after `not_enough` has run, and gets
+    /// in once `enough` has run too.
+    fn held_until(
+        enter: impl FnOnce() -> bool + Send,
+        not_enough: impl FnOnce(),
+        enough: impl FnOnce(),
+    ) {
+        let entered = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let ok = enter();
+                entered.store(true, Ordering::SeqCst);
+                ok
+            });
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(!entered.load(Ordering::SeqCst), "did not wait");
+            not_enough();
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(
+                !entered.load(Ordering::SeqCst),
+                "went on without the margin"
+            );
+            enough();
+            assert!(reader.join().unwrap(), "did not get in");
+        });
+    }
+
+    /// Once held back, the reader goes on only when the limit that held it has a quarter free:
+    /// the pool of 8 when 3 regions have left it (5 with the workers), the byte budget of 100
+    /// when the waiting bytes are down to 75, the count of 4 when 2 regions are finished (2
+    /// unfinished). Each wait is counted by what held the reader back.
+    #[test]
+    fn a_held_back_reader_goes_on_with_a_margin() {
+        watched(|| {
+            let roomy = Window::default();
+            let shared = SharedRandom::new(JavaRandom::new(7));
+            for i in 0..8 {
+                assert!(shared.enter_pool(8, i, roomy));
+            }
+            held_until(
+                || shared.enter_pool(8, 8, roomy),
+                || {
+                    shared.leave_pool(0);
+                    shared.leave_pool(0);
+                },
+                || shared.leave_pool(0),
+            );
+            assert_eq!(counts(&shared), (6, 0));
+            let waits = shared.reader_room_waits();
+            assert_eq!((waits.pool, waits.count, waits.bytes), (1, 0, 0));
+            assert!(waits.time >= Duration::from_millis(60), "{:?}", waits.time);
+
+            let bytes = Window {
+                result_bytes: 100,
+                max_regions: 1 << 22,
+            };
+            let shared = SharedRandom::new(JavaRandom::new(7));
+            assert!(shared.enter_pool(8, 0, bytes));
+            shared.leave_pool(150);
+            held_until(
+                || shared.enter_pool(8, 1, bytes),
+                || shared.take(60, bytes.result_bytes),
+                || shared.take(20, bytes.result_bytes),
+            );
+            assert_eq!(counts(&shared), (1, 70));
+            let waits = shared.reader_room_waits();
+            assert_eq!((waits.pool, waits.count, waits.bytes), (0, 0, 1));
+
+            let count = Window {
+                result_bytes: 1 << 20,
+                max_regions: 4,
+            };
+            let shared = SharedRandom::new(JavaRandom::new(7));
+            for i in 0..4 {
+                assert!(shared.enter_pool(8, i, count));
+            }
+            held_until(
+                || shared.enter_pool(8, 4, count),
+                || drop(shared.turn(0)),
+                || drop(shared.turn(1)),
+            );
+            let waits = shared.reader_room_waits();
+            assert_eq!((waits.pool, waits.count, waits.bytes), (0, 1, 0));
+        });
+    }
+
+    /// Runs of tiny regions on many workers, the reader slower than the workers (so that they
+    /// sleep and are woken all the time), with every fifth region bypassing them: every result
+    /// comes, in order, and the statistics count the workers' sleeps, of which the idle wake-ups
+    /// are a part, and the calling thread's waits for results.
+    #[test]
+    fn tiny_regions_on_many_workers_keep_the_order() {
+        const REGIONS: u64 = 20_000;
+        for threads in [3, 16, 32] {
+            let (seen, stats) = watched(move || {
+                let mut seen = Vec::with_capacity(REGIONS as usize);
+                let (_, _, stats) = run_ordered(
+                    Threads::new(threads).unwrap(),
+                    &CancelFlag::new(),
+                    JavaRandom::new(1),
+                    RngMode::ReaderOnly,
+                    Window::default(),
+                    |_, sink| {
+                        for i in 0..REGIONS {
+                            sink(region(i), i)?;
+                            // A few microseconds of reading.
+                            let start = Instant::now();
+                            while start.elapsed() < Duration::from_micros(3) {
+                                std::hint::spin_loop();
+                            }
+                        }
+                        Ok(RegionRunStats::default())
+                    },
+                    |r: &AssemblyRegion| {
+                        let i = index_of(r);
+                        i.is_multiple_of(5)
+                            .then_some(Weighed { index: i, bytes: 0 })
+                    },
+                    |r: &AssemblyRegion, _: &Helpers<'_>| {
+                        Ok(Weighed {
+                            index: index_of(r),
+                            bytes: 0,
+                        })
+                    },
+                    |w, turn| {
+                        drop(turn);
+                        seen.push(w.index);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                (seen, stats)
+            });
+            assert_eq!(seen, (0..REGIONS).collect::<Vec<_>>(), "{threads} threads");
+            let workers = stats.waits.workers;
+            assert!(workers.sleeps > 0, "{threads} threads: {workers:?}");
+            assert!(
+                workers.idle_wakeups <= workers.sleeps,
+                "{threads} threads: {workers:?}"
+            );
+            assert!(
+                stats.waits.ordered > 0,
+                "{threads} threads: {:?}",
+                stats.waits
+            );
+        }
+    }
+
+    /// While region 0 takes 300 ms, the 1,999 regions after it finish and wait for their turn:
+    /// the calling thread sleeps for region 0's result and is not woken by theirs (it wakes at
+    /// most every 50 ms, to look at the cancel flag). Every result still comes, in order.
+    #[test]
+    fn later_results_do_not_wake_the_calling_thread() {
+        const REGIONS: u64 = 2_000;
+        let (seen, stats) = watched(|| {
+            let mut seen = Vec::with_capacity(REGIONS as usize);
+            let (_, _, stats) = run_ordered(
+                Threads::new(4).unwrap(),
+                &CancelFlag::new(),
+                JavaRandom::new(1),
+                RngMode::ReaderOnly,
+                Window::default(),
+                |_, sink| {
+                    for i in 0..REGIONS {
+                        sink(region(i), i)?;
+                    }
+                    Ok(RegionRunStats::default())
+                },
+                |_| None,
+                |r: &AssemblyRegion, _: &Helpers<'_>| {
+                    let i = index_of(r);
+                    if i == 0 {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    Ok(Weighed { index: i, bytes: 0 })
+                },
+                |w, turn| {
+                    drop(turn);
+                    seen.push(w.index);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            (seen, stats)
+        });
+        assert_eq!(seen, (0..REGIONS).collect::<Vec<_>>());
+        let ordered = stats.waits.ordered;
+        assert!(
+            (1..=60).contains(&ordered),
+            "{ordered} sleeps for 2,000 results"
+        );
+        assert!(stats.waits.ordered_time >= Duration::from_millis(250));
     }
 }

@@ -23,7 +23,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 
 use noodles::bgzf::{self, VirtualPosition};
 use noodles::core::Position;
@@ -594,8 +594,17 @@ enum Sink {
         indexer: Arc<Mutex<tabix::index::Indexer>>,
         /// As for [`Sink::Bgzf`].
         index: Option<(PathBuf, NamedTempFile)>,
+        /// The records the encoder is done with, handed back to be dropped on the calling
+        /// thread, which made them ([`record_pipeline`]).
+        spent: Spent,
     },
 }
+
+/// The records the writer pipeline's encoder is done with, in batches of [`SPENT_BATCH`].
+type Spent = mpsc::Receiver<Vec<VariantContext>>;
+
+/// How many records the encoder hands back at a time.
+const SPENT_BATCH: usize = 256;
 
 /// A record for the writer pipeline, checked against the header on the calling thread, with its
 /// span as the index takes it.
@@ -618,20 +627,38 @@ type RecordPipeline = Pipeline<QueuedRecord, IndexKey, File, AddToIndex>;
 /// The writer pipeline for BGZF output with `header` to `file`, on `compressors` compressor
 /// threads: its encoder thread writes each record's text ([`encode_record`]), its writer thread
 /// adds each record to `indexer`, as [`VcfWriter::write`] does on the calling thread.
+///
+/// The encoder hands the records back once encoded ([`Spent`]), for the calling thread to drop:
+/// a record's memory goes back to the allocator on the thread that allocated it, as it did when
+/// the calling thread wrote the records itself. Freed on the encoder thread instead, every block
+/// of every record would cross threads (7 per GVCF block record), and allocators serve such frees
+/// more slowly than their own thread's: glibc's malloc (Linux) returns a block that the freeing
+/// thread's small cache cannot hold to the allocating thread's arena, under that arena's lock
+/// for all but the smallest blocks, while the calling thread, which makes a GVCF's block records
+/// one after another and no longer frees them, allocates them all through the same arena.
 fn record_pipeline(
     file: File,
     compressors: NonZeroUsize,
     header: &VcfHeader,
     indexer: &Arc<Mutex<tabix::index::Indexer>>,
-) -> RecordPipeline {
+) -> (RecordPipeline, Spent) {
     let names = header.contigs.clone();
+    let (spent_tx, spent_rx) = mpsc::channel();
+    let mut spent = Vec::with_capacity(SPENT_BATCH);
     let encode = move |r: QueuedRecord| {
         let name = names.get(r.vc.contig).ok_or_else(|| {
             HcError::Internal(format!("contig index {} not in the header", r.vc.contig))
         })?;
         let mut line = encode_record(&r.vc, name)?;
         line.push('\n');
-        Ok((line.into_bytes(), Some((r.vc.contig, r.start, r.end))))
+        let key = (r.vc.contig, r.start, r.end);
+        spent.push(r.vc);
+        if spent.len() >= SPENT_BATCH {
+            let records = std::mem::replace(&mut spent, Vec::with_capacity(SPENT_BATCH));
+            // Fails only once the writer is gone (aborted): they are dropped here then.
+            let _ = spent_tx.send(records);
+        }
+        Ok((line.into_bytes(), Some(key)))
     };
     let names = header.contigs.clone();
     let indexer = Arc::clone(indexer);
@@ -644,7 +671,7 @@ fn record_pipeline(
             .unwrap_or_else(PoisonError::into_inner)
             .add_record(name, start, end, Chunk::new(from, to))
     });
-    Pipeline::start(file, compressors, encode, add)
+    (Pipeline::start(file, compressors, encode, add), spent_rx)
 }
 
 /// The tabix indexer of a VCF.
@@ -800,7 +827,8 @@ impl VcfWriter {
             }
             (OutputKind::Bgzf, Some(compressors)) => {
                 let indexer = Arc::new(Mutex::new(vcf_indexer()));
-                let mut pipeline = Box::new(record_pipeline(file, compressors, &header, &indexer));
+                let (pipeline, spent) = record_pipeline(file, compressors, &header, &indexer);
+                let mut pipeline = Box::new(pipeline);
                 pipeline
                     .push_bytes(text.into_bytes())
                     .map_err(|e| at_path(e, path))?;
@@ -808,6 +836,7 @@ impl VcfWriter {
                     pipeline,
                     indexer,
                     index: index_files(path, create_index)?,
+                    spent,
                 }
             }
             (OutputKind::Vcf, _) => {
@@ -842,9 +871,16 @@ impl VcfWriter {
     /// there (an allele the record lacks, an I/O error, the indexer's) is returned by a later
     /// write, by [`VcfWriter::finish`] or by [`VcfWriter::abort`].
     pub fn write_owned(&mut self, vc: VariantContext) -> Result<(), HcError> {
-        let Sink::Pipeline { pipeline, .. } = &mut self.sink else {
+        let Sink::Pipeline {
+            pipeline, spent, ..
+        } = &mut self.sink
+        else {
             return self.write_now(&vc);
         };
+        // The records encoded so far are dropped here, where they were made.
+        while let Ok(records) = spent.try_recv() {
+            drop(records);
+        }
         let name = checked_name(&self.header, &vc)?;
         let (start, end) = match (indexable(vc.start), indexable(vc.end)) {
             (Ok(start), Ok(end)) => (start, end),
@@ -922,6 +958,7 @@ impl VcfWriter {
                 pipeline,
                 indexer,
                 index,
+                ..
             } => {
                 // The file is complete and every record indexed once the threads are joined.
                 drop((*pipeline).finish().map_err(|e| at_path(e, &path))?);
@@ -1071,5 +1108,50 @@ impl RecordOutput {
     /// run's error.
     pub fn abort(self) -> Option<HcError> {
         self.writer.abort()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::variant::{Allele, Genotype};
+
+    /// The writer pipeline's encoder hands the records back to be dropped by the calling thread,
+    /// in order, in batches of [`SPENT_BATCH`]; the records of a last, partial batch are dropped
+    /// with the encoder.
+    #[test]
+    fn the_encoder_hands_the_records_back() {
+        let dict = vec![("c1".to_owned(), 1_000_000)];
+        let header = VcfHeader::haplotype_caller(&dict, "s1", "", "");
+        let dir = tempfile::tempdir().unwrap();
+        let file = File::create(dir.path().join("o.vcf.gz")).unwrap();
+        let indexer = Arc::new(Mutex::new(vcf_indexer()));
+        let one = NonZeroUsize::new(1).unwrap();
+        let (mut pipeline, spent) = record_pipeline(file, one, &header, &indexer);
+        let records = 2 * SPENT_BATCH as i32 + 10;
+        for pos in 1..=records {
+            let alleles = vec![
+                Allele::create(b"A", true).unwrap(),
+                Allele::create(b"G", false).unwrap(),
+            ];
+            let mut vc = VariantContext::new(0, pos, pos, alleles).unwrap();
+            vc.genotype = Some(Genotype {
+                alleles: vec![Some(0), Some(1)],
+                ..Genotype::default()
+            });
+            let at = indexable(pos).unwrap();
+            let queued = QueuedRecord {
+                vc,
+                start: at,
+                end: at,
+            };
+            pipeline.push(queued).unwrap();
+        }
+        let (_file, _index) = pipeline.finish().unwrap();
+        let batches: Vec<Vec<VariantContext>> = spent.try_iter().collect();
+        let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [SPENT_BATCH, SPENT_BATCH]);
+        let starts: Vec<i32> = batches.iter().flatten().map(|vc| vc.start).collect();
+        assert_eq!(starts, (1..=2 * SPENT_BATCH as i32).collect::<Vec<_>>());
     }
 }

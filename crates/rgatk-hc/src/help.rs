@@ -1,6 +1,6 @@
 //! Idle workers helping with a heavy region.
 //!
-//! The workers of [`crate::par::run_ordered`] take their work from one [`WorkQueue`]: region jobs,
+//! The workers of [`crate::par::run_ordered`] take their work from one `WorkQueue`: region jobs,
 //! which the reader hands out, and help tasks, which a worker publishes for the region it is
 //! working on ([`run_chunks`]). A task is a number of units, each a pure function of its index;
 //! whoever claims a unit runs it and keeps its outcome (its result or its panic) in the unit's
@@ -12,7 +12,7 @@
 //! - The **owner** (the worker whose region calls [`run_chunks`]) publishes the task, then claims
 //!   and runs unclaimed units itself until none is left or the run stops. It withdraws the task,
 //!   closes it to claims, and waits only for the units a helper has already claimed.
-//! - A **helper** is a worker without a region: [`WorkQueue::next`] gives it help units before
+//! - A **helper** is a worker without a region: `WorkQueue::next` gives it help units before
 //!   region jobs, and it claims and runs units of the oldest task until none is left or the run
 //!   stops, then goes back to the queue.
 //! - Claims go in unit order (one atomic counter per task), so the units claimed are always a
@@ -20,15 +20,21 @@
 //! - An idle worker waits on the queue's one condition variable for a help unit, a region job, or
 //!   its end: the run stopped, or the queue closed (the reader is done) with no job left and no
 //!   region running. So a heavy region at the end of the run still gets helpers. Every change to
-//!   these is made under the queue's lock and notified: a job wakes one worker, anything else
-//!   wakes them all.
+//!   these is made under the queue's lock and notified: a job wakes one idle worker, unless as
+//!   many workers are already woken as jobs wait (a woken worker takes a job when it runs, if one
+//!   is left); anything else wakes them all.
 //!
 //! Why it cannot deadlock: a helper running a unit waits for nothing (a unit is a computation),
 //! and a helper that finds no unit left goes back to the queue, so it never waits for an owner.
 //! An owner never waits for a unit nobody has started: every unclaimed unit is one it runs
 //! itself. The units it waits for are being run by helpers, which finish them without waiting.
 //! An owner never helps another task while it waits. So every region a worker takes finishes, as
-//! [`crate::par`]'s argument needs. When the run stops ([`WorkQueue::stop`]), the jobs not taken
+//! [`crate::par`]'s argument needs. Nor does a job wait for a worker while one sleeps: a job is
+//! queued without waking a worker only when as many woken workers are on their way as jobs wait,
+//! or every sleeping worker is woken already; a woken worker takes a job when it runs if one is
+//! left, and wakes another in its place if it helps instead. (The count of woken workers may be
+//! too low, never too high: every worker that wakes, for whatever reason, takes one off it.) When
+//! the run stops (`WorkQueue::stop`), the jobs not taken
 //! are dropped, every idle worker wakes and ends, and owners and helpers claim no more units: an
 //! owner then waits for at most the one unit each helper is running.
 
@@ -249,8 +255,18 @@ where
 pub(crate) enum Next<J> {
     /// A task with units to claim: run them with [`WorkQueue::help`].
     Help(Arc<dyn Task>),
-    /// A region job; [`WorkQueue::job_done`] once its region is done.
+    /// A region job; the worker's next [`WorkQueue::next`] says when its region is done.
     Job(J),
+}
+
+/// How the workers waited on a run's queue (`RGATK_HC_STATS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueueWaits {
+    /// The times a worker went to sleep for want of work.
+    pub sleeps: u64,
+    /// Of those, the times a worker went back to sleep at once: it was woken, and found nothing
+    /// to do (a worker coming back from its region, or one woken before it, had taken the job).
+    pub idle_wakeups: u64,
 }
 
 /// What the helpers did in a run.
@@ -287,6 +303,29 @@ struct QueueState<J> {
     closed: bool,
     /// Workers running a region job.
     running: usize,
+    /// Workers waiting on the condition variable.
+    idle: usize,
+    /// Of those, the ones woken (notified, not yet running again): each will take a job if one
+    /// is left when it runs.
+    woken: usize,
+    waits: QueueWaits,
+}
+
+impl<J> QueueState<J> {
+    /// Whether to wake one more idle worker for the jobs: only when fewer workers are woken
+    /// than jobs wait, and some idle worker is not woken yet. Counts it as woken. A job pushed
+    /// while a woken worker is still on its way would otherwise wake a second worker, which then
+    /// finds nothing (the first, or a worker coming back from its region, takes the job).
+    fn wake_for_jobs(&mut self) -> bool {
+        let wake = self.woken < self.jobs.len() && self.idle > self.woken;
+        self.woken += wake as usize;
+        wake
+    }
+
+    /// Every idle worker is about to be woken ([`Condvar::notify_all`]).
+    fn wake_all(&mut self) {
+        self.woken = self.idle;
+    }
 }
 
 impl<J: Send> WorkQueue<J> {
@@ -297,6 +336,9 @@ impl<J: Send> WorkQueue<J> {
                 tasks: VecDeque::new(),
                 closed: false,
                 running: 0,
+                idle: 0,
+                woken: 0,
+                waits: QueueWaits::default(),
             }),
             cv: Condvar::new(),
             stopped: AtomicBool::new(false),
@@ -321,15 +363,19 @@ impl<J: Send> WorkQueue<J> {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    /// Hands `job` to the workers, waking one; false (the job dropped) once the run has stopped.
+    /// Hands `job` to the workers, waking an idle one unless one is woken for it already (see
+    /// [`QueueState::wake_for_jobs`]); false (the job dropped) once the run has stopped.
     pub(crate) fn push(&self, job: J) -> bool {
         let mut state = self.lock();
         if self.is_stopped() {
             return false;
         }
         state.jobs.push_back(job);
+        let wake = state.wake_for_jobs();
         drop(state);
-        self.cv.notify_one();
+        if wake {
+            self.cv.notify_one();
+        }
         true
     }
 
@@ -337,6 +383,7 @@ impl<J: Send> WorkQueue<J> {
     pub(crate) fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        state.wake_all();
         drop(state);
         self.cv.notify_all();
     }
@@ -349,17 +396,23 @@ impl<J: Send> WorkQueue<J> {
         state.closed = true;
         let jobs = std::mem::take(&mut state.jobs);
         state.tasks.clear();
+        state.wake_all();
         drop(state);
         self.cv.notify_all();
         drop(jobs);
     }
 
     /// A worker's next work, waiting for some: units of the oldest task with units left first,
-    /// then the oldest job (counted as running until [`WorkQueue::job_done`]). None when the
-    /// worker ends: the run stopped, or the queue is closed with no job left and no region
-    /// running.
-    pub(crate) fn next(&self) -> Option<Next<J>> {
+    /// then the oldest job (counted as running until the worker asks again with `job_done`
+    /// set: done with that job's region). None when the worker ends: the run stopped, or the
+    /// queue is closed with no job left and no region running (the last worker to see it wakes
+    /// the others, which end too).
+    pub(crate) fn next(&self, job_done: bool) -> Option<Next<J>> {
         let mut state = self.lock();
+        if job_done {
+            state.running -= 1;
+        }
+        let mut woke = false;
         loop {
             if self.is_stopped() {
                 return None;
@@ -367,8 +420,10 @@ impl<J: Send> WorkQueue<J> {
             while let Some(task) = state.tasks.front() {
                 if task.has_unclaimed() {
                     let task = Arc::clone(task);
-                    if !state.jobs.is_empty() {
-                        // A worker woken for a job may be this one: pass the wake-up on.
+                    // A worker woken for a job may be this one: pass the wake-up on.
+                    let wake = state.wake_for_jobs();
+                    drop(state);
+                    if wake {
                         self.cv.notify_one();
                     }
                     return Some(Next::Help(task));
@@ -380,21 +435,21 @@ impl<J: Send> WorkQueue<J> {
                 return Some(Next::Job(job));
             }
             if state.closed && state.running == 0 {
+                let others = state.idle > state.woken;
+                state.wake_all();
+                drop(state);
+                if others {
+                    self.cv.notify_all();
+                }
                 return None;
             }
+            state.waits.sleeps += 1;
+            state.waits.idle_wakeups += woke as u64;
+            state.idle += 1;
             state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    /// A worker is done with a job's region; the last one of a closed queue ends the waiting
-    /// workers.
-    pub(crate) fn job_done(&self) {
-        let mut state = self.lock();
-        state.running -= 1;
-        let end = state.closed && state.running == 0 && state.jobs.is_empty();
-        drop(state);
-        if end {
-            self.cv.notify_all();
+            state.idle -= 1;
+            state.woken = state.woken.saturating_sub(1);
+            woke = true;
         }
     }
 
@@ -403,6 +458,11 @@ impl<J: Send> WorkQueue<J> {
         while !self.is_stopped() && task.run_next() {
             self.units_by_helpers.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// How the workers waited so far.
+    pub(crate) fn waits(&self) -> QueueWaits {
+        self.lock().waits
     }
 
     /// What the helpers did so far.
@@ -427,6 +487,7 @@ impl<J: Send> Board for WorkQueue<J> {
             return;
         }
         state.tasks.push_back(task);
+        state.wake_all();
         drop(state);
         self.regions_shared.fetch_add(1, Ordering::Relaxed);
         self.units.fetch_add(units as u64, Ordering::Relaxed);

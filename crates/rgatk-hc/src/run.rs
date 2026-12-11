@@ -23,10 +23,11 @@
 //!
 //! With `RGATK_HC_STATS=1` in the environment a GVCF run prints, on stderr when it ends, the
 //! ordered stage's busy time (the combiner and the writer, the final flush included) and its share
-//! of the run's wall time ([`OrderedStats`]): the measure that decides whether the block combiner
+//! of the run's wall time (`OrderedStats`): the measure that decides whether the block combiner
 //! needs moving off the ordered stage (the spec's approach B). A threaded run in either mode
-//! then prints what the helpers did and how long the reader waited at downsampler draws
-//! ([`report_pool`]).
+//! then prints what the helpers did and how long the reader waited at downsampler draws, and how
+//! often and how long the workers, the reader and the ordered stage waited for each other
+//! (`report_pool`).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -536,10 +537,13 @@ fn stats_wanted() -> bool {
     std::env::var("RGATK_HC_STATS").is_ok_and(|v| v == "1")
 }
 
-/// Under `RGATK_HC_STATS=1`, for a threaded run (`pool` is None for one thread), one stderr line:
+/// Under `RGATK_HC_STATS=1`, for a threaded run (`pool` is None for one thread), two stderr
+/// lines:
 /// `RGATK_HC_STATS helpers: <a> regions shared, <b> units, <c> run by helpers; reader waited
 /// <s>s at downsampler draws` (the wait is zero in GVCF mode, where the reader's draws never
-/// wait).
+/// wait), and `RGATK_HC_STATS waits: workers slept <n> times (<m> woken for nothing); reader
+/// waited for room <r> times (<p> pool, <c> count, <b> bytes), <s>s; ordered stage waited for
+/// results <o> times, <s>s` ([`par::Waits`]).
 fn report_pool(pool: Option<&PoolStats>) {
     let Some(pool) = pool.filter(|_| stats_wanted()) else {
         return;
@@ -551,6 +555,21 @@ fn report_pool(pool: Option<&PoolStats>) {
         pool.helpers.units,
         pool.helpers.units_by_helpers,
         pool.reader_wait.as_secs_f64()
+    );
+    let w = &pool.waits;
+    let room = w.room.pool + w.room.count + w.room.bytes;
+    eprintln!(
+        "RGATK_HC_STATS waits: workers slept {} times ({} woken for nothing); reader waited for \
+         room {room} times ({} pool, {} count, {} bytes), {:.3}s; ordered stage waited for \
+         results {} times, {:.3}s",
+        w.workers.sleeps,
+        w.workers.idle_wakeups,
+        w.room.pool,
+        w.room.count,
+        w.room.bytes,
+        w.room.time.as_secs_f64(),
+        w.ordered,
+        w.ordered_time.as_secs_f64()
     );
 }
 
