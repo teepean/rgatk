@@ -4,14 +4,18 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 
 use common::vcfcases::{case, config, golden, gvcf_case, gvcf_golden, root};
 use rgatk_common::cancel::CancelFlag;
 use rgatk_common::reference;
-use rgatk_hc::call_region::{call_region, RegionCalls};
+use rgatk_common::threads::Threads;
+use rgatk_hc::call_region::{call_region, FinishedCall, PendingRecord, QdValue, RegionCalls};
 use rgatk_hc::run::run_with_region_stage;
+use rgatk_hc::variant::{Allele, Genotype, VariantContext};
 use rgatk_hc::vcf_out::{
     gatk_command_line_header, java_date_string, java_date_string_in, output_kind, OutputKind,
 };
@@ -284,6 +288,100 @@ fn a_non_regular_output_is_written_directly() {
     c.output = "/dev/null".into();
     run_haplotype_caller(&c).unwrap();
     assert!(names(dir.path()).is_empty());
+}
+
+/// BGZF output to a path that is not a regular file (a link to `/dev/null`, a character device)
+/// at 3 threads, so through the writer pipeline: written directly, the link kept, and the `.tbi`
+/// beside it the one a regular file gets.
+#[cfg(unix)]
+#[test]
+fn a_non_regular_bgzf_output_is_written_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = run_config(dir.path(), "out.vcf.gz", 3);
+    std::os::unix::fs::symlink("/dev/null", &c.output).unwrap();
+    run_haplotype_caller(&c).unwrap();
+    assert_eq!(names(dir.path()), ["out.vcf.gz", "out.vcf.gz.tbi"]);
+    let link = fs::symlink_metadata(&c.output).unwrap();
+    assert!(link.file_type().is_symlink(), "the link is written through");
+    let regular = tempfile::tempdir().unwrap();
+    run_haplotype_caller(&run_config(regular.path(), "out.vcf.gz", 1)).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("out.vcf.gz.tbi")).unwrap(),
+        fs::read(regular.path().join("out.vcf.gz.tbi")).unwrap()
+    );
+}
+
+/// The regions of a run of `c` in traversal order, by (contig, start): a one-thread run, writing
+/// elsewhere, whose region stage records them.
+fn region_order(c: &HcRunConfig) -> HashMap<(usize, i32), usize> {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut one = c.clone();
+    one.threads = Threads::ONE;
+    one.output = elsewhere.path().join("order.vcf");
+    let seen = Mutex::new(Vec::new());
+    run_with_region_stage(&one, |r| {
+        seen.lock().unwrap().push((r.span.contig, r.span.start));
+        Ok(RegionCalls::default())
+    })
+    .unwrap();
+    let seen = seen.into_inner().unwrap();
+    seen.iter().enumerate().map(|(i, &k)| (k, i)).collect()
+}
+
+/// A finished call at the start of `r` whose genotype names allele 9 of its two alleles: htsjdk's
+/// encoder refuses it.
+fn call_with_a_bad_allele(r: &AssemblyRegion) -> FinishedCall {
+    let start = r.span.start;
+    let mut vc = VariantContext::new(
+        r.span.contig,
+        start,
+        start,
+        vec![
+            Allele::create(b"A", true).unwrap(),
+            Allele::create(b"C", false).unwrap(),
+        ],
+    )
+    .unwrap();
+    vc.genotype = Some(Genotype {
+        alleles: vec![Some(0), Some(9)],
+        ..Genotype::default()
+    });
+    FinishedCall {
+        vc,
+        deletion_sizes: Vec::new(),
+        call_contig: r.span.contig,
+        call_start: start,
+        qd: QdValue::None,
+        called_haplotypes: Vec::new(),
+    }
+}
+
+/// Region 2's record cannot be encoded and region 5 fails: at 3 threads the record is encoded on
+/// the writer pipeline's thread after the ordered stage has moved on, and still the run's error
+/// is the encoder's, as at 1 thread; no file is left.
+#[test]
+fn pipeline_failure_leaves_no_files() {
+    let mut errors = Vec::new();
+    for threads in [1, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let c = run_config(dir.path(), "o.vcf.gz", threads);
+        let order = region_order(&c);
+        assert!(order.len() > 5, "{} regions", order.len());
+        let e = run_with_region_stage(&c, |r| match order[&(r.span.contig, r.span.start)] {
+            2 => Ok(RegionCalls {
+                records: vec![PendingRecord::Finished(call_with_a_bad_allele(r))],
+            }),
+            5 => Err(HcError::Internal("later".into())),
+            _ => Ok(RegionCalls::default()),
+        })
+        .unwrap_err();
+        assert!(names(dir.path()).is_empty(), "{threads} threads");
+        errors.push(e.to_string());
+    }
+    assert_eq!(
+        errors,
+        ["Allele 9 is not an allele in the variant context"; 2]
+    );
 }
 
 #[test]

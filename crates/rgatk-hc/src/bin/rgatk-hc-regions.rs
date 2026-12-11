@@ -42,7 +42,7 @@ use rgatk_common::threads::Threads;
 use rgatk_hc::assembly_out::AssemblyWriter;
 use rgatk_hc::call_region::AnnotationOptions;
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
-use rgatk_hc::run::{run_haplotype_caller, run_with_observer, HcRunConfig};
+use rgatk_hc::run::{run_haplotype_caller, run_with_observer, HcRunConfig, Tuning};
 use rgatk_hc::{
     find_regions, parse_intervals, whole_contigs_in_reads_order, AssemblyRegion, HcError,
     ReadSource,
@@ -202,6 +202,7 @@ fn run(args: Args) -> Result<(), HcError> {
                 threads: Threads::new(args.threads).expect("checked"),
                 cancel: CancelFlag::new(),
                 gvcf: None,
+                tuning: Tuning::default(),
             };
             let summary = if debug_outputs {
                 run_with_observer(&config, &mut observe)?

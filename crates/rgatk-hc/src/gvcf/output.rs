@@ -115,8 +115,8 @@ pub struct GvcfCaller {
 impl GvcfCaller {
     /// Creates the output beside `path` (moved into place by [`GvcfCaller::finish`]) and writes
     /// the GVCF header for `ploidy` and the GQ band `partitions` ([`super::parse_partitions`] of
-    /// the bands), which the combiner then uses. `reference_names`, `command_line` and
-    /// `create_index` are as for [`RecordOutput::create`].
+    /// the bands), which the combiner then uses. `reference_names`, `command_line`,
+    /// `create_index` and `writer_threads` are as for [`RecordOutput::create`].
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         path: &Path,
@@ -127,6 +127,7 @@ impl GvcfCaller {
         floor_blocks: bool,
         command_line: Option<&str>,
         create_index: bool,
+        writer_threads: usize,
     ) -> Result<GvcfCaller, HcError> {
         let out = RecordOutput::create(
             path,
@@ -134,6 +135,7 @@ impl GvcfCaller {
             reference_names,
             command_line,
             create_index,
+            writer_threads,
             |dict, sample, command_line_line| {
                 VcfHeader::haplotype_caller_gvcf(
                     dict,
@@ -162,11 +164,20 @@ impl GvcfCaller {
     }
 
     /// Writes the open block, flushes the file (and writes the `.tbi` of a `.gz`); the number of
-    /// records written.
+    /// records written. When writing the open block fails, the writer pipeline's error of an
+    /// earlier record comes first ([`GvcfCaller::abort`]).
     pub fn finish(self) -> Result<usize, HcError> {
         let GvcfCaller { mut out, stage } = self;
-        out.write(stage.finish())?;
+        if let Err(e) = out.write(stage.finish()) {
+            return Err(out.abort().unwrap_or(e));
+        }
         out.finish()
+    }
+
+    /// Gives up the output after a failed run ([`RecordOutput::abort`]; the open block is not
+    /// written): the writer pipeline's first error, which comes before the run's own.
+    pub fn abort(self) -> Option<HcError> {
+        self.out.abort()
     }
 }
 
