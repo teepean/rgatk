@@ -367,7 +367,10 @@ pub fn available_levels() -> &'static [Level] {
             if std::arch::is_x86_feature_detected!("avx2") {
                 v.push(Level::Avx2);
             }
-            if std::arch::is_x86_feature_detected!("avx512f") {
+            // with AVX2 as well: a virtual machine may hide AVX2 while exposing AVX-512F
+            if std::arch::is_x86_feature_detected!("avx512f")
+                && std::arch::is_x86_feature_detected!("avx2")
+            {
                 v.push(Level::Avx512);
             }
         }

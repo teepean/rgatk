@@ -613,4 +613,5 @@ fn probe_and_digest_at_every_level() {
         assert_eq!(neg_inf, n_inf, "{level:?}");
         assert_eq!(format!("{:016x}", fnv.finish()), want, "{level:?} digest");
     }
+    common::report_levels("PairHMM probe and GATK digest");
 }

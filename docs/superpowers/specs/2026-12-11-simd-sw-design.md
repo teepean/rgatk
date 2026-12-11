@@ -81,8 +81,11 @@ cell loop, not in the call overhead.
   `Indel` / `LeadingIndel`. The gap states start at `i32::MIN / 2` with length 0, as now.
 - **Kernel.**
   - One generic kernel over `[i32; L]` chunks of a diagonal, autovectorised inside
-    `#[target_feature]` wrappers: AVX-512 (L = 16), AVX2 (L = 8), SSE2 (L = 4) on x86-64, NEON
-    (L = 4) on aarch64, and the scalar loop elsewhere.
+    `#[target_feature]` wrappers: AVX-512F (L = 16) and AVX2 (L = 8) on x86-64, NEON (L = 4) on
+    aarch64, and the scalar loop elsewhere.
+  - *As built:* the SSE2 level keeps the row-major loop. SSE2 has no 32-bit signed max or blend
+    (SSE4.1), and the diagonal kernel measured slower there. AVX-512 needs only `avx512f`, not
+    `avx512bw` (Knights Landing has F without BW).
   - The cell function is the scalar loop's body, written branch-free: compares and selects.
   - The diagonal's ragged ends are handled by padding, or by a scalar head and tail.
 - **Dispatch.** Detected once, as for the PairHMM. A hidden `align_at(level, ...)` lets tests force

@@ -11,6 +11,11 @@
 //! Every diagonal is stored by row `i`, so a cell's neighbours sit at `i - 1` and `i`, and the
 //! alternate is stored reversed so that its base for `(i, d - i)` is contiguous in `i` too.
 
+#![cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code, unused_variables)
+)] // only the scalar level exists on other targets
+
 use super::{Backtrack, Matrices, SwOverhang, SwParameters, LOW_INIT_VALUE, MATRIX_MIN_CUTOFF};
 use crate::pairhmm::Level;
 

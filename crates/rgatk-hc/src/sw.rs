@@ -166,6 +166,10 @@ struct Matrices {
 }
 
 /// The backtrack matrix: `0` diagonal, `-k` a horizontal gap of `k`, `+k` a vertical gap of `k`.
+#[cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code)
+)] // `Diag` is built only by the vector levels
 enum Backtrack {
     /// `v[i * ncol + j]`.
     RowMajor { v: Vec<i32>, ncol: usize },
