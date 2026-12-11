@@ -1068,12 +1068,24 @@ fn explicit_values_match_gatk() {
                 let ps: usize = f[1].parse().unwrap();
                 let oh: usize = f[2].parse().unwrap();
                 let (r, a) = (f[3].as_bytes(), f[4].as_bytes());
-                let got = match align(r, a, &PARAMS[ps], OVERHANGS[oh]) {
-                    Ok(x) => format!("{}\t{}", x.offset, cigar_string(&x.cigar)),
-                    Err(_) => "EXC".to_string(),
-                };
-                (f[5..].join("\t"), got)
+                let want = f[5..].join("\t");
+                // every matrix kernel this CPU has; the first that differs is reported
+                let mut got = String::new();
+                for &level in available_levels() {
+                    got = match align_at(level, r, a, &PARAMS[ps], OVERHANGS[oh]) {
+                        Ok(x) => format!("{}\t{}", x.offset, cigar_string(&x.cigar)),
+                        Err(_) => "EXC".to_string(),
+                    };
+                    if got != want {
+                        got = format!("{level:?}: {got}");
+                        break;
+                    }
+                }
+                (want, got)
             }
+            // `calculate_cigar` (cigar_utils.rs) aligns through `align`, so only at the default
+            // level; its alignments are covered at every level by the `sw` rows above, the
+            // digests and tests/sw_lanes.rs
             "calcCigar" => {
                 let oh: usize = f[1].parse().unwrap();
                 let got = match calculate_cigar(
@@ -1143,7 +1155,8 @@ fn sw_digest_matches_gatk() {
     assert_eq!(format!("{:016x}", d.finish()), want);
 }
 
-/// The `sw` digest through every matrix kernel this CPU has (`align` uses the best one).
+/// The `sw` digest through every matrix kernel this CPU has (`align` uses the best one). The
+/// `calculate_cigar` digest below goes through `align`, so only the default level.
 #[test]
 fn sw_digest_at_every_level() {
     let (n, want) = digests()["sw"].clone();
@@ -1164,6 +1177,7 @@ fn sw_digest_at_every_level() {
         }
         assert_eq!(format!("{:016x}", d.finish()), want, "{level:?}");
     }
+    common::report_levels("Smith-Waterman GATK digest");
 }
 
 #[test]

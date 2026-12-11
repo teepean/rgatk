@@ -114,6 +114,45 @@ pub fn same_f64(a: f64, b: f64) -> bool {
     (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
 }
 
+/// Reports which kernel levels a test exercised, on the real stderr (`eprintln!` is captured by
+/// the test harness, so CI logs would not show it), and fails if a level named in
+/// `RGATK_REQUIRE_LEVELS` (comma-separated: `scalar`, `sse2`, `avx2`, `avx512`, `neon`) is not
+/// available, so that CI can insist on a level instead of skipping it silently.
+pub fn report_levels(what: &str) {
+    use rgatk_hc::pairhmm::{available_levels, Level};
+    use std::io::Write;
+    let all = [
+        ("scalar", Level::Scalar),
+        ("sse2", Level::Sse2),
+        ("avx2", Level::Avx2),
+        ("avx512", Level::Avx512),
+        ("neon", Level::Neon),
+    ];
+    let have = available_levels();
+    let skipped: Vec<Level> = all
+        .iter()
+        .map(|&(_, l)| l)
+        .filter(|l| !have.contains(l))
+        .collect();
+    let _ = writeln!(
+        std::io::stderr(),
+        "{what}: levels {have:?} (skipped: {skipped:?})"
+    );
+    if let Ok(req) = std::env::var("RGATK_REQUIRE_LEVELS") {
+        for name in req.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let level = all
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("RGATK_REQUIRE_LEVELS: unknown level {name:?}"))
+                .1;
+            assert!(
+                have.contains(&level),
+                "RGATK_REQUIRE_LEVELS requires {name}, which this CPU does not have"
+            );
+        }
+    }
+}
+
 pub mod asmgen;
 pub mod clipgen;
 pub mod vcfcases;
