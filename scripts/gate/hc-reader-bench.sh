@@ -65,6 +65,7 @@ cleanup() {
   local b
   for b in ${BUILDS[@]+"${BUILDS[@]}"}; do
     git -C "$ROOT" worktree remove --force "${b:?}/src" >/dev/null 2>&1
+    rm -rf "${b:?}/target" # the cargo target dir of the build, in our own mktemp -d directory
     rmdir "${b:?}" 2>/dev/null
   done
 }
@@ -139,7 +140,7 @@ mem_of() {
        END { v = f ? f : r; printf "%.0f", v / 1048576 }' "$1" 2>/dev/null
 }
 
-bad=0
+bad=0 # a SLOWER row, a failed run, an md5 difference or uneven failures: no ALL NOT SLOWER
 for c in "${CASES[@]}"; do
   s="$(spec "$c")"
   # shellcheck disable=SC2086
@@ -150,15 +151,20 @@ for c in "${CASES[@]}"; do
   fi
   echo "=== $c"
   for t in ${THREADS//,/ }; do
+    # before only where main can run: the front end alone has no threaded main
+    runs_before=0
+    [ "${c%%.*}" != fe ] || [ "$t" != 1 ] || runs_before=1
+    [ "${c%%.*}" = fe ] || runs_before=1
     r=1
     while [ "$r" -le "$RUNS" ]; do
-      # before only where main can run: the front end alone has no threaded main
-      if [ "${c%%.*}" != fe ] || [ "$t" = 1 ]; then run_one "$c" "$t" before "$r"; fi
+      if [ "$runs_before" = 1 ]; then run_one "$c" "$t" before "$r"; fi
       run_one "$c" "$t" after "$r"
       r=$((r + 1))
     done
+    allmd5=""
     for which in before after; do
-      times="" total=0 n=0 mem=0 md5s="" r=1
+      times="" total=0 n=0 nfail=0 mem=0 md5s="" r=1
+      [ "$which" = after ] || [ "$runs_before" = 1 ] || continue
       while [ "$r" -le "$RUNS" ]; do
         key="$OUT/$c.t$t.$which.r$r"
         if [ -f "$key.time" ] && [ "$(cat "$key.md5" 2>/dev/null)" != failed ]; then
@@ -169,10 +175,18 @@ for c in "${CASES[@]}"; do
           m="$(mem_of "$key.time")"
           [ "$m" -le "$mem" ] || mem="$m"
           md5s="$md5s $(cat "$key.md5")"
+        else
+          nfail=$((nfail + 1))
         fi
         r=$((r + 1))
       done
+      eval "n_$which=$n nfail_$which=$nfail"
+      if [ "$nfail" -gt 0 ]; then
+        echo "$c t=$t $which: $nfail of $RUNS runs FAILED"
+        bad=1
+      fi
       [ "$n" -gt 0 ] || continue
+      allmd5="$allmd5$md5s"
       mean="$(awk -v a="$total" -v n="$n" 'BEGIN { printf "%.2f", a / n }')"
       printf '%-18s t=%-3s %-6s mean %8ss  runs:%s  peak %s MB\n' "$c" "$t" "$which" "$mean" "$times" "$mem"
       printf '%-18s t=%-3s %-6s md5:%s\n' "$c" "$t" "$which" "$md5s"
@@ -180,19 +194,25 @@ for c in "${CASES[@]}"; do
       stats="$(grep 'RGATK_HC_STATS reader' "$OUT/$c.t$t.$which.r1.err" 2>/dev/null | head -n 1)"
       [ -z "$stats" ] || printf '%-18s t=%-3s %-6s %s\n' "$c" "$t" "$which" "$stats"
     done
-    # ratio, when both ran
-    if [ -f "$OUT/$c.t$t.before.r1.time" ] && [ -f "$OUT/$c.t$t.after.r1.time" ] \
-      && [ -n "${mean_before:-}" ] && [ -n "${mean_after:-}" ]; then
-      verdict="$(awk -v b="$mean_before" -v a="$mean_after" 'BEGIN {
-        r = (b > 0 ? a / b : 1); printf "ratio %.3f %s", r, (r <= 1.03 ? "PASS" : "SLOWER") }')"
-      same="md5 same"
-      [ "$(cat "$OUT/$c.t$t.before.r1.md5" 2>/dev/null)" = "$(cat "$OUT/$c.t$t.after.r1.md5" 2>/dev/null)" ] || same="md5 DIFFER"
-      echo "$c t=$t $verdict ($same)"
-      case "$verdict" in *SLOWER) bad=1 ;; esac
+    # every run of both sides must give the same records
+    if [ "$(printf '%s\n' $allmd5 | sort -u | wc -l | tr -d ' ')" -gt 1 ]; then
+      echo "$c t=$t md5 DIFFER between runs or binaries"
+      bad=1
+    fi
+    # ratio, when both sides ran and failed equally often (none, or the case is already flagged)
+    if [ "$runs_before" = 1 ] && [ -n "${mean_before:-}" ] && [ -n "${mean_after:-}" ]; then
+      if [ "$nfail_before" -ne "$nfail_after" ]; then
+        echo "$c t=$t no ratio: $nfail_before before and $nfail_after after runs failed"
+      else
+        verdict="$(awk -v b="$mean_before" -v a="$mean_after" 'BEGIN {
+          r = (b > 0 ? a / b : 1); printf "ratio %.3f %s", r, (r <= 1.03 ? "PASS" : "SLOWER") }')"
+        echo "$c t=$t $verdict"
+        case "$verdict" in *SLOWER) bad=1 ;; esac
+      fi
     fi
     unset mean_before mean_after
   done
 done
-if [ "$bad" -eq 0 ]; then echo "ALL NOT SLOWER"; else echo "SOME SLOWER"; fi
+if [ "$bad" -eq 0 ]; then echo "ALL NOT SLOWER"; else echo "NOT CLEAN: a SLOWER row, a failed run, or an md5 difference"; fi
 echo "outputs in $OUT"
 exit "$bad"
