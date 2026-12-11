@@ -8,6 +8,10 @@
 // written by crates/rgatk-java/tests/jmath.rs (RGATK_DUMP_MISMATCH=1) against this JVM; it prints
 // the index of the first line whose Rust output differs from StrictMath/Math.
 //
+// Math-digest mode (no fixtures written): add -R-Djmath.mathdigests=<out.tsv> to write only the
+// java.lang.Math digests (the content of jmath_math_digests.tsv) to <out.tsv>; this is what
+// scripts/oracle/jmath-math-check.sh runs to check Math == StrictMath on a JVM.
+//
 // Shared helpers for every section (Tasks 1..5, Plan 1b Task 6): XorShift64, Fnv64, u01, hex, specialDoubles().
 // Each section is a method; the bottom of the file calls them in order.
 import java.nio.file.*;
@@ -62,7 +66,7 @@ double[] specialDoubles() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Task 1: jmath (StrictMath log/log10/exp/pow/log1p, Math.round/max/min)
+// Task 1: jmath (StrictMath log/log10/exp/pow/log1p/expm1, Math.round/max/min)
 // ---------------------------------------------------------------------------------------------
 double jm1(String fn, double x) {
     switch (fn) {
@@ -70,6 +74,7 @@ double jm1(String fn, double x) {
         case "log10": return StrictMath.log10(x);
         case "exp": return StrictMath.exp(x);
         case "log1p": return StrictMath.log1p(x);
+        case "expm1": return StrictMath.expm1(x);
         default: throw new IllegalArgumentException(fn);
     }
 }
@@ -95,8 +100,15 @@ double[] roundExtras() {
 void writeJmathSpecials() throws Exception {
     var out = new ArrayList<String>();
     double[] sp = specialDoubles();
-    for (String fn : new String[]{"log", "log10", "exp", "log1p"})
+    for (String fn : new String[]{"log", "log10", "exp", "log1p", "expm1"})
         for (double x : sp) out.add(fn + "\t" + hex(x) + "\t" + hex(jm1(fn, x)));
+    // The expm1 branch of GATK's NaturalLogUtils.log1mexp (taken for a >= Math.log(0.5)): its
+    // qualToLogProb table calls it at a = q * (-Math.log(10)/10) for q = 1, 2, 3.
+    double phredToLogErrorProbFactor = -Math.log(10)/10;
+    for (int q = 1; q <= 3; q++) {
+        double a = q * phredToLogErrorProbFactor;
+        out.add("expm1\t" + hex(a) + "\t" + hex(StrictMath.expm1(a)));
+    }
     double[] bases = {-8, -2, -1, -0.5, 0.5, 2, 10, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN, 0.0, -0.0};
     double[] exps = {-3, -2.5, -1, -0.5, 0, 0.5, 1, 2, 3, 1e10, -1e10, Double.POSITIVE_INFINITY,
                      Double.NEGATIVE_INFINITY, Double.NaN, 0x1.0p53, 0x1.0p53 + 2};
@@ -130,13 +142,15 @@ double rawNonNeg(XorShift64 g) { return Double.longBitsToDouble(g.nextLong() & 0
 double near1(XorShift64 g) { return 1.0 + (u01(g.nextLong()) - 0.5) * 0x1.0p-20; }
 
 // java.lang.Math twins of jm1/jm2 for jmath_math_digests.tsv (pins Math == StrictMath on this
-// JVM: GATK calls Math.log/log10/exp/pow/log1p, rgatk implements the fdlibm StrictMath algorithms).
+// JVM: GATK calls Math.log/log10/exp/pow/log1p/expm1, rgatk implements the fdlibm StrictMath
+// algorithms).
 double jm1Math(String fn, double x) {
     switch (fn) {
         case "log": return Math.log(x);
         case "log10": return Math.log10(x);
         case "exp": return Math.exp(x);
         case "log1p": return Math.log1p(x);
+        case "expm1": return Math.expm1(x);
         default: throw new IllegalArgumentException(fn);
     }
 }
@@ -187,6 +201,9 @@ void writeJmathDigests() throws Exception {
     out.add(digest1("log10", "near1"));
     out.add(digest1("exp", "[-745,710]"));
     out.add(digest1("log1p", "[-1,1]"));
+    out.add(digest1("expm1", "raw"));
+    out.add(digest1("expm1", "[-1,1]"));
+    out.add(digest1("expm1", "[-745,710]"));
     out.add(digestPow("pow10"));
     out.add(digestPow("general"));
     out.add(digestRound());
@@ -196,7 +213,7 @@ void writeJmathDigests() throws Exception {
 
 // Same domains and inputs as the StrictMath lines of jmath_digests.tsv, through java.lang.Math;
 // fn is prefixed "Math.". tests/jmath.rs requires each digest to equal its StrictMath twin.
-void writeJmathMathDigests() throws Exception {
+void writeJmathMathDigests(Path path) throws Exception {
     var out = new ArrayList<String>();
     out.add(digest1Of("log", "raw", true));
     out.add(digest1Of("log", "near1", true));
@@ -204,9 +221,12 @@ void writeJmathMathDigests() throws Exception {
     out.add(digest1Of("log10", "near1", true));
     out.add(digest1Of("exp", "[-745,710]", true));
     out.add(digest1Of("log1p", "[-1,1]", true));
+    out.add(digest1Of("expm1", "raw", true));
+    out.add(digest1Of("expm1", "[-1,1]", true));
+    out.add(digest1Of("expm1", "[-745,710]", true));
     out.add(digestPowOf("pow10", true));
     out.add(digestPowOf("general", true));
-    Files.write(Paths.get(OUT_DIR + "jmath_math_digests.tsv"), out);
+    Files.write(path, out);
     out.forEach(System.out::println);
 }
 
@@ -878,13 +898,16 @@ void writeJformatPrecision() throws Exception {
 // Driver
 // ---------------------------------------------------------------------------------------------
 String JMATH_CHECK = System.getProperty("jmath.check");
+String JMATH_MATHDIGESTS = System.getProperty("jmath.mathdigests");
 if (JMATH_CHECK != null) {
     checkJmathDump(JMATH_CHECK);
+} else if (JMATH_MATHDIGESTS != null) {
+    writeJmathMathDigests(Paths.get(JMATH_MATHDIGESTS));
 } else {
     Files.createDirectories(Paths.get(OUT_DIR));
     writeJmathSpecials();
     writeJmathDigests();
-    writeJmathMathDigests();
+    writeJmathMathDigests(Paths.get(OUT_DIR + "jmath_math_digests.tsv"));
     writeRandom();
     writeCommonsMathValues();
     writeCommonsMathDigests();

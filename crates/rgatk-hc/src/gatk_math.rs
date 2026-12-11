@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 QualityUtils.java, MathUtils.java, AlleleFrequencyCalculator.java, GenotypeCalculationArgumentCollection.java and HomoSapiensConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 QualityUtils.java, MathUtils.java, NaturalLogUtils.java, Mutect2Engine.java, DigammaCache.java, IntToDoubleFunctionCache.java, AlleleFrequencyCalculator.java, GenotypeCalculationArgumentCollection.java and HomoSapiensConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `pls_from_log10` and `gls_from_pls` port htsjdk 4.2.0 GenotypeLikelihoods.java (MIT).
 // `commons_median` ports Apache Commons Math 3.5 Percentile.java (EstimationType.LEGACY, quantile 50) (Copyright The Apache Software Foundation; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE).
 //! The GATK numeric helpers HaplotypeCaller's activity step uses, bit-identical to GATK 4.6.2.0
@@ -6,11 +6,18 @@
 //!
 //! Every `Math.*` call goes through `rgatk_java::jmath`, Commons Math through
 //! `rgatk_java::commons_math`, in the Java operation order. Where GATK throws (an
-//! `ArrayIndexOutOfBoundsException` or `IllegalArgumentException`), these functions panic.
+//! `ArrayIndexOutOfBoundsException` or `IllegalArgumentException`), these functions panic,
+//! except the flow-mode quality and log-likelihood-ratio math (`error_prob_to_qual`,
+//! `log_likelihood_ratio`), which returns GATK's message as an [`HcError`].
 
-use rgatk_java::commons_math::{combinatorics::binomial_coefficient_log, gamma::log_gamma};
-use rgatk_java::jmath;
-use std::sync::OnceLock;
+use crate::error::HcError;
+use rgatk_java::commons_math::{
+    combinatorics::binomial_coefficient_log,
+    fast_math,
+    gamma::{digamma, log_gamma},
+};
+use rgatk_java::{jformat, jmath};
+use std::sync::{LazyLock, OnceLock};
 
 /// `QualityUtils.MAX_QUAL`: the caches hold qualities `0..=254`.
 const MAX_QUAL: usize = 254;
@@ -327,4 +334,149 @@ pub(crate) fn commons_median_select(n: u64, mut select: impl FnMut(u64) -> f64) 
     let lower = select(int_pos - 1);
     let upper = select(int_pos);
     lower + dif * (upper - lower)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Flow mode: the qual tables, errorProbToQual and Mutect2Engine.logLikelihoodRatio (the
+// AdaptiveChainPruner's chain log odds)
+// ---------------------------------------------------------------------------------------------
+
+/// `QualityUtils.MAX_SAM_QUAL_SCORE` (htsjdk `SAMUtils.MAX_PHRED_SCORE`): `errorProbToQual`'s cap.
+pub const MAX_SAM_QUAL_SCORE: u8 = 93;
+
+/// `NaturalLogUtils.PHRED_TO_LOG_ERROR_PROB_FACTOR = -Math.log(10)/10`.
+static PHRED_TO_LOG_ERROR_PROB_FACTOR: LazyLock<f64> = LazyLock::new(|| -jmath::log(10.0) / 10.0);
+
+/// `NaturalLogUtils.LOG1MEXP_THRESHOLD = Math.log(0.5)`.
+static LOG1MEXP_THRESHOLD: LazyLock<f64> = LazyLock::new(|| jmath::log(0.5));
+
+/// `QualityUtils.qualToErrorProb(byte)` for qualities `0..=93`: the first 94 entries of
+/// `qualToErrorProbCache`, built once as `QualityUtils`'s static block builds them,
+/// `qualToErrorProb((double) i) = Math.pow(10.0, i / -10.0)`.
+pub static QUAL_TO_ERROR_PROB: LazyLock<[f64; 94]> = LazyLock::new(|| {
+    let mut t = [0.0; 94];
+    for (i, p) in t.iter_mut().enumerate() {
+        *p = jmath::pow(10.0, i as f64 / -10.0);
+    }
+    t
+});
+
+/// `NaturalLogUtils.qualToLogProb(byte)` for qualities `0..=93`: the first 94 entries of
+/// `qualToLogProbCache`, built once as `NaturalLogUtils` builds them,
+/// `log1mexp(qualToLogErrorProb((double) n))`. Entry 0 is `-inf`.
+pub static QUAL_TO_LOG_PROB: LazyLock<[f64; 94]> = LazyLock::new(|| {
+    let mut t = [0.0; 94];
+    for (n, p) in t.iter_mut().enumerate() {
+        *p = log1mexp(qual_to_log_error_prob(n as f64));
+    }
+    t
+});
+
+/// `NaturalLogUtils.qualToLogErrorProb(double)`: `qual * PHRED_TO_LOG_ERROR_PROB_FACTOR` (GATK
+/// validates `qual >= 0.0`; every caller here passes a quality byte, which always is).
+fn qual_to_log_error_prob(qual: f64) -> f64 {
+    qual * *PHRED_TO_LOG_ERROR_PROB_FACTOR
+}
+
+/// `NaturalLogUtils.log1mexp(a)`: `log(1 - exp(a))` (Maechler 2012). NaN for `a > 0`, `-inf` at
+/// 0, `Math.log1p(-Math.exp(a))` below `Math.log(0.5)`, `Math.log(-Math.expm1(a))` from there up
+/// (qualities 1 to 3 take the `expm1` branch).
+pub fn log1mexp(a: f64) -> f64 {
+    if a > 0.0 {
+        return f64::NAN;
+    }
+    if a == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if a < *LOG1MEXP_THRESHOLD {
+        jmath::log1p(-jmath::exp(a))
+    } else {
+        jmath::log(-jmath::expm1(a))
+    }
+}
+
+/// `QualityUtils.boundQual(int, byte)`: `(byte) (Math.max(Math.min(qual, maxQual & 0xFF), 1) &
+/// 0xFF)`.
+pub fn bound_qual(q: i32, max: u8) -> u8 {
+    q.min(i32::from(max)).max(1) as u8
+}
+
+/// `QualityUtils.errorProbToQual(double)` (`MAX_SAM_QUAL_SCORE` cap), as an unsigned byte:
+/// `Utils.validateArg(MathUtils.isValidProbability(p))`, then
+/// `boundQual((int) (double) Math.round(-10.0 * Math.log10(p)), 93)`. `p = 0` gives `+inf`,
+/// which `Math.round` takes to `Long.MAX_VALUE` and the `(int)` cast saturates (Rust's `as`
+/// saturates the same way, NaN to 0): qual 93.
+///
+/// Errors: `p` outside `[0, 1]` or NaN, with GATK's `IllegalArgumentException` message, as
+/// [`HcError::Assembly`] (GATK reaches it from the `AdaptiveChainPruner`).
+pub fn error_prob_to_qual(p: f64) -> Result<u8, HcError> {
+    if !(0.0..=1.0).contains(&p) {
+        return Err(HcError::Assembly(format!(
+            "errorRate must be good probability but got {}",
+            jformat::double_to_string(p)
+        )));
+    }
+    let d = jmath::round(-10.0 * jmath::log10(p)) as f64;
+    Ok(bound_qual(d as i32, MAX_SAM_QUAL_SCORE))
+}
+
+/// `MathUtils.fastBernoulliEntropy(p)`: the Pade approximation of the Bernoulli entropy,
+/// `product * (11 + 33 * product) / (2 + 20 * product)` with `product = p * (1 - p)`.
+pub fn fast_bernoulli_entropy(p: f64) -> f64 {
+    let product = p * (1.0 - p);
+    product * (11.0 + 33.0 * product) / (2.0 + 20.0 * product)
+}
+
+/// `MathUtils.digamma(int)`: GATK's `DigammaCache` stores exactly `Gamma.digamma(n)`, so the
+/// cache only adds `IntToDoubleFunctionCache.get`'s argument check.
+fn digamma_int(i: i32) -> Result<f64, HcError> {
+    if i < 0 {
+        return Err(HcError::Assembly(format!(
+            "Cache doesn't apply to negative number {i}"
+        )));
+    }
+    Ok(digamma(f64::from(i)))
+}
+
+/// `Mutect2Engine.logLikelihoodRatio(int refCount, int altCount, double errorProbability)`
+/// (Mutect2Engine.java:655-658): `errorProbToQual(errorProbability)`, then the flat-prior
+/// `logLikelihoodRatio(refCount, [qual], altCount)` (lines 621-647).
+///
+/// Errors: those of [`error_prob_to_qual`], and GATK's `DigammaCache` message for a negative
+/// count.
+pub fn log_likelihood_ratio(
+    ref_count: i32,
+    alt_count: i32,
+    error_probability: f64,
+) -> Result<f64, HcError> {
+    let qual = error_prob_to_qual(error_probability)?;
+    log_likelihood_ratio_quals(ref_count, &[qual], alt_count)
+}
+
+/// `Mutect2Engine.logLikelihoodRatio(nRef, altQuals, repeatFactor, Optional.empty())`
+/// (Mutect2Engine.java:621-647), for qualities `0..=93` (`errorProbToQual`'s range).
+fn log_likelihood_ratio_quals(
+    n_ref: i32,
+    alt_quals: &[u8],
+    repeat_factor: i32,
+) -> Result<f64, HcError> {
+    let n_alt = repeat_factor.wrapping_mul(alt_quals.len() as i32);
+    let n = n_ref.wrapping_add(n_alt);
+
+    let f_tilde_ratio =
+        fast_math::exp(digamma_int(n_ref.wrapping_add(1))? - digamma_int(n_alt.wrapping_add(1))?);
+
+    let mut read_sum = 0.0;
+    for &qual in alt_quals {
+        let epsilon = QUAL_TO_ERROR_PROB[usize::from(qual)];
+        let z_bar_alt = (1.0 - epsilon) / (1.0 - epsilon + epsilon * f_tilde_ratio);
+        let log_epsilon = qual_to_log_error_prob(f64::from(qual));
+        let log_one_minus_epsilon = QUAL_TO_LOG_PROB[usize::from(qual)];
+        read_sum +=
+            z_bar_alt * (log_one_minus_epsilon - log_epsilon) + fast_bernoulli_entropy(z_bar_alt);
+    }
+
+    let beta_entropy =
+        -jmath::log(f64::from(n.wrapping_add(1))) - binomial_coefficient_log(n, n_alt);
+    Ok(beta_entropy + read_sum * f64::from(repeat_factor))
 }

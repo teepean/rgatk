@@ -1,9 +1,9 @@
-// Ported from Apache Commons Math 3.5 `special/Gamma.java`, `util/ContinuedFraction.java`, `util/Precision.java`,
+// Ported from Apache Commons Math 3.5 `special/Gamma.java`, `util/ContinuedFraction.java`,
 // Copyright 2001-2015 The Apache Software Foundation, licensed under the Apache License 2.0
 // (see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
-//! `org.apache.commons.math3.special.Gamma` (Commons Math 3.5), with the `ContinuedFraction`
-//! and `Precision.equals` it uses. Line numbers refer to `special/Gamma.java`,
-//! `util/ContinuedFraction.java` and `util/Precision.java` of the 3.5 source. Java exceptions are
+//! `org.apache.commons.math3.special.Gamma` (Commons Math 3.5), with the `ContinuedFraction` it
+//! uses (whose `Precision.equals` calls go through [`super::precision`]). Line numbers refer to
+//! `special/Gamma.java` and `util/ContinuedFraction.java` of the 3.5 source. Java exceptions are
 //! panics whose message starts with the Java exception's simple class name.
 
 // The Java decimal constants are kept verbatim.
@@ -14,6 +14,7 @@
 )]
 
 use super::fast_math;
+use super::precision;
 use std::sync::LazyLock;
 
 /// `Gamma.GAMMA` (line 58): the Euler-Mascheroni constant.
@@ -378,7 +379,7 @@ fn continued_fraction_evaluate(
     let mut h_prev = get_a(0, x);
 
     // Use the value of small as epsilon criteria for zero checks.
-    if precision_equals_eps(h_prev, 0.0, small) {
+    if precision::equals_eps(h_prev, 0.0, small) {
         h_prev = small;
     }
 
@@ -392,11 +393,11 @@ fn continued_fraction_evaluate(
         let b = get_b(n, x);
 
         let mut d_n = a + b * d_prev;
-        if precision_equals_eps(d_n, 0.0, small) {
+        if precision::equals_eps(d_n, 0.0, small) {
             d_n = small;
         }
         let mut c_n = a + b / c_prev;
-        if precision_equals_eps(c_n, 0.0, small) {
+        if precision::equals_eps(c_n, 0.0, small) {
             c_n = small;
         }
 
@@ -426,46 +427,4 @@ fn continued_fraction_evaluate(
     }
 
     h_n
-}
-
-/// `Precision.equals(double, double, double)` (`Precision.java` lines 296-298).
-fn precision_equals_eps(x: f64, y: f64, eps: f64) -> bool {
-    precision_equals_ulps(x, y, 1) || fast_math::abs(y - x) <= eps
-}
-
-/// `Precision.equals(double, double, int)` (`Precision.java` lines 359-390): equal within
-/// `max_ulps` representable numbers, NaN never equal.
-fn precision_equals_ulps(x: f64, y: f64, max_ulps: i32) -> bool {
-    const SGN_MASK: i64 = i64::MIN;
-    const POSITIVE_ZERO_DOUBLE_BITS: i64 = 0;
-    const NEGATIVE_ZERO_DOUBLE_BITS: i64 = i64::MIN;
-    let x_int = x.to_bits() as i64;
-    let y_int = y.to_bits() as i64;
-    let max_ulps = max_ulps as i64;
-
-    let is_equal = if ((x_int ^ y_int) & SGN_MASK) == 0 {
-        // Number have same sign, there is no risk of overflow.
-        x_int.wrapping_sub(y_int).wrapping_abs() <= max_ulps
-    } else {
-        // Number have opposite signs, take care of overflow.
-        let (delta_plus, delta_minus) = if x_int < y_int {
-            (
-                y_int.wrapping_sub(POSITIVE_ZERO_DOUBLE_BITS),
-                x_int.wrapping_sub(NEGATIVE_ZERO_DOUBLE_BITS),
-            )
-        } else {
-            (
-                x_int.wrapping_sub(POSITIVE_ZERO_DOUBLE_BITS),
-                y_int.wrapping_sub(NEGATIVE_ZERO_DOUBLE_BITS),
-            )
-        };
-
-        if delta_plus > max_ulps {
-            false
-        } else {
-            delta_minus <= max_ulps.wrapping_sub(delta_plus)
-        }
-    };
-
-    is_equal && !x.is_nan() && !y.is_nan()
 }
