@@ -21,9 +21,11 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use noodles::bgzf;
+use noodles::bgzf::{self, VirtualPosition};
 use noodles::core::Position;
 use noodles::csi::binning_index::index::reference_sequence::bin::Chunk;
 use noodles::sam;
@@ -31,6 +33,7 @@ use noodles::tabix;
 use rgatk_java::jformat::{vcf_format_double, vcf_format_qual};
 use tempfile::NamedTempFile;
 
+use crate::bgzf_pipeline::Pipeline;
 use crate::error::HcError;
 use crate::regions::samples_from_header;
 use crate::variant::{InfoValue, VariantContext};
@@ -583,6 +586,133 @@ enum Sink {
         /// The final `.tbi` path and its temporary file; `None` with the index turned off.
         index: Option<(PathBuf, NamedTempFile)>,
     },
+    /// BGZF output through the writer pipeline ([`crate::bgzf_pipeline`]): the records are
+    /// encoded, compressed and written on its threads, and its writer thread adds them to
+    /// `indexer`.
+    Pipeline {
+        pipeline: Box<RecordPipeline>,
+        indexer: Arc<Mutex<tabix::index::Indexer>>,
+        /// As for [`Sink::Bgzf`].
+        index: Option<(PathBuf, NamedTempFile)>,
+    },
+}
+
+/// A record for the writer pipeline, checked against the header on the calling thread, with its
+/// span as the index takes it.
+struct QueuedRecord {
+    vc: VariantContext,
+    start: Position,
+    end: Position,
+}
+
+/// A record's index entry: its contig (an index into the header's contigs) and span.
+type IndexKey = (usize, Position, Position);
+
+/// The writer pipeline's index function: an entry and its start and end virtual positions to the
+/// indexer.
+type AddToIndex =
+    Box<dyn FnMut(IndexKey, VirtualPosition, VirtualPosition) -> std::io::Result<()> + Send>;
+
+type RecordPipeline = Pipeline<QueuedRecord, IndexKey, File, AddToIndex>;
+
+/// The writer pipeline for BGZF output with `header` to `file`, on `compressors` compressor
+/// threads: its encoder thread writes each record's text ([`encode_record`]), its writer thread
+/// adds each record to `indexer`, as [`VcfWriter::write`] does on the calling thread.
+fn record_pipeline(
+    file: File,
+    compressors: NonZeroUsize,
+    header: &VcfHeader,
+    indexer: &Arc<Mutex<tabix::index::Indexer>>,
+) -> RecordPipeline {
+    let names = header.contigs.clone();
+    let encode = move |r: QueuedRecord| {
+        let name = names.get(r.vc.contig).ok_or_else(|| {
+            HcError::Internal(format!("contig index {} not in the header", r.vc.contig))
+        })?;
+        let mut line = encode_record(&r.vc, name)?;
+        line.push('\n');
+        Ok((line.into_bytes(), Some((r.vc.contig, r.start, r.end))))
+    };
+    let names = header.contigs.clone();
+    let indexer = Arc::clone(indexer);
+    let add: AddToIndex = Box::new(move |(contig, start, end), from, to| {
+        let name = names.get(contig).ok_or_else(|| {
+            std::io::Error::other(format!("contig index {contig} not in the header"))
+        })?;
+        indexer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add_record(name, start, end, Chunk::new(from, to))
+    });
+    Pipeline::start(file, compressors, encode, add)
+}
+
+/// The tabix indexer of a VCF.
+fn vcf_indexer() -> tabix::index::Indexer {
+    let mut indexer = tabix::index::Indexer::default();
+    indexer.set_header(noodles::csi::binning_index::index::header::Builder::vcf().build());
+    indexer
+}
+
+/// The final `.tbi` path of BGZF output to `path` and its temporary file; `None` without an
+/// index.
+fn index_files(
+    path: &Path,
+    create_index: bool,
+) -> Result<Option<(PathBuf, NamedTempFile)>, HcError> {
+    if !create_index {
+        return Ok(None);
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tbi");
+    let index_path = PathBuf::from(name);
+    let tmp_index = temp_beside(&index_path)?;
+    Ok(Some((index_path, tmp_index)))
+}
+
+/// `e` with `path` when it is an I/O error without one (the writer pipeline's).
+fn at_path(e: HcError, path: &Path) -> HcError {
+    match e {
+        HcError::Io { path: p, source } if p.as_os_str().is_empty() => io_err(path, source),
+        e => e,
+    }
+}
+
+/// `vc`'s contig name in `header`, once htsjdk's `VCFEncoder` checks pass
+/// (`allowMissingFieldsInHeader` false: an INFO key or filter the header does not declare is an
+/// error, with htsjdk's message).
+fn checked_name<'h>(header: &'h VcfHeader, vc: &VariantContext) -> Result<&'h str, HcError> {
+    let name = header.contigs.get(vc.contig).ok_or_else(|| {
+        HcError::Variant(format!(
+            "contig index {} is not in the VCF header's dictionary",
+            vc.contig
+        ))
+    })?;
+    let missing = |id: &str, field: &str| {
+        HcError::Variant(format!(
+            "Key {id} found in VariantContext field {field} at {name}:{} but this key isn't \
+             defined in the VCFHeader.  We require all VCFs to have complete VCF headers by \
+             default.",
+            vc.start
+        ))
+    };
+    if let Some(f) = &vc.filters {
+        if let Some(f) = f.iter().find(|f| !header.filter_ids.contains(*f)) {
+            return Err(missing(f, "FILTER"));
+        }
+    }
+    if let Some(k) = vc.info.keys().find(|k| !header.info_ids.contains(*k)) {
+        return Err(missing(k, "INFO"));
+    }
+    Ok(name)
+}
+
+/// `p` as a position of the tabix index.
+fn indexable(p: i32) -> Result<Position, HcError> {
+    usize::try_from(p)
+        .ok()
+        .and_then(|p| Position::try_from(p).ok())
+        .ok_or_else(|| HcError::Variant(format!("record position {p} cannot be indexed")))
 }
 
 /// Writes a VCF to a hidden temporary file beside `path` (`.<name>.XXXXXX.tmp`); [`finish`]
@@ -593,12 +723,15 @@ enum Sink {
 ///
 /// The type follows the name ([`output_kind`]): plain text, or BGZF with the `.tbi` tabix index
 /// GATK's `--create-output-variant-index` writes beside it (`<output>.tbi`). GATK's Tribble
-/// `.idx` for a plain `.vcf` is not written.
+/// `.idx` for a plain `.vcf` is not written. BGZF output may be encoded, compressed and written on
+/// threads of its own ([`VcfWriter::create_with_threads`]); the files are the same.
 ///
 /// [`finish`]: VcfWriter::finish
 pub struct VcfWriter {
     path: PathBuf,
     header: VcfHeader,
+    /// Declared before `tmp`: dropped first, so a pipeline's threads are joined before the
+    /// temporary file goes.
     sink: Sink,
     /// The temporary file to move into place; `None` when `path` is not a regular file (a
     /// device or pipe such as `/dev/stdout`), which is written directly.
@@ -625,6 +758,20 @@ impl VcfWriter {
         header: VcfHeader,
         create_index: bool,
     ) -> Result<VcfWriter, HcError> {
+        VcfWriter::create_with_threads(path, header, create_index, 0)
+    }
+
+    /// [`VcfWriter::create_with`]; BGZF output with `writer_threads` of at least 1 goes through
+    /// the writer pipeline ([`crate::bgzf_pipeline`]): the records are encoded on an encoder
+    /// thread, compressed on `writer_threads` compressor threads and written, and indexed, on a
+    /// writer thread, the same bytes as on the calling thread. With 0, and for plain VCF output
+    /// always, everything is written on the calling thread.
+    pub fn create_with_threads(
+        path: &Path,
+        header: VcfHeader,
+        create_index: bool,
+        writer_threads: usize,
+    ) -> Result<VcfWriter, HcError> {
         let kind = output_kind(path)?;
         let direct = std::fs::metadata(path).is_ok_and(|m| !m.is_file());
         let (tmp, file) = if direct {
@@ -639,31 +786,31 @@ impl VcfWriter {
             (Some(tmp), file)
         };
         let text = header.text();
-        let sink = match kind {
-            OutputKind::Bgzf => {
+        let sink = match (kind, NonZeroUsize::new(writer_threads)) {
+            (OutputKind::Bgzf, None) => {
                 let mut writer = Box::new(bgzf::io::Writer::new(file));
                 writer
                     .write_all(text.as_bytes())
                     .map_err(|e| io_err(path, e))?;
-                let mut indexer = Box::<tabix::index::Indexer>::default();
-                indexer
-                    .set_header(noodles::csi::binning_index::index::header::Builder::vcf().build());
-                let index = if create_index {
-                    let mut name = path.as_os_str().to_owned();
-                    name.push(".tbi");
-                    let index_path = PathBuf::from(name);
-                    let tmp_index = temp_beside(&index_path)?;
-                    Some((index_path, tmp_index))
-                } else {
-                    None
-                };
                 Sink::Bgzf {
                     writer,
-                    indexer,
-                    index,
+                    indexer: Box::new(vcf_indexer()),
+                    index: index_files(path, create_index)?,
                 }
             }
-            OutputKind::Vcf => {
+            (OutputKind::Bgzf, Some(compressors)) => {
+                let indexer = Arc::new(Mutex::new(vcf_indexer()));
+                let mut pipeline = Box::new(record_pipeline(file, compressors, &header, &indexer));
+                pipeline
+                    .push_bytes(text.into_bytes())
+                    .map_err(|e| at_path(e, path))?;
+                Sink::Pipeline {
+                    pipeline,
+                    indexer,
+                    index: index_files(path, create_index)?,
+                }
+            }
+            (OutputKind::Vcf, _) => {
                 let mut w = BufWriter::new(file);
                 w.write_all(text.as_bytes()).map_err(|e| io_err(path, e))?;
                 Sink::Plain(w)
@@ -680,30 +827,41 @@ impl VcfWriter {
     /// Encodes and writes one record (`VCFEncoder` with `allowMissingFieldsInHeader` false: an
     /// INFO key or filter the header does not declare is an error, with htsjdk's message). The
     /// `.tbi` indexes it over `vc.start..=vc.end`, as htsjdk's on-the-fly index uses
-    /// `getEnd()`: for a GVCF block record `end` is its INFO `END`.
+    /// `getEnd()`: for a GVCF block record `end` is its INFO `END`. Through the writer pipeline
+    /// the record is cloned ([`VcfWriter::write_owned`]).
     pub fn write(&mut self, vc: &VariantContext) -> Result<(), HcError> {
-        let name = self.header.contigs.get(vc.contig).ok_or_else(|| {
-            HcError::Variant(format!(
-                "contig index {} is not in the VCF header's dictionary",
-                vc.contig
-            ))
-        })?;
-        let missing = |id: &str, field: &str| {
-            HcError::Variant(format!(
-                "Key {id} found in VariantContext field {field} at {name}:{} but this key isn't \
-                 defined in the VCFHeader.  We require all VCFs to have complete VCF headers by \
-                 default.",
-                vc.start
-            ))
+        if matches!(self.sink, Sink::Pipeline { .. }) {
+            return self.write_owned(vc.clone());
+        }
+        self.write_now(vc)
+    }
+
+    /// [`VcfWriter::write`] for a record the writer may keep. Through the writer pipeline the
+    /// header checks (contig, FILTER and INFO keys) and the index's check of the positions run
+    /// here, and the record is encoded, written and indexed on the pipeline's threads: an error
+    /// there (an allele the record lacks, an I/O error, the indexer's) is returned by a later
+    /// write, by [`VcfWriter::finish`] or by [`VcfWriter::abort`].
+    pub fn write_owned(&mut self, vc: VariantContext) -> Result<(), HcError> {
+        let Sink::Pipeline { pipeline, .. } = &mut self.sink else {
+            return self.write_now(&vc);
         };
-        if let Some(f) = &vc.filters {
-            if let Some(f) = f.iter().find(|f| !self.header.filter_ids.contains(*f)) {
-                return Err(missing(f, "FILTER"));
+        let name = checked_name(&self.header, &vc)?;
+        let (start, end) = match (indexable(vc.start), indexable(vc.end)) {
+            (Ok(start), Ok(end)) => (start, end),
+            (Err(e), _) | (_, Err(e)) => {
+                // On the calling thread the record is encoded first: its error comes first.
+                encode_record(&vc, name)?;
+                return Err(e);
             }
-        }
-        if let Some(k) = vc.info.keys().find(|k| !self.header.info_ids.contains(*k)) {
-            return Err(missing(k, "INFO"));
-        }
+        };
+        pipeline
+            .push(QueuedRecord { vc, start, end })
+            .map_err(|e| at_path(e, &self.path))
+    }
+
+    /// [`VcfWriter::write`] on the calling thread.
+    fn write_now(&mut self, vc: &VariantContext) -> Result<(), HcError> {
+        let name = checked_name(&self.header, vc)?;
         let mut line = encode_record(vc, name)?;
         line.push('\n');
         match &mut self.sink {
@@ -718,23 +876,24 @@ impl VcfWriter {
                     .write_all(line.as_bytes())
                     .map_err(|e| io_err(&self.path, e))?;
                 let end = writer.virtual_position();
-                let pos = |p: i32| {
-                    usize::try_from(p)
-                        .ok()
-                        .and_then(|p| Position::try_from(p).ok())
-                        .ok_or_else(|| {
-                            HcError::Variant(format!("record position {p} cannot be indexed"))
-                        })
-                };
                 indexer
-                    .add_record(name, pos(vc.start)?, pos(vc.end)?, Chunk::new(start, end))
+                    .add_record(
+                        name,
+                        indexable(vc.start)?,
+                        indexable(vc.end)?,
+                        Chunk::new(start, end),
+                    )
                     .map_err(|e| io_err(&self.path, e))
             }
+            Sink::Pipeline { .. } => Err(HcError::Internal(
+                "a record for the writer pipeline was written on the calling thread".into(),
+            )),
         }
     }
 
     /// Completes the file (for BGZF the EOF block and the `.tbi`) and moves it into place: the
-    /// index first, the VCF last.
+    /// index first, the VCF last. Through the writer pipeline, the pipeline's first error (in
+    /// record order) is returned instead, and nothing is moved.
     pub fn finish(self) -> Result<(), HcError> {
         let VcfWriter {
             path, sink, tmp, ..
@@ -752,6 +911,25 @@ impl VcfWriter {
                 (*writer).finish().map_err(|e| io_err(&path, e))?;
                 match index {
                     Some((index_path, tmp_index)) => {
+                        tabix::fs::write(tmp_index.path(), &indexer.build())
+                            .map_err(|e| io_err(&index_path, e))?;
+                        Some((index_path, tmp_index))
+                    }
+                    None => None,
+                }
+            }
+            Sink::Pipeline {
+                pipeline,
+                indexer,
+                index,
+            } => {
+                // The file is complete and every record indexed once the threads are joined.
+                drop((*pipeline).finish().map_err(|e| at_path(e, &path))?);
+                match index {
+                    Some((index_path, tmp_index)) => {
+                        let indexer = std::mem::take(
+                            &mut *indexer.lock().unwrap_or_else(PoisonError::into_inner),
+                        );
                         tabix::fs::write(tmp_index.path(), &indexer.build())
                             .map_err(|e| io_err(&index_path, e))?;
                         Some((index_path, tmp_index))
@@ -777,6 +955,25 @@ impl VcfWriter {
         }
         Ok(())
     }
+
+    /// Gives up the output: the temporary files are removed and nothing is moved into place.
+    /// Through the writer pipeline, the records written so far are still encoded, written and
+    /// indexed first (to the temporary file) and the pipeline's first error among them is
+    /// returned; None on the calling thread, whose errors were all returned already.
+    pub fn abort(self) -> Option<HcError> {
+        let VcfWriter {
+            path, sink, tmp, ..
+        } = self;
+        let error = match sink {
+            Sink::Pipeline { pipeline, .. } => (*pipeline).abort().map(|e| at_path(e, &path)),
+            sink => {
+                drop(sink);
+                None
+            }
+        };
+        drop(tmp);
+        error
+    }
 }
 
 /// A HaplotypeCaller run's output file, VCF or GVCF (`HaplotypeCaller.onTraversalStart`): the
@@ -797,13 +994,16 @@ impl RecordOutput {
     /// first sample and the `##GATKCommandLine` line (dated now; empty for an empty
     /// `command_line`). `reference_names` are the reference dictionary's contig names, in order.
     /// `command_line` None (`--add-output-vcf-command-line false`) leaves out the `##source` and
-    /// `##GATKCommandLine` lines.
+    /// `##GATKCommandLine` lines. BGZF output with `writer_threads` of at least 1 is written
+    /// through the writer pipeline with that many compressor threads
+    /// ([`VcfWriter::create_with_threads`]).
     pub fn create(
         path: &Path,
         reads_header: &sam::Header,
         reference_names: &[String],
         command_line: Option<&str>,
         create_index: bool,
+        writer_threads: usize,
         header: impl FnOnce(&[(String, u64)], &str, &str) -> VcfHeader,
     ) -> Result<RecordOutput, HcError> {
         let samples = samples_from_header(reads_header);
@@ -833,13 +1033,14 @@ impl RecordOutput {
             vcf_header = vcf_header.without_tool_lines();
         }
         Ok(RecordOutput {
-            writer: VcfWriter::create_with(path, vcf_header, create_index)?,
+            writer: VcfWriter::create_with_threads(path, vcf_header, create_index, writer_threads)?,
             contig_map,
             records: 0,
         })
     }
 
-    /// Writes `records`, in order.
+    /// Writes `records`, in order. Through the writer pipeline an error of an earlier record may
+    /// come from here, or from [`RecordOutput::finish`] or [`RecordOutput::abort`].
     pub fn write(&mut self, records: Vec<VariantContext>) -> Result<(), HcError> {
         for mut vc in records {
             vc.contig = self
@@ -853,7 +1054,7 @@ impl RecordOutput {
                         vc.contig
                     ))
                 })?;
-            self.writer.write(&vc)?;
+            self.writer.write_owned(vc)?;
             self.records += 1;
         }
         Ok(())
@@ -863,5 +1064,12 @@ impl RecordOutput {
     pub fn finish(self) -> Result<usize, HcError> {
         self.writer.finish()?;
         Ok(self.records)
+    }
+
+    /// Gives up the output after a failed run ([`VcfWriter::abort`]): the writer pipeline's first
+    /// error, if any. It concerns a record written before whatever ended the run, so it is the
+    /// run's error.
+    pub fn abort(self) -> Option<HcError> {
+        self.writer.abort()
     }
 }

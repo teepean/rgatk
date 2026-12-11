@@ -404,6 +404,8 @@ impl VcfCaller {
     /// `command_line` is the run's command line for the `##GATKCommandLine` line (dated now), or
     /// empty for no such line; None (`--add-output-vcf-command-line false`) leaves out the
     /// `##source` line as well. `create_index` false writes no `.tbi` for BGZF output.
+    /// `writer_threads` is as for [`RecordOutput::create`].
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         path: &Path,
         reads_header: &sam::Header,
@@ -412,6 +414,7 @@ impl VcfCaller {
         options: AnnotationOptions,
         command_line: Option<&str>,
         create_index: bool,
+        writer_threads: usize,
     ) -> Result<VcfCaller, HcError> {
         let out = RecordOutput::create(
             path,
@@ -419,6 +422,7 @@ impl VcfCaller {
             reference_names,
             command_line,
             create_index,
+            writer_threads,
             |dict, sample, command_line_line| {
                 let header = VcfHeader::haplotype_caller(dict, sample, "", command_line_line);
                 if options.exclude_qual_by_depth {
@@ -455,6 +459,12 @@ impl VcfCaller {
     /// Flushes the file (and writes the `.tbi` of a `.gz`).
     pub fn finish(self) -> Result<usize, HcError> {
         self.out.finish()
+    }
+
+    /// Gives up the output after a failed run ([`RecordOutput::abort`]): the writer pipeline's
+    /// first error, which comes before the run's own.
+    pub fn abort(self) -> Option<HcError> {
+        self.out.abort()
     }
 }
 

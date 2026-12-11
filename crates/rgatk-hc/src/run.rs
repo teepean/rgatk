@@ -8,7 +8,10 @@
 //! more, the region stage runs on worker threads ([`crate::par::run_ordered`]), the reader
 //! running ahead of the ordered stage within [`HcRunConfig::tuning`]'s window, and idle workers
 //! help compute a heavy region's read likelihoods ([`crate::help`], split as the tuning says);
-//! the records, and every draw from the generator, are the same for any thread count.
+//! the records, and every draw from the generator, are the same for any thread count. BGZF output
+//! is then encoded, compressed and written on threads of its own ([`crate::bgzf_pipeline`], with
+//! a quarter of the threads, 1 to 4, as compressors), the same bytes; when the run fails, the
+//! pipeline's error (of a record written earlier) is the one returned.
 //!
 //! In GVCF mode ([`HcRunConfig::gvcf`]) the region stage is
 //! [`crate::gvcf::region::call_region_gvcf`] for every region, inactive ones included (only a
@@ -245,6 +248,7 @@ fn run(
         header,
     } = open_inputs(config)?;
     let (ploidy, options) = (config.ploidy, config.annotations);
+    let unthreaded = observer.is_some() || config.threads.is_single();
     let mut vcf = VcfCaller::create(
         &config.output,
         &header,
@@ -255,6 +259,7 @@ fn run(
             .add_output_vcf_command_line
             .then_some(config.command_line.as_str()),
         config.create_index,
+        writer_threads(config.threads, unthreaded),
     )?;
     let split = config.tuning.split;
     // A replacement stage ignores the helpers.
@@ -274,42 +279,46 @@ fn run(
         }
     };
     let rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let (stats, pool): (RegionRunStats, Option<PoolStats>) =
-        if observer.is_some() || config.threads.is_single() {
-            // The downsampler and the QD draws share the generator.
-            let rng = RefCell::new(rng);
-            let stats = serial(
-                config,
-                &mut source,
-                &reference,
-                &intervals,
-                &header,
-                &mut CellRandom(&rng),
-                observer,
-                &stage,
-                &mut |calls| {
-                    let records = vcf.emit(calls, &mut rng.borrow_mut())?;
-                    vcf.write(records)
-                },
-            )?;
-            (stats, None)
-        } else {
-            let (stats, _, pool) = par::run_ordered(
-                config.threads,
-                &config.cancel,
-                rng,
-                par::RngMode::Barrier,
-                config.tuning.window,
-                |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
-                |region: &AssemblyRegion| custom_stage.bypass(region),
-                stage,
-                |calls, turn| {
-                    let records = turn.draw(|rng| vcf.emit(calls, rng))?;
-                    vcf.write(records)
-                },
-            )?;
-            (stats, Some(pool))
-        };
+    let ran: Result<(RegionRunStats, Option<PoolStats>), HcError> = if unthreaded {
+        // The downsampler and the QD draws share the generator.
+        let rng = RefCell::new(rng);
+        serial(
+            config,
+            &mut source,
+            &reference,
+            &intervals,
+            &header,
+            &mut CellRandom(&rng),
+            observer,
+            &stage,
+            &mut |calls| {
+                let records = vcf.emit(calls, &mut rng.borrow_mut())?;
+                vcf.write(records)
+            },
+        )
+        .map(|stats| (stats, None))
+    } else {
+        par::run_ordered(
+            config.threads,
+            &config.cancel,
+            rng,
+            par::RngMode::Barrier,
+            config.tuning.window,
+            |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
+            |region: &AssemblyRegion| custom_stage.bypass(region),
+            stage,
+            |calls, turn| {
+                let records = turn.draw(|rng| vcf.emit(calls, rng))?;
+                vcf.write(records)
+            },
+        )
+        .map(|(stats, _, pool)| (stats, Some(pool)))
+    };
+    let (stats, pool) = match ran {
+        Ok(done) => done,
+        // The writer pipeline's error concerns a record written before whatever ended the run.
+        Err(e) => return Err(vcf.abort().unwrap_or(e)),
+    };
     let records = vcf.finish()?;
     report_pool(pool.as_ref());
     Ok(summary(stats, records))
@@ -345,6 +354,18 @@ fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
         names,
         header,
     })
+}
+
+/// The compressor threads of a run's BGZF writer pipeline ([`crate::bgzf_pipeline`]): none for
+/// a run on the calling thread (`unthreaded`: one thread, or an observer), whose writer stays
+/// there too; else a quarter of the threads, from 1 to 4. With them the run has an encoder and a
+/// writer thread besides; plain VCF output never uses them.
+fn writer_threads(threads: Threads, unthreaded: bool) -> usize {
+    if unthreaded {
+        0
+    } else {
+        (threads.get() / 4).clamp(1, 4)
+    }
 }
 
 fn summary(stats: RegionRunStats, records: usize) -> HcRunSummary {
@@ -427,6 +448,7 @@ fn run_gvcf(
         ..config.annotations
     };
     let partitions = parse_partitions(&gvcf.bands)?;
+    let unthreaded = observer.is_some() || config.threads.is_single();
     let mut out = GvcfCaller::create(
         &config.output,
         &header,
@@ -438,6 +460,7 @@ fn run_gvcf(
             .add_output_vcf_command_line
             .then_some(config.command_line.as_str()),
         config.create_index,
+        writer_threads(config.threads, unthreaded),
     )?;
     let bypass = |region: &AssemblyRegion| match custom_stage {
         GvcfStage::Every(_) => None,
@@ -461,43 +484,47 @@ fn run_gvcf(
         }
     };
     let rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let (stats, pool): (RegionRunStats, Option<PoolStats>) =
-        if observer.is_some() || config.threads.is_single() {
-            // Only the downsampler draws: the traversal owns the generator.
-            let mut rng = rng;
-            let stats = serial(
-                config,
-                &mut source,
-                &reference,
-                &intervals,
-                &header,
-                &mut rng,
-                observer,
-                &stage,
-                &mut |items| {
-                    let records = timer.combine(|| out.emit(items))?;
-                    timer.write(|| out.write(records))
-                },
-            )?;
-            (stats, None)
-        } else {
-            let (stats, _, pool) = par::run_ordered(
-                config.threads,
-                &config.cancel,
-                rng,
-                par::RngMode::ReaderOnly,
-                config.tuning.window,
-                |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
-                bypass,
-                stage,
-                |items, turn| {
-                    drop(turn);
-                    let records = timer.combine(|| out.emit(items))?;
-                    timer.write(|| out.write(records))
-                },
-            )?;
-            (stats, Some(pool))
-        };
+    let ran: Result<(RegionRunStats, Option<PoolStats>), HcError> = if unthreaded {
+        // Only the downsampler draws: the traversal owns the generator.
+        let mut rng = rng;
+        serial(
+            config,
+            &mut source,
+            &reference,
+            &intervals,
+            &header,
+            &mut rng,
+            observer,
+            &stage,
+            &mut |items| {
+                let records = timer.combine(|| out.emit(items))?;
+                timer.write(|| out.write(records))
+            },
+        )
+        .map(|stats| (stats, None))
+    } else {
+        par::run_ordered(
+            config.threads,
+            &config.cancel,
+            rng,
+            par::RngMode::ReaderOnly,
+            config.tuning.window,
+            |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
+            bypass,
+            stage,
+            |items, turn| {
+                drop(turn);
+                let records = timer.combine(|| out.emit(items))?;
+                timer.write(|| out.write(records))
+            },
+        )
+        .map(|(stats, _, pool)| (stats, Some(pool)))
+    };
+    let (stats, pool) = match ran {
+        Ok(done) => done,
+        // The writer pipeline's error concerns a record written before whatever ended the run.
+        Err(e) => return Err(out.abort().unwrap_or(e)),
+    };
     let records = timer.write(|| out.finish())?;
     timer.report();
     report_pool(pool.as_ref());
@@ -530,7 +557,8 @@ fn report_pool(pool: Option<&PoolStats>) {
 /// The ordered stage's busy time in a GVCF run, against the run's wall time; kept only under
 /// `RGATK_HC_STATS=1` and printed by [`OrderedStats::report`]. The time is split into the
 /// combiner (the deletion queue, deferred regions and the block combiner: what the spec's approach
-/// B would move) and the writer (VCF text, BGZF compression and the index).
+/// B would move) and the writer (VCF text, BGZF compression and the index; for threaded BGZF output
+/// only handing the records to the writer pipeline, and its end at the finish).
 struct OrderedStats {
     /// When the run started; `None` when `RGATK_HC_STATS` is not `1`.
     start: Option<Instant>,
