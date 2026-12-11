@@ -28,6 +28,11 @@
 //! then prints what the helpers did and how long the reader waited at downsampler draws, how
 //! often the workers slept (and how many of those wake-ups found nothing to do), and how often
 //! and how long the reader and the ordered stage waited for room and for results (`report_pool`).
+//! The threaded reader hands the per-position work (pileups and `isActive`) to the workers in
+//! chunks ([`crate::chunked`], cut and bounded as [`Tuning::chunking`] says); in VCF mode it
+//! catches its region cutter up before each downsampler draw, so the draws and the QD fix-ups
+//! share the generator in GATK's order. A threaded run then also prints what the chunked reader
+//! did (`report_chunks`).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -44,6 +49,7 @@ use crate::call_region::{
     call_region_with, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext,
     VcfCaller,
 };
+use crate::chunked::{find_regions_chunked, ChunkStats, Chunking, FrontEnd};
 use crate::gvcf::output::GvcfCaller;
 use crate::gvcf::region::{
     call_region_gvcf_with, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY,
@@ -52,7 +58,7 @@ use crate::gvcf::{parse_partitions, GvcfOptions};
 use crate::help::Helpers;
 use crate::par::PoolStats;
 use crate::read_likelihood_engine::LikelihoodSplit;
-use crate::regions::{AssemblyRegion, CellRandom, RegionRunStats, RunRandom};
+use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
 use crate::{
     find_regions, par, parse_intervals, whole_contigs_in_reads_order, DownsampleEvent, HcError,
     ReadSource,
@@ -104,6 +110,9 @@ pub struct Tuning {
     /// byte budget, and the regions not yet through it within a count ([`par::Window`]; a run on
     /// one thread has no reader of its own).
     pub window: par::Window,
+    /// How the threaded reader cuts positions into chunks for the workers and how far it runs
+    /// ahead of them ([`Chunking`]; a run on one thread reads sequentially).
+    pub chunking: Chunking,
 }
 
 /// What a run did.
@@ -280,7 +289,8 @@ fn run(
         }
     };
     let rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let ran: Result<(RegionRunStats, Option<PoolStats>), HcError> = if unthreaded {
+    type Threaded = (PoolStats, ChunkStats);
+    let ran: Result<(RegionRunStats, Option<Threaded>), HcError> = if unthreaded {
         // The downsampler and the QD draws share the generator.
         let rng = RefCell::new(rng);
         serial(
@@ -299,13 +309,30 @@ fn run(
         )
         .map(|stats| (stats, None))
     } else {
-        par::run_ordered(
+        // The per-position work goes to the workers too, in chunks (`crate::chunked`); the
+        // reader catches its cutter up before each downsampler draw (the draw rule).
+        par::run_ordered_with_side(
             config.threads,
             &config.cancel,
             rng,
             par::RngMode::Barrier,
             config.tuning.window,
-            |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
+            |rng, sink, side| {
+                find_regions_chunked(
+                    &mut source,
+                    &reference,
+                    &intervals,
+                    ploidy,
+                    rng,
+                    sink,
+                    &FrontEnd {
+                        side,
+                        chunking: config.tuning.chunking,
+                        mode: par::RngMode::Barrier,
+                    },
+                    &mut ReaderHooks::default(),
+                )
+            },
             |region: &AssemblyRegion| custom_stage.bypass(region),
             stage,
             |calls, turn| {
@@ -313,7 +340,7 @@ fn run(
                 vcf.write(records)
             },
         )
-        .map(|(stats, _, pool)| (stats, Some(pool)))
+        .map(|((stats, chunks), _, pool)| (stats, Some((pool, chunks))))
     };
     let (stats, pool) = match ran {
         Ok(done) => done,
@@ -321,7 +348,10 @@ fn run(
         Err(e) => return Err(vcf.abort().unwrap_or(e)),
     };
     let records = vcf.finish()?;
-    report_pool(pool.as_ref());
+    report_pool(pool.as_ref().map(|(pool, _)| pool));
+    if let Some((_, chunks)) = &pool {
+        report_chunks(chunks);
+    }
     Ok(summary(stats, records))
 }
 
@@ -485,7 +515,8 @@ fn run_gvcf(
         }
     };
     let rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let ran: Result<(RegionRunStats, Option<PoolStats>), HcError> = if unthreaded {
+    type Threaded = (PoolStats, ChunkStats);
+    let ran: Result<(RegionRunStats, Option<Threaded>), HcError> = if unthreaded {
         // Only the downsampler draws: the traversal owns the generator.
         let mut rng = rng;
         serial(
@@ -504,13 +535,29 @@ fn run_gvcf(
         )
         .map(|stats| (stats, None))
     } else {
-        par::run_ordered(
+        // The per-position work goes to the workers too, in chunks (`crate::chunked`).
+        par::run_ordered_with_side(
             config.threads,
             &config.cancel,
             rng,
             par::RngMode::ReaderOnly,
             config.tuning.window,
-            |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
+            |rng, sink, side| {
+                find_regions_chunked(
+                    &mut source,
+                    &reference,
+                    &intervals,
+                    ploidy,
+                    rng,
+                    sink,
+                    &FrontEnd {
+                        side,
+                        chunking: config.tuning.chunking,
+                        mode: par::RngMode::ReaderOnly,
+                    },
+                    &mut ReaderHooks::default(),
+                )
+            },
             bypass,
             stage,
             |items, turn| {
@@ -519,7 +566,7 @@ fn run_gvcf(
                 timer.write(|| out.write(records))
             },
         )
-        .map(|(stats, _, pool)| (stats, Some(pool)))
+        .map(|((stats, chunks), _, pool)| (stats, Some((pool, chunks))))
     };
     let (stats, pool) = match ran {
         Ok(done) => done,
@@ -528,7 +575,10 @@ fn run_gvcf(
     };
     let records = timer.write(|| out.finish())?;
     timer.report();
-    report_pool(pool.as_ref());
+    report_pool(pool.as_ref().map(|(pool, _)| pool));
+    if let Some((_, chunks)) = &pool {
+        report_chunks(chunks);
+    }
     Ok(summary(stats, records))
 }
 
@@ -570,6 +620,26 @@ pub(crate) fn report_pool(pool: Option<&PoolStats>) {
         w.room.time.as_secs_f64(),
         w.ordered,
         w.ordered_time.as_secs_f64()
+    );
+}
+
+/// Under `RGATK_HC_STATS=1`, for a run with the chunked reader, one stderr line: `RGATK_HC_STATS
+/// reader: <c> chunks, <p> positions; waited <w> times, <s>s for chunk results; <k> draw
+/// catch-ups; at most <f> chunks in flight, <r> reads cached` ([`ChunkStats`]).
+pub fn report_chunks(stats: &ChunkStats) {
+    if !stats_wanted() {
+        return;
+    }
+    eprintln!(
+        "RGATK_HC_STATS reader: {} chunks, {} positions; waited {} times, {:.3}s for chunk \
+         results; {} draw catch-ups; at most {} chunks in flight, {} reads cached",
+        stats.chunks,
+        stats.positions,
+        stats.waits,
+        stats.wait_time.as_secs_f64(),
+        stats.catch_ups,
+        stats.max_in_flight,
+        stats.max_cached_reads
     );
 }
 

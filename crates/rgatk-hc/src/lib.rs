@@ -1,6 +1,8 @@
 //! rgatk-hc: GATK 4.6.2.0 HaplotypeCaller (normal and GVCF modes) and GenotypeGVCFs in Rust.
 
 pub mod activity;
+#[doc(hidden)]
+pub mod activity_chunk;
 pub mod af_calculator;
 pub mod annotate;
 pub mod assembler;
@@ -8,6 +10,7 @@ pub mod assembly_out;
 pub mod bgzf_pipeline;
 pub mod call_region;
 pub mod calling;
+pub mod chunked;
 pub mod cigar;
 pub mod cigar_utils;
 pub mod clipping;
@@ -33,6 +36,8 @@ pub mod par;
 pub mod phasing;
 pub mod pileup;
 pub mod profile;
+#[doc(hidden)]
+pub mod read_front;
 pub mod read_likelihood_engine;
 pub mod read_order;
 pub mod reads;
@@ -60,4 +65,6 @@ pub use regions::{
     find_regions, whole_contigs_in_reads_order, AssemblyRegion, CellRandom, RegionRunStats,
     RegionSink, RunRandom,
 };
+#[doc(hidden)]
+pub use regions::{find_regions_traced, ReaderHooks, TraceEvent};
 pub use run::{run_haplotype_caller, HcRunConfig, HcRunSummary};

@@ -8,12 +8,19 @@
 //! file to be byte-identical to GATK's `<case>.state` and the haplotype rows to equal the
 //! bamout's `ArtificialHaplotypeRG` records (`<case>.haplotypes.tsv`).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::chunked::{regions_on_threads, Held, CHUNKINGS};
+
 use rgatk_common::reference;
 use rgatk_hc::assembly_out::{AssemblyStats, AssemblyWriter};
-use rgatk_hc::{find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource};
+use rgatk_hc::par::RngMode;
+use rgatk_hc::{
+    find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource, ReaderHooks,
+};
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 fn root() -> PathBuf {
@@ -194,4 +201,106 @@ fn assembly_matches_gatk_goldens() {
     assert!(total.reference_only > 0, "{total:?}");
     assert!(total.no_variation > total.reference_only, "{total:?}");
     assert!(total.genotyped > 0, "{total:?}");
+}
+
+/// [`run_case`] with the chunked reader on `workers` worker threads at `chunking` (GVCF mode's
+/// generator: the reader's draws never wait), the assembly run by the ordered stage.
+fn run_case_on_threads(
+    case: &Case,
+    workers: usize,
+    chunking: rgatk_hc::chunked::Chunking,
+) -> Result<(Vec<u8>, Vec<u8>), HcError> {
+    let inputs = root().join("tests/golden/hc/inputs");
+    let input = match case.input.as_str() {
+        "bam" => inputs.join(format!("{}.bam", case.fixture)),
+        "cram" => inputs.join(format!("{}.cram", case.fixture)),
+        other => panic!("{}: unknown input kind {other}", case.name),
+    };
+    let reference = reference::open(&root().join("tests/fixtures/hc").join(&case.reference))?;
+    let mut source = ReadSource::open(&input, None, &reference)?;
+    let intervals = if case.args.is_empty() {
+        whole_contigs_in_reads_order(&mut source, &reference)?
+    } else {
+        parse_intervals(&interval_args(&case.args), &reference.dictionary())?
+    };
+    let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
+    let header = source.header().clone();
+    let mut state = Vec::new();
+    let mut rows = Vec::new();
+    let mut writer = AssemblyWriter::new(Some(&mut state), Some(&mut rows));
+    regions_on_threads(
+        &mut source,
+        &reference,
+        &intervals,
+        case.ploidy,
+        workers,
+        chunking,
+        RngMode::ReaderOnly,
+        &mut ReaderHooks::default(),
+        |region| Ok(Held(region.clone())),
+        |region, turn| {
+            drop(turn);
+            writer.region(&region.0, &header, &names[region.0.span.contig])
+        },
+    )?;
+    drop(writer);
+    Ok((state, rows))
+}
+
+/// The goldens through the chunked reader on threads, at every chunking.
+#[test]
+fn assembly_matches_gatk_goldens_on_threads() {
+    let cases = cases();
+    let mut failures = Vec::new();
+    for case in &cases {
+        let exit: i32 = String::from_utf8(golden(&case.name, "exit"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for workers in [1, 2, 3, 8] {
+            for (chunking_name, chunking) in CHUNKINGS {
+                let what = format!("{} ({workers} workers, {chunking_name})", case.name);
+                match (
+                    exit,
+                    case.expect.strip_prefix("fail:"),
+                    run_case_on_threads(case, workers, chunking),
+                ) {
+                    (0, None, Ok((state, rows))) => {
+                        let (g_state, g_rows) = (
+                            golden(&case.name, "state"),
+                            golden(&case.name, "haplotypes.tsv"),
+                        );
+                        if state != g_state {
+                            failures.push(format!(
+                                "{what}: .state differs at {}",
+                                first_difference(&g_state, &state)
+                            ));
+                        }
+                        if rows != g_rows {
+                            failures.push(format!(
+                                "{what}: haplotype rows differ at {}",
+                                first_difference(&g_rows, &rows)
+                            ));
+                        }
+                    }
+                    (e, Some(text), Err(err)) if e != 0 => {
+                        let msg = err.to_string();
+                        if !msg.contains(text) {
+                            failures.push(format!(
+                                "{what}: rgatk error {msg:?} does not contain {text:?}"
+                            ));
+                        }
+                    }
+                    (e, expect, Ok(_)) => failures.push(format!(
+                        "{what}: GATK exit {e} (expect {expect:?}), rgatk succeeded"
+                    )),
+                    (e, expect, Err(err)) => failures.push(format!(
+                        "{what}: GATK exit {e} (expect {expect:?}), rgatk failed: {err}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

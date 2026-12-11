@@ -8,12 +8,19 @@
 //! (`<case>.regions.tsv`). A case GATK failed (`<case>.exit` non-zero) must fail in rgatk too,
 //! with an error containing the text of the case's `fail:<text>` column.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::chunked::{regions_on_threads, Held, CHUNKINGS};
+
 use rgatk_common::reference;
+use rgatk_hc::par::RngMode;
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
-use rgatk_hc::{find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource};
+use rgatk_hc::{
+    find_regions, parse_intervals, whole_contigs_in_reads_order, HcError, ReadSource, ReaderHooks,
+};
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 fn root() -> PathBuf {
@@ -238,4 +245,107 @@ fn reads_cram_golden_input_covers_the_cram_cases() {
         })
     });
     assert!(shared, "no multi-reference slice in reads.cram: {crai:?}");
+}
+
+/// [`run_case`] with the chunked reader on `workers` worker threads at `chunking` (GVCF mode's
+/// generator: the reader's draws never wait), the rows written by the ordered stage.
+fn run_case_on_threads(
+    case: &Case,
+    workers: usize,
+    chunking: rgatk_hc::chunked::Chunking,
+) -> Result<(Vec<u8>, Vec<u8>, usize), HcError> {
+    let inputs = root().join("tests/golden/hc/inputs");
+    let input = match case.input.as_str() {
+        "bam" => inputs.join(format!("{}.bam", case.fixture)),
+        "cram" => inputs.join(format!("{}.cram", case.fixture)),
+        "bam-noindex" => inputs.join(format!("{}.noindex.bam", case.fixture)),
+        other => panic!("{}: unknown input kind {other}", case.name),
+    };
+    let reference = reference::open(&root().join("tests/fixtures/hc").join(&case.reference))?;
+    let mut source = ReadSource::open(&input, None, &reference)?;
+    let intervals = if case.args.is_empty() {
+        whole_contigs_in_reads_order(&mut source, &reference)?
+    } else {
+        parse_intervals(&interval_args(&case.args), &reference.dictionary())?
+    };
+    let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
+    let mut igv = Vec::new();
+    let mut rows = Vec::new();
+    write_igv_header(&mut igv).unwrap();
+    let (stats, _, _) = regions_on_threads(
+        &mut source,
+        &reference,
+        &intervals,
+        case.ploidy,
+        workers,
+        chunking,
+        RngMode::ReaderOnly,
+        &mut ReaderHooks::default(),
+        |region| Ok(Held(region.clone())),
+        |region, turn| {
+            drop(turn);
+            let region = region.0;
+            let name = &names[region.span.contig];
+            write_igv_rows(&mut igv, &region, name).unwrap();
+            write_reads_row(&mut rows, &region, name).unwrap();
+            Ok(())
+        },
+    )?;
+    Ok((igv, rows, stats.downsample_events.len()))
+}
+
+/// The goldens through the chunked reader on threads, at every chunking.
+#[test]
+fn regions_match_gatk_goldens_on_threads() {
+    let cases = cases();
+    let mut failures = Vec::new();
+    for case in &cases {
+        let exit: i32 = String::from_utf8(golden(&case.name, "exit"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for workers in [1, 2, 3, 8] {
+            for (chunking_name, chunking) in CHUNKINGS {
+                let what = format!("{} ({workers} workers, {chunking_name})", case.name);
+                match (
+                    exit,
+                    case.expect.strip_prefix("fail:"),
+                    run_case_on_threads(case, workers, chunking),
+                ) {
+                    (0, None, Ok((igv, rows, _))) => {
+                        let (g_igv, g_rows) =
+                            (golden(&case.name, "igv"), golden(&case.name, "regions.tsv"));
+                        if igv != g_igv {
+                            failures.push(format!(
+                                "{what}: .igv differs at {}",
+                                first_difference(&g_igv, &igv)
+                            ));
+                        }
+                        if rows != g_rows {
+                            failures.push(format!(
+                                "{what}: region reads differ at {}",
+                                first_difference(&g_rows, &rows)
+                            ));
+                        }
+                    }
+                    (e, Some(text), Err(err)) if e != 0 => {
+                        let msg = err.to_string();
+                        if !msg.contains(text) {
+                            failures.push(format!(
+                                "{what}: rgatk error {msg:?} does not contain {text:?}"
+                            ));
+                        }
+                    }
+                    (e, expect, Ok(_)) => failures.push(format!(
+                        "{what}: GATK exit {e} (expect {expect:?}), rgatk succeeded"
+                    )),
+                    (e, expect, Err(err)) => failures.push(format!(
+                        "{what}: GATK exit {e} (expect {expect:?}), rgatk failed: {err}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
