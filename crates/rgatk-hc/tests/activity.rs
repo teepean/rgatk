@@ -11,6 +11,7 @@ mod common;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use common::{f64_hex, fixture as data_fixture, hex};
 use noodles::sam::alignment::io::Write as _;
@@ -384,6 +385,67 @@ fn fixture_pileups_and_activity_match_gatk() {
             assert_loci_eq(&format!("{name} batch {batch}"), &got, &want);
         }
     }
+}
+
+/// The reader stores each read once as an `Arc`: a `LocusIterator` over shared reads gives the
+/// same pileups, and `is_active` over them the same states (prob bits and kind), at every locus
+/// of the fixture run, as over owned reads.
+#[test]
+fn is_active_takes_shared_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let bam = pileup_bam(dir.path());
+    let reference = reference();
+    let mut source = ReadSource::open(&bam, None, &reference).unwrap();
+    let mut loci = 0;
+    for (contig, name, len) in [(0usize, "chr1", 3000), (1, "chr2", 1500)] {
+        let reads = contig_reads(&mut source, contig, len);
+        let bases = contig_bases(&reference, name);
+        let intervals = oracle_intervals(contig);
+        let mut owned: LocusIterator = LocusIterator::new(&intervals);
+        let mut shared: LocusIterator<Arc<HcRead>> = LocusIterator::new(&intervals);
+        for r in &reads {
+            owned.push(r.clone());
+            shared.push(Arc::new(r.clone()));
+        }
+        owned.finish();
+        shared.finish();
+        loop {
+            let (a, b) = (owned.next_locus().unwrap(), shared.next_locus().unwrap());
+            let (pos, elements) = match (a, b) {
+                (LocusPoll::Ready(pa, ea), LocusPoll::Ready(pb, eb)) => {
+                    assert_eq!((pa, &ea), (pb, &eb), "{name}: pileup");
+                    (pa, ea)
+                }
+                (LocusPoll::Done, LocusPoll::Done) => break,
+                (a, b) => panic!("{name}: polls differ: {a:?} vs {b:?}"),
+            };
+            assert_eq!(owned.reads().len(), shared.reads().len());
+            let ref_base = bases[pos as usize - 1];
+            for ploidy in 1..=4 {
+                let o = is_active(pos, &elements, owned.reads(), ref_base, ploidy, MBQ);
+                let s = is_active(pos, &elements, shared.reads(), ref_base, ploidy, MBQ);
+                assert_eq!(s.pos, o.pos);
+                assert_eq!(
+                    s.prob.to_bits(),
+                    o.prob.to_bits(),
+                    "{name}:{pos} ploidy {ploidy}"
+                );
+                match (o.kind, s.kind) {
+                    (ActivityKind::Normal, ActivityKind::Normal) => {}
+                    (
+                        ActivityKind::HighQualitySoftClips(x),
+                        ActivityKind::HighQualitySoftClips(y),
+                    ) => {
+                        assert_eq!(x.to_bits(), y.to_bits(), "{name}:{pos} ploidy {ploidy}")
+                    }
+                    (x, y) => panic!("{name}:{pos} ploidy {ploidy}: {x:?} vs {y:?}"),
+                }
+            }
+            assert!(owned.look_ahead().unwrap() && shared.look_ahead().unwrap());
+            loci += 1;
+        }
+    }
+    assert!(loci > 500, "{loci} loci");
 }
 
 #[test]

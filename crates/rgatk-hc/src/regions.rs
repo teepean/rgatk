@@ -31,8 +31,8 @@ use crate::downsample::MAX_READS_PER_ALIGNMENT_START;
 use crate::pileup::{LocusIterator, LocusPoll};
 use crate::profile::{BandPassActivityProfile, RegionSpan};
 use crate::{
-    is_active, iupac_transform, padded, passes_hc_filters, DownsampleEvent, HcError, HcRead,
-    Interval, PositionalDownsampler, ReadSource,
+    is_active, iupac_transform, padded, passes_hc_filters, ActivityState, DownsampleEvent, HcError,
+    HcRead, Interval, PositionalDownsampler, ReadSource,
 };
 
 /// `--min-assembly-region-size` default.
@@ -246,14 +246,16 @@ impl<I: Iterator<Item = Result<HcRead, HcError>>> ReadPipeline<I> {
     /// the next read into the locus iterator and the region read cache, or the end of the shard.
     fn feed(
         &mut self,
-        libs: &mut LocusIterator,
+        libs: &mut LocusIterator<Arc<HcRead>>,
         cache: &mut VecDeque<Arc<HcRead>>,
         rng: &mut dyn RunRandom,
     ) -> Result<(), HcError> {
         match self.next(rng)? {
             Some(read) => {
-                // ReadCachingIterator: the region read cache keeps its own handle.
-                cache.push_back(Arc::new(read.clone()));
+                // ReadCachingIterator: the region read cache keeps its own handle of the one
+                // stored read.
+                let read = Arc::new(read);
+                cache.push_back(Arc::clone(&read));
                 libs.push(read);
             }
             None => libs.finish(),
@@ -338,6 +340,132 @@ impl RegionLoader<'_> {
             self.emit(out)?;
         }
         Ok(())
+    }
+}
+
+/// The reference base at `pos` (1-based) of the contig `name`, whose bases are `ref_bases`
+/// (index 0 is position 1); past the end of the reference contig is an error.
+pub(crate) fn ref_base_at(ref_bases: &[u8], name: &str, pos: i32) -> Result<u8, HcError> {
+    ref_bases.get((pos - 1) as usize).copied().ok_or_else(|| {
+        HcError::Interval(format!(
+            "{name}:{pos} is past the end of the reference contig"
+        ))
+    })
+}
+
+/// The part of `AssemblyRegionIterator.loadNextAssemblyRegion` (AssemblyRegionIterator.java:
+/// 119-190) after a locus's activity is known: one shard's band-pass activity profile, the
+/// regions popped from it and not yet loaded, and the [`RegionLoader`] that fills them with
+/// reads and hands them to the sink. It is fed one [`ActivityState`] per interval locus, in
+/// locus order, by whichever reader drives the shard.
+pub(crate) struct Cutter<'s> {
+    contig_len: i32,
+    last_locus: i32,
+    profile: BandPassActivityProfile,
+    /// Regions popped from the profile and not yet loaded, in order.
+    pending: VecDeque<RegionSpan>,
+    loader: RegionLoader<'s>,
+}
+
+impl<'s> Cutter<'s> {
+    /// A cutter for the shard on `contig` (`contig_len` bases, from the reads header) whose
+    /// last interval locus is `last_locus`; `contig_ref` is the contig's reference, shared by its
+    /// regions.
+    pub(crate) fn new(
+        contig: usize,
+        contig_len: i32,
+        last_locus: i32,
+        contig_ref: Arc<[u8]>,
+        sink: &'s mut RegionSink<'s>,
+        stats: &'s mut RegionRunStats,
+    ) -> Cutter<'s> {
+        Cutter {
+            contig_len,
+            last_locus,
+            profile: BandPassActivityProfile::new(contig, contig_len),
+            pending: VecDeque::new(),
+            loader: RegionLoader {
+                contig_len,
+                contig_ref,
+                cache: VecDeque::new(),
+                previous_reads: None,
+                held: None,
+                sink,
+                stats,
+            },
+        }
+    }
+
+    /// The loader's read cache: every read pulled and not yet consumed by a region, in arrival
+    /// order. The reader appends each read here as it pulls it.
+    pub(crate) fn cache(&mut self) -> &mut VecDeque<Arc<HcRead>> {
+        &mut self.loader.cache
+    }
+
+    /// The regions handed to the sink so far, over the whole run (earlier shards included):
+    /// the index the next emitted region gets.
+    #[expect(
+        dead_code,
+        reason = "the chunked reader's draw rule reads it (reader step 2)"
+    )]
+    pub(crate) fn regions_emitted(&self) -> usize {
+        self.loader.stats.regions
+    }
+
+    /// One interval locus, `state.pos`, after its activity: pop the profile before adding the
+    /// locus (forced at an `-L` gap), add it, and load at most one pending region whose padded
+    /// span the locus is past (loading region i+1 hands region i to the sink). At the last locus
+    /// the profile is closed by a forced pop and every pending region is loaded.
+    ///
+    /// Every read a load needs must be in [`Cutter::cache`] first: the reads starting at or
+    /// before the next locus's context, and at the last locus every read of the shard.
+    pub(crate) fn step(&mut self, state: ActivityState) -> Result<(), HcError> {
+        let pos = state.pos;
+        // Pop before adding the locus; a locus that does not follow the profile forces
+        // conversion (an -L gap).
+        if !self.profile.is_empty() {
+            let force = pos != self.profile.end() + 1;
+            self.pending.extend(self.profile.pop_ready(
+                force,
+                MAX_ASSEMBLY_REGION_SIZE,
+                MIN_ASSEMBLY_REGION_SIZE,
+            ));
+        }
+        self.profile.add(state);
+        // A pending region is ready once the locus is past its padded span; one per locus.
+        let mut next_region = None;
+        if let Some(front) = self.pending.front() {
+            if pos > AssemblyRegion::new(*front, self.contig_len).padded_end {
+                next_region = self.pending.pop_front();
+            }
+        }
+        if pos == self.last_locus {
+            // Out of loci: close the profile.
+            if !self.profile.is_empty() {
+                self.pending.extend(self.profile.pop_ready(
+                    true,
+                    MAX_ASSEMBLY_REGION_SIZE,
+                    MIN_ASSEMBLY_REGION_SIZE,
+                ));
+            }
+            if next_region.is_none() {
+                next_region = self.pending.pop_front();
+            }
+        }
+        if let Some(span) = next_region {
+            self.loader.load(span)?;
+        }
+        if pos == self.last_locus {
+            while let Some(span) = self.pending.pop_front() {
+                self.loader.load(span)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of the shard: hands the last loaded region to the sink.
+    pub(crate) fn finish(mut self) -> Result<(), HcError> {
+        self.loader.finish()
     }
 }
 
@@ -426,22 +554,19 @@ fn run_shard(
         },
     });
     let mut pipeline = ReadPipeline::new(filtered, rng)?;
-    let mut libs = LocusIterator::new(&intervals);
-    let mut profile = BandPassActivityProfile::new(contig, contig_len);
-    let mut pending: VecDeque<RegionSpan> = VecDeque::new();
-    let mut loader = RegionLoader {
+    let mut libs: LocusIterator<Arc<HcRead>> = LocusIterator::new(&intervals);
+    let mut cutter = Cutter::new(
+        contig,
         contig_len,
-        contig_ref: Arc::clone(&ref_bases),
-        cache: VecDeque::new(),
-        previous_reads: None,
-        held: None,
+        last_locus,
+        Arc::clone(&ref_bases),
         sink,
         stats,
-    };
+    );
     loop {
         let (pos, pileup) = match libs.next_locus()? {
             LocusPoll::NeedReads => {
-                pipeline.feed(&mut libs, &mut loader.cache, rng)?;
+                pipeline.feed(&mut libs, cutter.cache(), rng)?;
                 continue;
             }
             LocusPoll::Done => break,
@@ -449,11 +574,7 @@ fn run_shard(
         };
         // isActive reads the pileup's reads, which the look-ahead below moves on from; it draws
         // nothing and depends on nothing below, so it runs first here.
-        let ref_base = *ref_bases.get((pos - 1) as usize).ok_or_else(|| {
-            HcError::Interval(format!(
-                "{name}:{pos} is past the end of the reference contig"
-            ))
-        })?;
+        let ref_base = ref_base_at(&ref_bases, name, pos)?;
         let state = is_active(
             pos,
             &pileup,
@@ -467,55 +588,24 @@ fn run_shard(
         // (AssemblyRegionIterator.java:123): the reads starting there are pulled, and the
         // downsampler has drawn for them, before any region is loaded or applied below.
         while !libs.look_ahead()? {
-            pipeline.feed(&mut libs, &mut loader.cache, rng)?;
-        }
-        // Pop before adding the locus; a locus that does not follow the profile forces
-        // conversion (an -L gap).
-        if !profile.is_empty() {
-            let force = pos != profile.end() + 1;
-            pending.extend(profile.pop_ready(
-                force,
-                MAX_ASSEMBLY_REGION_SIZE,
-                MIN_ASSEMBLY_REGION_SIZE,
-            ));
-        }
-        profile.add(state);
-        // A pending region is ready once the locus is past its padded span; one per locus.
-        let mut next_region = None;
-        if let Some(front) = pending.front() {
-            if pos > AssemblyRegion::new(*front, contig_len).padded_end {
-                next_region = pending.pop_front();
-            }
+            pipeline.feed(&mut libs, cutter.cache(), rng)?;
         }
         if pos == last_locus {
-            // Out of loci: drain the read stream into the cache and close the profile.
+            // Out of loci: drain the read stream into the cache before the cutter closes the
+            // profile and loads the remaining regions. (The pop, the add and the pending-front
+            // check that the cutter does first read no reads, so draining here, before them, is
+            // the same as draining just before the last loads.)
             while let Some(read) = pipeline.next(rng)? {
-                loader.cache.push_back(Arc::new(read));
-            }
-            if !profile.is_empty() {
-                pending.extend(profile.pop_ready(
-                    true,
-                    MAX_ASSEMBLY_REGION_SIZE,
-                    MIN_ASSEMBLY_REGION_SIZE,
-                ));
-            }
-            if next_region.is_none() {
-                next_region = pending.pop_front();
+                cutter.cache().push_back(Arc::new(read));
             }
         }
-        if let Some(span) = next_region {
-            loader.load(span)?;
-        }
+        cutter.step(state)?;
         if pos == last_locus {
-            while let Some(span) = pending.pop_front() {
-                loader.load(span)?;
-            }
             break;
         }
     }
-    loader.finish()?;
-    loader
-        .stats
+    cutter.finish()?;
+    stats
         .downsample_events
         .extend(pipeline.downsampler.events().iter().map(|e| {
             // The downsampler sees reads-header indices; RegionRunStats holds reference ones.
