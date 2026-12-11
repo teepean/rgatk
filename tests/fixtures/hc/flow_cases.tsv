@@ -1,0 +1,44 @@
+# HaplotypeCaller --flow-mode ADVANCED cases: scripts/oracle/make-hc-flow-cases.sh runs GATK on each
+# row and writes tests/golden/hc/flow/<case>.{exit,vcf,igv,state,error}; the fixtures are
+# tests/fixtures/hc/flow/<fixture>.sam (scripts/oracle/make-hc-flow-fixtures.py).
+# case	fixture	ref	input	ploidy	expect	args
+# Columns as in vcf_cases.tsv. ref is relative to tests/fixtures/hc/. input: bam
+#   (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram + .crai, CRAM 3.0,
+#   multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
+# expect: ok; fail:<text> (GATK exits non-zero with <text> in <case>.error; rgatk returns an error
+#   containing <text>); gatk-crash:<text> (GATK exits non-zero with <text> in <case>.error, and
+#   rgatk is expected to run: the ploidy-1 rule of the flow-mode design).
+# args: everything after --sample-ploidy, --flow-mode ADVANCED included (space-separated; -L files
+#   relative to the repository root).
+flow_basic	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_mc20	flow_mc20	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_collapse	flow_collapse	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_lowmq	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_weak	flow_weak	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_hardclip	flow_hardclip	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_basic.cram	flow_basic	flow/ref_flow.fa	cram	2	ok	--flow-mode ADVANCED
+flow_basic.L	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -L flowA:800-1200
+flow_basic.p3	flow_basic	flow/ref_flow.fa	bam	3	ok	--flow-mode ADVANCED
+flow_mbq10	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -mbq 10
+flow_mbq10_long	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --min-base-quality-score 10
+flow_nofrd	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --apply-frd false
+flow_nofilter	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --flow-filter-alleles false
+flow_noadaptive	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --adaptive-pruning false
+flow_lod_default	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --pruning-lod-threshold 2.302585092994046
+flow_nodyn	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --enable-dynamic-read-disqualification-for-genotyping false
+flow_mq20	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --minimum-mapping-quality 20
+flow_mqgeno20	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --mapping-quality-threshold-for-genotyping 20
+flow_sor_default	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --flow-filter-alleles-sor-threshold 3.0
+flow_hidden	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --dynamic-read-disqualification-threshold 10.0 --flow-assembly-collapse-hmer-size -1 --override-fragment-softclip-check true --flow-likelihood-parallel-threads 2 --flow-likelihood-optimized-comp true
+flow_basic.p1nf	flow_basic	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false
+flow_weak.p1nf	flow_weak	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false
+flow_basic.p1	flow_basic	flow/ref_flow.fa	bam	1	gatk-crash:Index 2 out of bounds for length 2	--flow-mode ADVANCED
+err_no_tp_first	err_no_tp_first	flow/ref_flow.fa	bam	2	fail:read must be flow based	--flow-mode ADVANCED
+err_no_tp_later	err_no_tp_later	flow/ref_flow.fa	bam	2	fail:FlowBasedRead can only be used on flow reads	--flow-mode ADVANCED
+err_pl_illumina	err_pl_illumina	flow/ref_flow.fa	bam	2	fail:Cannot invoke "String.substring(int, int)" because "rgInfo.flowOrder" is null	--flow-mode ADVANCED
+err_no_fo	err_no_fo	flow/ref_flow.fa	bam	2	fail:Malformed Ultima read group identified, aborting	--flow-mode ADVANCED
+err_fo_short	err_fo_short	flow/ref_flow.fa	bam	2	fail:begin 0, end 4, length 3	--flow-mode ADVANCED
+err_tp_unsigned	err_tp_unsigned	flow/ref_flow.fa	bam	2	fail:Value for tag tp is not signed	--flow-mode ADVANCED
+err_t0_type	err_t0_type	flow/ref_flow.fa	bam	2	fail:Value for tag t0 is not a String	--flow-mode ADVANCED
+err_rg_missing	err_rg_missing	flow/ref_flow.fa	bam	2	fail:Offered read with sample name null to SamplePartitioner but this sample wasn't provided as one of possible samples at construction	--flow-mode ADVANCED
+err_mc_text	err_mc_text	flow/ref_flow.fa	bam	2	fail:For input string: "x"	--flow-mode ADVANCED

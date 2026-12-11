@@ -1,0 +1,117 @@
+//! The HaplotypeCaller `--flow-mode ADVANCED` cases of `tests/fixtures/hc/flow_cases.tsv`
+//! (synthetic Ultima fixtures from `scripts/oracle/make-hc-flow-fixtures.py`; GATK goldens in
+//! `tests/golden/hc/flow/`, written by `scripts/oracle/make-hc-flow-cases.sh`).
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use super::vcfcases::root;
+// re-exported for the flow tests (unused in the other test binaries, which include `common`)
+#[allow(unused_imports)]
+pub use super::vcfcases::{first_difference, records};
+
+/// One row of `flow_cases.tsv`.
+pub struct FlowCase {
+    pub name: String,
+    /// `tests/fixtures/hc/flow/<fixture>.sam`, built into `tests/golden/hc/inputs/<fixture>.*`.
+    pub fixture: String,
+    /// Relative to `tests/fixtures/hc/`.
+    pub reference: String,
+    /// `bam` or `cram`.
+    pub input: String,
+    pub ploidy: usize,
+    /// `ok`, `fail:<GATK text>` or `gatk-crash:<GATK text>` (GATK fails; rgatk is expected to
+    /// run: the ploidy-1 rule).
+    pub expect: String,
+    /// Everything after `--sample-ploidy`, `--flow-mode ADVANCED` included.
+    pub args: Vec<String>,
+}
+
+impl FlowCase {
+    /// The GATK text of a `fail:` or `gatk-crash:` row.
+    pub fn failure_text(&self) -> Option<&str> {
+        self.expect
+            .strip_prefix("fail:")
+            .or_else(|| self.expect.strip_prefix("gatk-crash:"))
+    }
+
+    /// The value given to `--<long>` in `args`, if any.
+    pub fn arg(&self, long: &str) -> Option<&str> {
+        self.args
+            .windows(2)
+            .find(|w| w[0] == long)
+            .map(|w| w[1].as_str())
+    }
+}
+
+pub fn flow_cases() -> Vec<FlowCase> {
+    let path = root().join("tests/fixtures/hc/flow_cases.tsv");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            assert_eq!(f.len(), 7, "flow_cases.tsv row: {l}");
+            FlowCase {
+                name: f[0].to_string(),
+                fixture: f[1].to_string(),
+                reference: f[2].to_string(),
+                input: f[3].to_string(),
+                ploidy: f[4].parse().unwrap(),
+                expect: f[5].to_string(),
+                args: if f[6] == "-" {
+                    Vec::new()
+                } else {
+                    f[6].split(' ').map(str::to_string).collect()
+                },
+            }
+        })
+        .collect()
+}
+
+pub fn flow_case(name: &str) -> FlowCase {
+    flow_cases()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no flow case {name}"))
+}
+
+/// `tests/golden/hc/flow/<name>.<ext>` (`exit`, `vcf`, `igv`, `state` or `error`).
+pub fn flow_golden(name: &str, ext: &str) -> Vec<u8> {
+    let path = root().join(format!("tests/golden/hc/flow/{name}.{ext}"));
+    fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// GATK's exit status for the case `name`.
+pub fn flow_exit(name: &str) -> i32 {
+    String::from_utf8(flow_golden(name, "exit"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// The reads file of `case`.
+pub fn flow_input(case: &FlowCase) -> PathBuf {
+    let inputs = root().join("tests/golden/hc/inputs");
+    match case.input.as_str() {
+        "bam" => inputs.join(format!("{}.bam", case.fixture)),
+        "cram" => inputs.join(format!("{}.cram", case.fixture)),
+        other => panic!("{}: unknown input kind {other}", case.name),
+    }
+}
+
+/// The `-L` / `--intervals` values of `args`; a file under `tests/` is made absolute.
+pub fn intervals_of(args: &[String]) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == "-L" || w[0] == "--intervals")
+        .map(|w| {
+            if w[1].starts_with("tests/") {
+                root().join(&w[1]).to_string_lossy().into_owned()
+            } else {
+                w[1].clone()
+            }
+        })
+        .collect()
+}
