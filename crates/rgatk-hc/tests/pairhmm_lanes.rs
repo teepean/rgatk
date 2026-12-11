@@ -246,12 +246,31 @@ fn best_level_is_available() {
     }
     #[cfg(target_arch = "aarch64")]
     assert_eq!(levels, &[Level::Scalar, Level::Neon]);
-    eprintln!("PairHMM levels on this CPU: {levels:?}");
+    report(&format!("PairHMM levels on this CPU: {levels:?}"));
+}
+
+/// Writes to the real stderr: `eprintln!` is captured by the test harness, so CI logs would
+/// not show which levels a runner exercised.
+fn report(msg: &str) {
+    use std::io::Write;
+    let all = [
+        Level::Scalar,
+        Level::Sse2,
+        Level::Avx2,
+        Level::Avx512,
+        Level::Neon,
+    ];
+    let skipped: Vec<Level> = all
+        .into_iter()
+        .filter(|l| !available_levels().contains(l))
+        .collect();
+    let _ = writeln!(std::io::stderr(), "{msg} (skipped: {skipped:?})");
 }
 
 /// Mixed batches: 1–4 reads of 1–300 bases, 0–19 haplotypes of 0–400 bases (half the batches
-/// with lengths within ±3 of each other), 1 % N, qualities from {0, 1, 6..60, 93}, GOPs 6–45,
-/// GCP 10 or 25–45, and in 1 batch of 20 the overflow read with its all-A haplotype.
+/// with lengths within ±3 of each other), 1 % N, qualities from {0, 1, 6..60, 93}, GOPs mostly
+/// 6–45 and GCP 10 or 25–45 (in 1 read of 10 GOPs and GCP from {0, 1, 46..127}), and in 1 batch
+/// of 20 the overflow read with its all-A haplotype.
 fn gen_batch(g: &mut XorShift64) -> (Vec<Vec<u8>>, Vec<HmmRead>) {
     let nh = rnd(g, 20) as usize;
     let close = rnd(g, 2) == 0;
@@ -279,9 +298,24 @@ fn gen_batch(g: &mut XorShift64) -> (Vec<Vec<u8>>, Vec<HmmRead>) {
                     _ => 6 + rnd(g, 55) as u8,
                 })
                 .collect();
-            let ins_gop = (0..n).map(|_| 6 + rnd(g, 40) as u8).collect();
-            let del_gop = (0..n).map(|_| 6 + rnd(g, 40) as u8).collect();
-            let gcp = if rnd(g, 4) == 0 {
+            // the edges: 0, 1 and above GATK's usual 45 (up to the signed-byte limit 127)
+            let edges = rnd(g, 10) == 0;
+            let gop = |g: &mut XorShift64| {
+                if edges {
+                    match rnd(g, 3) {
+                        0 => 0,
+                        1 => 1,
+                        _ => 46 + rnd(g, 82) as u8,
+                    }
+                } else {
+                    6 + rnd(g, 40) as u8
+                }
+            };
+            let ins_gop = (0..n).map(|_| gop(g)).collect();
+            let del_gop = (0..n).map(|_| gop(g)).collect();
+            let gcp = if edges {
+                gop(g)
+            } else if rnd(g, 4) == 0 {
                 25 + rnd(g, 21) as u8
             } else {
                 10
@@ -305,14 +339,53 @@ fn gen_batch(g: &mut XorShift64) -> (Vec<Vec<u8>>, Vec<HmmRead>) {
     (haps, reads)
 }
 
+/// A fixed batch with lanes at the edges of the double range, in mixed-length groups: read
+/// A×154 at Q60 (GOP 45, GCP 40) against C×154 has a subnormal pre-log sum (result ≈ −618.9),
+/// A×160 against C×154 underflows to 0 (−Infinity), the zero-length haplotype is −Infinity, and
+/// A×154 is a normal result.
+fn edge_batch() -> (Vec<Vec<u8>>, Vec<HmmRead>) {
+    let haps = vec![
+        vec![b'C'; 154],
+        Vec::new(),
+        vec![b'A'; 154],
+        vec![b'C'; 100],
+        bases(&mut XorShift64::new(SEED ^ 0xed), 37),
+    ];
+    let reads = vec![
+        read(&[b'A'; 154], 60, 45, 40),
+        read(&[b'A'; 160], 60, 45, 40),
+    ];
+    (haps, reads)
+}
+
+/// Results between the smallest normal and the smallest subnormal sum, after
+/// `- INITIAL_CONDITION_LOG10`: about −630.4 to −614.7.
+fn is_subnormal_result(v: f64) -> bool {
+    v > -630.4 && v < -614.7
+}
+
 fn run_batches(n: usize) {
     let mut g = XorShift64::new(SEED);
-    let mut errors = 0;
-    for b in 0..n {
-        let (haps, reads) = gen_batch(&mut g);
+    let (mut errors, mut subnormal, mut underflow) = (0, 0, 0);
+    for b in 0..=n {
+        let (haps, reads) = if b == 0 {
+            edge_batch()
+        } else {
+            gen_batch(&mut g)
+        };
         let hs: Vec<&[u8]> = haps.iter().map(|h| h.as_slice()).collect();
         let want = pairwise(&hs, &reads);
-        errors += usize::from(want.is_err());
+        match &want {
+            Err(_) => errors += 1,
+            Ok(v) => {
+                for (k, &x) in v.iter().enumerate() {
+                    subnormal += usize::from(is_subnormal_result(x));
+                    // -Infinity from a real underflow, not from a zero-length haplotype
+                    underflow +=
+                        usize::from(x == f64::NEG_INFINITY && !hs[k % hs.len()].is_empty());
+                }
+            }
+        }
         for &level in available_levels() {
             assert_same(
                 at(level, &hs, &reads),
@@ -322,10 +395,25 @@ fn run_batches(n: usize) {
         }
     }
     assert!(errors > 0, "the generator must reach the > 0 error");
-    eprintln!(
-        "{n} batches ({errors} with an error) at {:?}",
+    assert!(subnormal > 0, "a lane must end with a subnormal sum");
+    assert!(underflow > 0, "a lane must underflow to -Infinity");
+    report(&format!(
+        "{n} batches + the edge batch ({errors} with an error, {subnormal} subnormal and \
+         {underflow} underflowed results) at {:?}",
         available_levels()
-    );
+    ));
+}
+
+#[test]
+fn edge_batch_is_what_it_claims() {
+    let (haps, reads) = edge_batch();
+    let hs: Vec<&[u8]> = haps.iter().map(|h| h.as_slice()).collect();
+    let v = pairwise(&hs, &reads).unwrap();
+    let nh = hs.len();
+    assert!(is_subnormal_result(v[0]), "A154 vs C154: {}", v[0]);
+    assert_eq!(v[1], f64::NEG_INFINITY);
+    assert!(v[2] > -10.0, "A154 vs A154: {}", v[2]);
+    assert_eq!(v[nh], f64::NEG_INFINITY, "A160 vs C154 underflows");
 }
 
 #[test]

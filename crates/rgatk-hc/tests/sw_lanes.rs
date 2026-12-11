@@ -125,7 +125,9 @@ fn run_pairs(n: usize) {
         let (r, a) = gen_pair(&mut g);
         check(&r, &a, &PARAMS, &OVERHANGS, &format!("pair {k}"));
     }
-    eprintln!("{n} pairs at {:?}", available_levels());
+    use std::io::Write;
+    // the real stderr: `eprintln!` is captured by the test harness
+    let _ = writeln!(std::io::stderr(), "{n} pairs at {:?}", available_levels());
 }
 
 #[test]

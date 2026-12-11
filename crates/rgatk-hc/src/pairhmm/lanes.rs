@@ -14,6 +14,11 @@
 //! by multiplying with a mask: an extra column may hold Inf or NaN (a zero-length haplotype's
 //! row 0 is `INITIAL_CONDITION / 0 = +Inf`).
 
+#![cfg_attr(
+    not(any(target_arch = "x86_64", target_arch = "aarch64")),
+    allow(dead_code, unused_variables)
+)] // only the scalar level exists on other targets
+
 use super::{
     finish, prepare_read, HmmRead, Level, PairHmm, Row, DELETION_TO_DELETION, INDEL_TO_MATCH,
     INITIAL_CONDITION, INSERTION_TO_INSERTION, MATCH_TO_DELETION, MATCH_TO_INSERTION,
@@ -21,7 +26,7 @@ use super::{
 };
 use crate::error::HcError;
 
-/// Lanes per group at each level: one vector register of `f64`. On a Ryzen 9 9950X (Ultima 10 Mb,
+/// Lanes per group at each level: one vector register of `f64` on x86-64. On a Ryzen 9 9950X (Ultima 10 Mb,
 /// 32 threads, user + system CPU) the scalar loop took 719 s, SSE2 × 2 325 s, AVX2 × 4 226 s and
 /// AVX-512 × 8 215 s; two registers per lane group was slower at every level (SSE2 × 4 350 s,
 /// AVX2 × 8 250 s, AVX-512 × 16 1,136 s).
@@ -31,8 +36,10 @@ const SSE2_LANES: usize = 2;
 const AVX2_LANES: usize = 4;
 #[cfg(target_arch = "x86_64")]
 const AVX512_LANES: usize = 8;
+/// On an Apple M5 (Ultima 10 Mb) NEON × 2 took 220.1 s at one thread and 39.5 s at ten, × 4
+/// 196.9 s and 38.3 s, × 8 267.2 s and 51.5 s: two registers per group pays on arm64.
 #[cfg(target_arch = "aarch64")]
-const NEON_LANES: usize = 2;
+const NEON_LANES: usize = 4;
 
 /// The six rolling rows (M, I, D; previous and current), `L` values per column.
 #[derive(Default)]
