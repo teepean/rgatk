@@ -5,10 +5,10 @@
 //! the run's one random generator (`Utils.getRandomGenerator()`, seeded `GATK_RANDOM_SEED`).
 //!
 //! With one thread everything runs on the calling thread, region by region as GATK does. With
-//! more, the region stage runs on worker threads ([`crate::par::run_ordered`]), and idle workers
-//! help compute a heavy region's read likelihoods ([`crate::help`], split as
-//! [`HcRunConfig::tuning`] says); the records, and every draw from the generator, are the same
-//! for any thread count.
+//! more, the region stage runs on worker threads ([`crate::par::run_ordered`]), the reader
+//! running ahead of the ordered stage within [`HcRunConfig::tuning`]'s window, and idle workers
+//! help compute a heavy region's read likelihoods ([`crate::help`], split as the tuning says);
+//! the records, and every draw from the generator, are the same for any thread count.
 //!
 //! In GVCF mode ([`HcRunConfig::gvcf`]) the region stage is
 //! [`crate::gvcf::region::call_region_gvcf`] for every region, inactive ones included (only a
@@ -96,6 +96,10 @@ pub struct Tuning {
     /// Where a region's read likelihoods are split into units that idle workers help compute (a
     /// run on one thread never splits).
     pub split: LikelihoodSplit,
+    /// How far the reader may run ahead of the ordered stage: the results waiting for it within a
+    /// byte budget, and the regions not yet through it within a count ([`par::Window`]; a run on
+    /// one thread has no reader of its own).
+    pub window: par::Window,
 }
 
 /// What a run did.
@@ -295,6 +299,7 @@ fn run(
                 &config.cancel,
                 rng,
                 par::RngMode::Barrier,
+                config.tuning.window,
                 |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
                 |region: &AssemblyRegion| custom_stage.bypass(region),
                 stage,
@@ -481,6 +486,7 @@ fn run_gvcf(
                 &config.cancel,
                 rng,
                 par::RngMode::ReaderOnly,
+                config.tuning.window,
                 |rng, sink| find_regions(&mut source, &reference, &intervals, ploidy, rng, sink),
                 bypass,
                 stage,

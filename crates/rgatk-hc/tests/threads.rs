@@ -72,6 +72,24 @@ fn every_case_matches_its_golden_when_every_region_is_split() {
     }
 }
 
+/// Every VCF and GVCF case with a window budget of one byte (the reader hands out a region only
+/// when no result waits for the ordered stage, or every region handed out is finished): GATK's
+/// bytes at 3 threads.
+#[test]
+fn every_case_matches_its_golden_with_a_one_byte_window() {
+    let dir = tempfile::tempdir().unwrap();
+    for (suite, cases, golden_records) in [("VCF", cases(), 213), ("GVCF", gvcf_cases(), 9911)] {
+        let (failures, total_records) = check_cases(&cases, dir.path(), 3, |config| {
+            let mut config = config.clone();
+            config.tuning.window.result_bytes = 1;
+            run_haplotype_caller(&config)?;
+            Ok(fs::read(&config.output).unwrap())
+        });
+        assert!(failures.is_empty(), "{suite}: {}", failures.join("\n"));
+        assert_eq!(total_records, golden_records, "{suite} golden records");
+    }
+}
+
 /// The reads header of `case` (the region stage needs it).
 fn reads_header(case: &Case) -> noodles::sam::Header {
     let config = config(case, Path::new("."), 1);

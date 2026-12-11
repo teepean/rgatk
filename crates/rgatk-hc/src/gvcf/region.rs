@@ -57,14 +57,15 @@ use noodles::sam;
 
 use super::{GvcfItem, PlVec, RefSite};
 use crate::call_region::{
-    finish_event, finish_genotyped_events, genotype_trimmed_region, AnnotationOptions,
-    FinishedCall, GenotypedRegion, PendingRecord, RegionContext,
+    finish_event, finish_genotyped_events, genotype_trimmed_region, records_heap_bytes,
+    AnnotationOptions, FinishedCall, GenotypedRegion, PendingRecord, RegionContext,
 };
 use crate::calling::CallingMode;
 use crate::error::HcError;
 use crate::events::EventMap;
 use crate::finalize::finalize_region;
 use crate::output_stage::{default_annotator, UpstreamDeletions};
+use crate::par::ResultBytes;
 use crate::phasing::phase_calls;
 use crate::reads::HcRead;
 use crate::refmodel::{
@@ -271,6 +272,50 @@ fn variant_span_items(
 #[derive(Debug, Default)]
 pub struct GvcfRegionOutput {
     pub items: Vec<GvcfPending>,
+}
+
+/// Its own size, its items' storage and their boxed parts: a finished call as in VCF mode, a
+/// deferred region's records (as in VCF mode), flanks, fallback and variant span.
+impl ResultBytes for GvcfRegionOutput {
+    fn result_bytes(&self) -> usize {
+        size_of::<Self>() + items_heap_bytes(&self.items)
+    }
+}
+
+/// An estimate of the heap GVCF items hold ([`ResultBytes`]): their storage and their boxed
+/// parts, a finished call as in VCF mode ([`FinishedCall::estimated_bytes`]), a deferred region
+/// as [`DeferredGvcfRegion::estimated_bytes`] says.
+fn items_heap_bytes(items: &Vec<GvcfPending>) -> usize {
+    let owned: usize = items
+        .iter()
+        .map(|item| match item {
+            GvcfPending::Site(_) => 0,
+            GvcfPending::Finished(call) => call.estimated_bytes(),
+            GvcfPending::Deletions { sizes, .. } => sizes.capacity() * size_of::<i32>(),
+            GvcfPending::Failed(_) => size_of::<HcError>(),
+            GvcfPending::Deferred(region) => region.estimated_bytes(),
+        })
+        .sum();
+    items.capacity() * size_of::<GvcfPending>() + owned
+}
+
+impl DeferredGvcfRegion {
+    /// An estimate of the bytes the region holds ([`ResultBytes`]): its size, its records as in
+    /// VCF mode ([`records_heap_bytes`]), the items of its flanks and fallback, its event maps'
+    /// storage, and its variant span's reference and 16 bytes per read.
+    fn estimated_bytes(&self) -> usize {
+        let section =
+            |items: &Result<Vec<GvcfPending>, HcError>| items.as_ref().map_or(0, items_heap_bytes);
+        let span = &self.variant_span;
+        size_of::<Self>()
+            + records_heap_bytes(&self.records)
+            + section(&self.left_flank)
+            + section(&self.right_flank)
+            + self.fallback.as_ref().map_or(0, section)
+            + self.event_maps.capacity() * size_of::<EventMap>()
+            + span.ref_bases.capacity()
+            + 16 * span.reads.len()
+    }
 }
 
 /// `callRegion` in GVCF mode for `region` (see the module documentation). `header` is the reads
@@ -814,6 +859,20 @@ mod tests {
         let e = region.finish(&mut queue).unwrap_err();
         assert!(matches!(e, HcError::Variant(_)), "{e}");
         assert_eq!(queue.len(), 2);
+    }
+
+    /// A GVCF output of 300 sites is estimated at its items' storage, and at most twice that.
+    #[test]
+    fn a_gvcf_output_is_estimated_by_its_items() {
+        let contig = b"ACGT".repeat(100);
+        let out = no_read_output(&region(false, 1, 300, &contig), 2);
+        assert_eq!(out.items.len(), 300);
+        let item = size_of::<GvcfPending>();
+        let bytes = out.result_bytes();
+        assert!(
+            (300 * item..=2 * 300 * item).contains(&bytes),
+            "{bytes} bytes for 300 items of {item}"
+        );
     }
 
     #[test]

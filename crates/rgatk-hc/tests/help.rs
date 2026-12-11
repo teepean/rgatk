@@ -28,7 +28,7 @@ use rgatk_common::threads::Threads;
 use rgatk_hc::haplotype::Haplotype;
 use rgatk_hc::help::{run_chunks, HelpCounts, Helpers};
 use rgatk_hc::likelihoods::AlleleLikelihoods;
-use rgatk_hc::par::{run_ordered, PoolStats, RngMode};
+use rgatk_hc::par::{run_ordered, PoolStats, ResultBytes, RngMode, Window};
 use rgatk_hc::read_likelihood_engine::{
     compute_read_likelihoods, compute_read_likelihoods_with, LikelihoodSplit,
 };
@@ -52,6 +52,16 @@ fn region(i: usize) -> AssemblyRegion {
     )
 }
 
+/// A pool's result as [`run_ordered`] holds it, weighing nothing: the window's byte budget never
+/// holds a pool back.
+struct Weightless<R>(R);
+
+impl<R> ResultBytes for Weightless<R> {
+    fn result_bytes(&self) -> usize {
+        0
+    }
+}
+
 /// `work` on regions `0..regions` through [`run_ordered`] with `workers` worker threads: the
 /// results in region order and the run's helper statistics.
 fn pool<R: Send>(
@@ -66,6 +76,7 @@ fn pool<R: Send>(
         cancel,
         JavaRandom::new(1),
         RngMode::ReaderOnly,
+        Window::default(),
         |_, sink| {
             for i in 0..regions {
                 sink(region(i), i as u64)?;
@@ -73,8 +84,10 @@ fn pool<R: Send>(
             Ok(RegionRunStats::default())
         },
         |_| None,
-        |r: &AssemblyRegion, helpers: &Helpers<'_>| work(r.span.start as usize - 1, helpers),
-        |result, turn| {
+        |r: &AssemblyRegion, helpers: &Helpers<'_>| {
+            work(r.span.start as usize - 1, helpers).map(Weightless)
+        },
+        |Weightless(result), turn| {
             drop(turn);
             out.push(result);
             Ok(())

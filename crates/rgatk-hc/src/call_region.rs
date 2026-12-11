@@ -43,6 +43,7 @@ use crate::output_stage::{
     default_annotator, deletion_sizes, make_annotated_call, Annotator, OutputStage,
     UpstreamDeletions,
 };
+use crate::par::ResultBytes;
 use crate::read_likelihood_engine::{compute_read_likelihoods_with, LikelihoodSplit};
 use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
@@ -94,6 +95,56 @@ pub enum PendingRecord {
 #[derive(Debug, Default)]
 pub struct RegionCalls {
     pub records: Vec<PendingRecord>,
+}
+
+/// Its own size, its records' storage and what each record owns: a finished call's size and its
+/// alleles' and genotype's heap, a deferred event's read likelihoods (8 bytes per allele and read,
+/// 16 per read).
+impl ResultBytes for RegionCalls {
+    fn result_bytes(&self) -> usize {
+        size_of::<Self>() + records_heap_bytes(&self.records)
+    }
+}
+
+/// An estimate of the heap the records of a region stage hold ([`ResultBytes`]): their storage,
+/// and for each finished call its [`FinishedCall::estimated_bytes`], for each deferred event its
+/// read likelihoods (8 bytes per allele and read for the matrix, 16 per read for the reads).
+pub(crate) fn records_heap_bytes(records: &Vec<PendingRecord>) -> usize {
+    let owned: usize = records
+        .iter()
+        .map(|record| match record {
+            PendingRecord::Finished(call) => call.estimated_bytes(),
+            PendingRecord::Deferred(event) => {
+                let likelihoods = &event.read_likelihoods;
+                let (alleles, reads) = (
+                    likelihoods.number_of_alleles(),
+                    likelihoods.evidence_count(),
+                );
+                8 * alleles * reads + 16 * reads
+            }
+            PendingRecord::Failed(_) => 0,
+        })
+        .sum();
+    records.capacity() * size_of::<PendingRecord>() + owned
+}
+
+impl FinishedCall {
+    /// An estimate of the bytes the call holds ([`ResultBytes`]): its size, which also stands in
+    /// for its INFO map and small vectors, and its alleles' and genotype's heap.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let vc = &self.vc;
+        let alleles = vc.alleles.capacity() * size_of::<Allele>()
+            + vc.alleles.iter().map(|a| a.bases.capacity()).sum::<usize>();
+        let genotype = vc.genotype.as_ref().map_or(0, |g| {
+            let ints = |v: &Option<Vec<i32>>| v.as_ref().map_or(0, Vec::capacity);
+            let text = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
+            g.alleles.capacity() * size_of::<Option<usize>>()
+                + (ints(&g.pl) + ints(&g.ad) + ints(&g.sb)) * size_of::<i32>()
+                + text(&g.pgt)
+                + text(&g.pid)
+        });
+        size_of::<FinishedCall>() + alleles + genotype
+    }
 }
 
 /// True for a region [`call_region`] returns no records for without any work: an inactive
@@ -404,5 +455,17 @@ impl VcfCaller {
     /// Flushes the file (and writes the `.tbi` of a `.gz`).
     pub fn finish(self) -> Result<usize, HcError> {
         self.out.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty result (most regions') is estimated at little more than its own size.
+    #[test]
+    fn an_empty_result_is_estimated_small() {
+        let bytes = RegionCalls::default().result_bytes();
+        assert!(bytes <= 128, "{bytes}");
     }
 }
