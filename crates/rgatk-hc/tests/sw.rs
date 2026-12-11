@@ -12,8 +12,9 @@ use rgatk_hc::cigar_utils::{
     calculate_cigar, get_bases_covering_ref_interval, left_align_indels, trim_cigar_by_bases,
     trim_cigar_by_reference,
 };
+use rgatk_hc::pairhmm::available_levels;
 use rgatk_hc::sw::{
-    align, SwOverhang, SwParameters, ALIGNMENT_TO_BEST_HAPLOTYPE, NEW_SW_PARAMETERS,
+    align, align_at, SwOverhang, SwParameters, ALIGNMENT_TO_BEST_HAPLOTYPE, NEW_SW_PARAMETERS,
     ORIGINAL_DEFAULT, STANDARD_NGS,
 };
 
@@ -1140,6 +1141,29 @@ fn sw_digest_matches_gatk() {
         }
     }
     assert_eq!(format!("{:016x}", d.finish()), want);
+}
+
+/// The `sw` digest through every matrix kernel this CPU has (`align` uses the best one).
+#[test]
+fn sw_digest_at_every_level() {
+    let (n, want) = digests()["sw"].clone();
+    for &level in available_levels() {
+        let mut g = XorShift64::new(SEED);
+        let mut d = Fnv64::new();
+        for _ in 0..n {
+            let (r, a) = gen_pair(&mut g, 400);
+            let ps = rnd(&mut g, 3) as usize;
+            let oh = rnd(&mut g, 4) as usize;
+            match align_at(level, &r, &a, &PARAMS[ps], OVERHANGS[oh]) {
+                Ok(x) => {
+                    d.i64(x.offset as i64);
+                    fold_cigar(&mut d, &x.cigar);
+                }
+                Err(_) => d.i64(EXC_BITS),
+            }
+        }
+        assert_eq!(format!("{:016x}", d.finish()), want, "{level:?}");
+    }
 }
 
 #[test]
