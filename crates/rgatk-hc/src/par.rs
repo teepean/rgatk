@@ -30,12 +30,15 @@
 //! generator outright: its draws do not wait, and an [`RngTurn`] asked to draw panics.
 //!
 //! The reader runs ahead of the ordered stage within a [`Window`]. Every result is weighed when
-//! it is produced ([`ResultBytes`]: by its worker, or by the reader for a bypassed region) and
-//! counts as waiting until the ordered stage takes it; the reader stops handing out regions while
-//! the waiting results are over a byte budget, or while a large count of regions handed out is
-//! not finished. So a slow region at the head holds back the ordered stage but not the reader and
-//! the other workers, until the results queued behind it fill the budget. The output cannot
-//! depend on the window: the results are still taken in region order.
+//! it is produced (its [`ResultBytes`] and the cost of its slot: by its worker, or by the reader
+//! for a bypassed region) and counts as waiting until the ordered stage takes it; the reader
+//! stops handing out regions while the waiting results are over a byte budget, or while a count
+//! of regions handed out is not finished. So a slow region at the head holds back the ordered
+//! stage but not the reader and the other workers, until the results queued behind it fill the
+//! window. In VCF mode, whose results are mostly empty, the count is what bounds their memory
+//! (at the default count, about 55–70 MiB of waiting results at worst); in GVCF mode, whose
+//! results hold an item per position, the byte budget does. The output cannot depend on the
+//! window: the results are still taken in region order.
 //!
 //! No wait can block forever. The ordered stage only waits for regions already handed out, which
 //! the workers finish without needing anything else: a worker whose region shares its units
@@ -385,17 +388,24 @@ enum Slot<R> {
     End(Result<RegionRunStats, HcError>),
 }
 
-/// A result on its way to the ordered stage, with its weight: counted in the waiting bytes from
-/// before it is sent until the ordered stage takes it.
+/// A result on its way to the ordered stage, with its weight (its [`ResultBytes`] and its slot):
+/// counted in the waiting bytes from before it is sent until the ordered stage takes it.
 struct Waiting<R> {
     result: R,
     bytes: usize,
 }
 
 impl<R: ResultBytes> Waiting<R> {
+    /// What a waiting result costs the run beyond its own [`ResultBytes`]: its `(u64, Slot<R>)`
+    /// entry, first in the channel, then in the calling thread's pending map, whose B-tree nodes,
+    /// filled in region order, run about half full. So about twice the entry: 144 bytes for a
+    /// VCF result, whose 72-byte entry costs 111–137 bytes in all (measured with a counting
+    /// allocator). It makes the waiting bytes honest for the many small results of VCF mode.
+    const SLOT_OVERHEAD: usize = 2 * size_of::<(u64, Slot<R>)>();
+
     /// `result`, weighed once, on the thread that produced it.
     fn new(result: R) -> Self {
-        let bytes = result.result_bytes();
+        let bytes = result.result_bytes() + Self::SLOT_OVERHEAD;
         Waiting { result, bytes }
     }
 }
@@ -409,7 +419,9 @@ pub fn pool_window(threads: Threads) -> usize {
 }
 
 /// The memory a region's result holds while it waits for the ordered stage of [`run_ordered`],
-/// as [`Window::result_bytes`] counts it.
+/// as [`Window::result_bytes`] counts it ([`run_ordered`] adds the cost of the result's slot).
+/// HaplotypeCaller's results count a deferred result's realigned reads at 16 bytes each, not
+/// their full size.
 pub trait ResultBytes {
     /// An estimate of the bytes the result holds, inline and on the heap. It need not be exact;
     /// it is taken once, on the thread that produced the result.
@@ -421,9 +433,10 @@ pub trait ResultBytes {
 /// A region's stage time is heavy-tailed (most take well under a millisecond, a few take seconds
 /// or more), and the ordered stage cannot pass a slow region at the head; meanwhile the reader
 /// and the other workers go on, and the regions they finish wait as results. Those are bounded
-/// by their memory rather than their number: a result is small in VCF mode (usually empty or a
-/// few records; reads only in a `*` event's likelihoods) and large in GVCF mode (an item of 48
-/// bytes per position, about 14 KB for a 300-base region).
+/// by their memory and by their number: a result is small in VCF mode (usually empty or a few
+/// records; reads only in a `*` event's likelihoods), where the count binds first, and large in
+/// GVCF mode (an item of 48 bytes per position, about 14 KB for a 300-base region), where the
+/// byte budget does.
 ///
 /// Before handing out region `index` the reader waits, until the run stops, while either
 /// - `index − finished ≥ max_regions` (`finished`: the regions the ordered stage has finished),
@@ -437,12 +450,15 @@ pub trait ResultBytes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
     /// The budget for the results produced and not yet taken by the ordered stage, as their
-    /// [`ResultBytes`] add up: 512 MiB by default (the 65,536 regions of the fixed window this
-    /// replaced held about 1.2 GB in GVCF mode).
+    /// [`ResultBytes`] and their slots add up: 512 MiB by default. It is what bounds the
+    /// waiting results in GVCF mode (the 65,536 regions of the fixed window this replaced held
+    /// about 1.2 GB there).
     pub result_bytes: usize,
     /// The most regions handed out and not finished by the ordered stage, bypassed ones
-    /// included: 4,194,304 by default, for results too small for the budget to bound (VCF
-    /// mode's empty ones). Taken as 1 when 0.
+    /// included: 524,288 by default, about 8 times the fixed window this replaced (roughly 5
+    /// minutes of deep-data work behind a slow region). It is what bounds the waiting results in
+    /// VCF mode, which are mostly empty (each weighed at 168 bytes, its slot included, so 512 MiB
+    /// would be over 3 million of them): about 55–70 MiB of them at worst. Taken as 1 when 0.
     pub max_regions: u64,
 }
 
@@ -450,7 +466,7 @@ impl Default for Window {
     fn default() -> Self {
         Window {
             result_bytes: 512 << 20,
-            max_regions: 1 << 22,
+            max_regions: 1 << 19,
         }
     }
 }
@@ -477,8 +493,9 @@ impl Window {
 /// without a worker. `work` gets the region and the [`Helpers`] of the run's workers, with which
 /// it may share its units ([`crate::help::run_chunks`]). At most [`pool_window`] regions are
 /// with the workers, and the reader runs ahead of `ordered` as far as `window` lets it: the
-/// results waiting for `ordered`, weighed by [`ResultBytes`], within its soft byte budget, and
-/// the regions handed out but not yet through `ordered` within its count ([`Window`]).
+/// results waiting for `ordered`, weighed by [`ResultBytes`] and their slots, within its soft
+/// byte budget, and the regions handed out but not yet through `ordered` within its count
+/// ([`Window`]).
 /// The first error in region order wins (an error of the traversal comes after every region
 /// handed out before it); a panic on the reader or a worker is raised again on the calling
 /// thread when its turn comes, and dropped if an earlier error ends the run first. `cancel` is
@@ -884,6 +901,17 @@ mod tests {
         )
         .unwrap();
         seen
+    }
+
+    /// A waiting result weighs its slot too: one that says it holds nothing still counts at
+    /// least its entry in the channel and the pending map, and the slot adds the same to any
+    /// result.
+    #[test]
+    fn a_result_counts_its_slot_too() {
+        let weigh = |bytes| Waiting::new(Weighed { index: 0, bytes }).bytes;
+        let slot = weigh(0);
+        assert!(slot >= size_of::<(u64, Slot<Weighed>)>(), "{slot}");
+        assert_eq!(weigh(1000), 1000 + slot);
     }
 
     /// A budget of one byte: the reader hands out a region only when no result waits for the
