@@ -63,6 +63,22 @@ impl PositionalDownsampler {
         }
     }
 
+    /// Whether [`PositionalDownsampler::submit`] of `read` would draw from the generator: the read
+    /// is at the previous read's position (so no group is finalized first), has an assigned
+    /// position, and the reservoir has seen `max_per_start` reads or more there. No side effects.
+    ///
+    /// The previous read's position is the reservoir's, except after a read without an assigned
+    /// position, which never enters the reservoir; `submit` compares with the previous read.
+    pub fn would_draw(&self, read: &HcRead) -> bool {
+        read.start != 0
+            && self
+                .previous
+                .as_ref()
+                .is_some_and(|(contig, start, _)| (*contig, *start) == (read.contig, read.start))
+            && self.reservoir_position == Some((read.contig, read.start))
+            && self.total_reads_seen >= self.target
+    }
+
     /// PositionalDownsampler.java:59-79 (`submit`). An error where GATK throws: a read that
     /// starts before the previous one (`IllegalStateException`).
     pub fn submit(&mut self, read: HcRead, rng: &mut dyn RunRandom) -> Result<(), HcError> {

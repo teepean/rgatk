@@ -14,6 +14,12 @@
 //! `-AX QualByDepth` (`--annotations-to-exclude`; no other value is accepted) leaves out QD and
 //! its fix-up draws, as GATK's does.
 //!
+//! Without `-O`, `--threads N` above 1 runs only the front end (reader, pileups, activity, cutter
+//! and region loader) on N threads, as `HaplotypeCaller` does (`rgatk_hc::chunked`), with every
+//! region bypassed: no region is processed. `--downsample-events-out` and the summary line are
+//! the same at any N, and with `RGATK_HC_STATS=1` the chunked reader's line is printed. N = 1 is
+//! the sequential `find_regions`. It is for timing the front end.
+//!
 //! `--assembly-region-out` is GATK's file of the same name; `--region-reads-out` has one row per
 //! region with the fields of GATK's DEBUG line `Processing assembly region at <span> isActive:
 //! <bool> numReads: <n>`. `--downsample-events-out` lists every alignment start at which the
@@ -41,11 +47,13 @@ use rgatk_common::reference;
 use rgatk_common::threads::Threads;
 use rgatk_hc::assembly_out::AssemblyWriter;
 use rgatk_hc::call_region::AnnotationOptions;
+use rgatk_hc::chunked::{find_regions_chunked, FrontEnd};
+use rgatk_hc::par::{self, RngMode};
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
-use rgatk_hc::run::{run_haplotype_caller, run_with_observer, HcRunConfig, Tuning};
+use rgatk_hc::run::{report_chunks, run_haplotype_caller, run_with_observer, HcRunConfig, Tuning};
 use rgatk_hc::{
     find_regions, parse_intervals, whole_contigs_in_reads_order, AssemblyRegion, HcError,
-    ReadSource,
+    ReadSource, ReaderHooks,
 };
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
@@ -53,7 +61,8 @@ const USAGE: &str = "usage: rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-in
 [-L interval]... [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] [--threads N] \
 [--assembly-region-out regions.igv] \
 [--region-reads-out regions.tsv] [--downsample-events-out events.tsv] \
-[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv]";
+[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv]\n\
+without -O, --threads above 1 runs the front end alone on that many threads";
 
 #[derive(Default)]
 struct Args {
@@ -225,14 +234,48 @@ fn run(args: Args) -> Result<(), HcError> {
             };
             let header = source.header().clone();
             let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
-            let stats = find_regions(
-                &mut source,
-                &reference,
-                &intervals,
-                args.sample_ploidy,
-                &mut rng,
-                &mut |region, _| observe(&region, &header),
-            )?;
+            let stats = if args.threads > 1 {
+                // The front end alone: every region bypassed, catch-ups included.
+                let threads = Threads::new(args.threads).expect("checked");
+                let tuning = Tuning::default();
+                let ((stats, chunks), _, _) = par::run_ordered_with_side(
+                    threads,
+                    &CancelFlag::new(),
+                    rng,
+                    RngMode::Barrier,
+                    tuning.window,
+                    |rng, sink, side| {
+                        find_regions_chunked(
+                            &mut source,
+                            &reference,
+                            &intervals,
+                            args.sample_ploidy,
+                            rng,
+                            sink,
+                            &FrontEnd {
+                                side,
+                                chunking: tuning.chunking,
+                                mode: RngMode::Barrier,
+                            },
+                            &mut ReaderHooks::default(),
+                        )
+                    },
+                    |_: &AssemblyRegion| Some(()),
+                    |_, _| unreachable!("every region is bypassed"),
+                    |(), _turn| Ok(()),
+                )?;
+                report_chunks(&chunks);
+                stats
+            } else {
+                find_regions(
+                    &mut source,
+                    &reference,
+                    &intervals,
+                    args.sample_ploidy,
+                    &mut rng,
+                    &mut |region, _| observe(&region, &header),
+                )?
+            };
             (stats.regions, stats.active, stats.downsample_events, None)
         }
     };

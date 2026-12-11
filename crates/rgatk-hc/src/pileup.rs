@@ -29,6 +29,7 @@
 //! on the locus afterwards (the activity profile, region hand-off, QD draws) sees the reads GATK's
 //! `AssemblyRegionIterator` has seen at that point.
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 
 use crate::{CigarOp, HcError, HcRead, Interval};
@@ -314,6 +315,36 @@ pub fn is_base_inside_adaptor(read: &HcRead, pos: i32) -> bool {
     }
 }
 
+/// The positions at which `read` has a pileup element: `[start, end]` minus the half-line
+/// [`is_base_inside_adaptor`] excludes (forward reads: `pos >= boundary`; reverse reads:
+/// `pos <= boundary`). `None` when that is empty.
+///
+/// Exact for a read that passed the HaplotypeCaller filters: it has no `N` element, so every
+/// position of `[start, end]` carries an M/=/X base or a deletion, and the span is contiguous.
+pub fn context_span(read: &HcRead) -> Option<(i32, i32)> {
+    debug_assert!(
+        read.cigar.iter().all(|&(op, _)| op != CigarOp::Skip),
+        "a read with an N element has no contiguous context"
+    );
+    let (mut lo, mut hi) = (i64::from(read.start), i64::from(read.end));
+    let boundary = adaptor_boundary(read);
+    if boundary != CANNOT_COMPUTE_ADAPTOR_BOUNDARY && read.template_len <= DEFAULT_ADAPTOR_SIZE {
+        if read.flags & REVERSE != 0 {
+            lo = lo.max(i64::from(boundary) + 1);
+        } else {
+            hi = hi.min(i64::from(boundary) - 1);
+        }
+    }
+    (lo <= hi).then_some((lo as i32, hi as i32))
+}
+
+/// The error `LocusIterator` raises when it takes `read` in (`ReadStateManager.collectPendingReads`
+/// stepping the read onto its first reference base): a read whose first reference element is a
+/// deletion, as a leading pad lets through the filters (`1P2D50M`). `None` for any other read.
+pub fn first_step_error(read: &HcRead) -> Option<HcError> {
+    ReadState::new().step(read).err()
+}
+
 /// One position's pileup from [`pileups_over_span`]: the elements, and for each the read's CIGAR
 /// element index and offset into that element (`PileupElement.getCurrentCigarOffset` and
 /// `getOffsetInCurrentCigar`).
@@ -335,13 +366,48 @@ pub struct SpanPileup {
 ///
 /// Every read is stepped to its end, so a read starting or ending with a deletion is the
 /// `MalformedRead` error wherever it lies (GATK raises it once its iterator reaches the read).
-pub fn pileups_over_span<R: std::borrow::Borrow<HcRead>>(
+pub fn pileups_over_span<R: Borrow<HcRead>>(
     reads: &[R],
     start: i32,
     end: i32,
 ) -> Result<Vec<SpanPileup>, HcError> {
     let len = usize::try_from(i64::from(end) - i64::from(start) + 1).unwrap_or(0);
     let mut out = vec![SpanPileup::default(); len];
+    for_each_element(reads, start, end, |at, state, element| {
+        let p = &mut out[at];
+        p.elements.push(element);
+        p.cigar_positions
+            .push((state.cigar_index as usize, state.offset_in_element as usize));
+    })?;
+    Ok(out)
+}
+
+/// The elements of [`pileups_over_span`], without the CIGAR positions, into `out`: one pileup
+/// per position of `start..=end` (empty where nothing covers it), the same elements in the same
+/// order. `out` is cleared first and its pileups' buffers reused. On an error `out` holds
+/// whatever was built before it.
+pub fn pileup_elements_over_span<R: Borrow<HcRead>>(
+    reads: &[R],
+    start: i32,
+    end: i32,
+    out: &mut Vec<Vec<PileupElement>>,
+) -> Result<(), HcError> {
+    let len = usize::try_from(i64::from(end) - i64::from(start) + 1).unwrap_or(0);
+    out.truncate(len);
+    out.iter_mut().for_each(Vec::clear);
+    out.resize_with(len, Vec::new);
+    for_each_element(reads, start, end, |at, _, element| out[at].push(element))
+}
+
+/// The stepping loop of [`pileups_over_span`]: each read in order stepped to its end, and `each`
+/// called with the index in `start..=end`, the read's state and the element, for every element
+/// on that span. A malformed read is an error wherever it lies.
+fn for_each_element<R: Borrow<HcRead>>(
+    reads: &[R],
+    start: i32,
+    end: i32,
+    mut each: impl FnMut(usize, &ReadState, PileupElement),
+) -> Result<(), HcError> {
     for (i, read) in reads.iter().enumerate() {
         let read = read.borrow();
         let mut state = ReadState::new();
@@ -350,21 +416,31 @@ pub fn pileups_over_span<R: std::borrow::Borrow<HcRead>>(
             if pos < i64::from(start) || pos > i64::from(end) {
                 continue;
             }
-            if LocusIterator::excluded(&state, read, pos as i32) {
+            if excluded(&state, read, pos as i32) {
                 continue;
             }
-            let p = &mut out[(pos - i64::from(start)) as usize];
-            p.elements.push(state.element(i, read));
-            p.cigar_positions
-                .push((state.cigar_index as usize, state.offset_in_element as usize));
+            each(
+                (pos - i64::from(start)) as usize,
+                &state,
+                state.element(i, read),
+            );
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// An `N` element, or a base inside the read's adaptor: left out of the pileup.
+fn excluded(state: &ReadState, read: &HcRead, pos: i32) -> bool {
+    let op = state.current.expect("live state").0;
+    op == CigarOp::Skip || is_base_inside_adaptor(read, pos)
 }
 
 /// `LocusIteratorByState` + `IntervalAlignmentContextIterator` over one contig.
+///
+/// `R` is how a read is held: owned (`HcRead`, the default) or shared (`Arc<HcRead>`, as the
+/// region traversal stores each read once for the pileups and the region read cache).
 #[derive(Debug)]
-pub struct LocusIterator {
+pub struct LocusIterator<R: Borrow<HcRead> = HcRead> {
     /// Unpadded intervals of the contig, sorted and disjoint.
     intervals: Vec<Interval>,
     /// Interval of the next locus to produce.
@@ -372,9 +448,9 @@ pub struct LocusIterator {
     /// Next locus to produce.
     locus: i32,
     /// Pushed reads not yet taken in (`ReadStateManager.iterator`).
-    pending: VecDeque<HcRead>,
+    pending: VecDeque<R>,
     /// Reads with a live state, in arrival order (`readStatesByAlignmentStart`).
-    reads: Vec<HcRead>,
+    reads: Vec<R>,
     states: Vec<ReadState>,
     /// `IntervalAlignmentContextIterator.currentAlignmentContext` when it is a real
     /// `LocusIteratorByState` context: the states sit at this position, where their pileup is
@@ -385,7 +461,7 @@ pub struct LocusIterator {
     finished: bool,
 }
 
-impl LocusIterator {
+impl<R: Borrow<HcRead>> LocusIterator<R> {
     /// An iterator over every locus of `intervals`: the unpadded intervals of one contig, sorted
     /// and disjoint (as `parse_intervals` and `whole_contigs` produce them).
     pub fn new(intervals: &[Interval]) -> Self {
@@ -410,9 +486,9 @@ impl LocusIterator {
     }
 
     /// Adds the next read of the contig (coordinate order, after filters and downsampling).
-    pub fn push(&mut self, read: HcRead) {
+    pub fn push(&mut self, read: R) {
         assert!(!self.finished, "push after finish");
-        self.last_pushed_start = Some(read.start);
+        self.last_pushed_start = Some(read.borrow().start);
         self.pending.push_back(read);
     }
 
@@ -422,7 +498,7 @@ impl LocusIterator {
     }
 
     /// The reads the elements of the last produced pileup index (until `look_ahead`).
-    pub fn reads(&self) -> &[HcRead] {
+    pub fn reads(&self) -> &[R] {
         &self.reads
     }
 
@@ -438,7 +514,7 @@ impl LocusIterator {
     fn step_states(&mut self) -> Result<(), HcError> {
         let mut keep = Vec::with_capacity(self.states.len());
         for (state, read) in self.states.iter_mut().zip(&self.reads) {
-            keep.push(state.step(read)?.is_some());
+            keep.push(state.step(read.borrow())?.is_some());
         }
         let mut k = keep.iter();
         self.states.retain(|_| *k.next().unwrap());
@@ -451,8 +527,8 @@ impl LocusIterator {
     /// the start of the next pending read.
     fn libs_position(&self) -> Option<i64> {
         match self.states.first() {
-            Some(s) => Some(s.genome_position(&self.reads[0])),
-            None => self.pending.front().map(|r| i64::from(r.start)),
+            Some(s) => Some(s.genome_position(self.reads[0].borrow())),
+            None => self.pending.front().map(|r| i64::from(r.borrow().start)),
         }
     }
 
@@ -462,11 +538,11 @@ impl LocusIterator {
         while self
             .pending
             .front()
-            .is_some_and(|r| i64::from(r.start) == pos)
+            .is_some_and(|r| i64::from(r.borrow().start) == pos)
         {
             let read = self.pending.pop_front().unwrap();
             let mut state = ReadState::new();
-            if state.step(&read)?.is_some() {
+            if state.step(read.borrow())?.is_some() {
                 self.states.push(state);
                 self.reads.push(read);
             }
@@ -478,18 +554,13 @@ impl LocusIterator {
     fn pileup(&self, pos: i32) -> Vec<PileupElement> {
         let mut out = Vec::with_capacity(self.states.len());
         for (i, (state, read)) in self.states.iter().zip(&self.reads).enumerate() {
-            if Self::excluded(state, read, pos) {
+            let read = read.borrow();
+            if excluded(state, read, pos) {
                 continue;
             }
             out.push(state.element(i, read));
         }
         out
-    }
-
-    /// An `N` element, or a base inside the read's adaptor: left out of the pileup.
-    fn excluded(state: &ReadState, read: &HcRead, pos: i32) -> bool {
-        let op = state.current.expect("live state").0;
-        op == CigarOp::Skip || is_base_inside_adaptor(read, pos)
     }
 
     /// Moves to the next interval locus.
@@ -538,7 +609,7 @@ impl LocusIterator {
                 .states
                 .iter()
                 .zip(&self.reads)
-                .all(|(state, read)| Self::excluded(state, read, pos32))
+                .all(|(state, read)| excluded(state, read.borrow(), pos32))
             {
                 // No element: LocusIteratorByState produces no context here and moves on.
                 self.step_states()?;

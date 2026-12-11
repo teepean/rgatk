@@ -11,7 +11,11 @@
 //! - `spandel` has a `Deferred` event; hand streams across a region boundary keep the queue
 //!   exact (a `Finished` deletion keeps the next region's `*`; dropped by QUAL, the `*` allele
 //!   vanishes from the record);
-//! - the QD fix-up boundary of a `Finished` call: 35.0 and NaN draw, 34.99 does not.
+//! - the QD fix-up boundary of a `Finished` call: 35.0 and NaN draw, 34.99 does not;
+//! - the same flow on worker threads with the chunked reader (`call_region` on the workers,
+//!   `emit_region` in the ordered stage's turn) gives the same records and generator.
+
+mod common;
 
 use std::cell::RefCell;
 use std::fs;
@@ -29,11 +33,12 @@ use rgatk_hc::gatk_math::gls_from_pls;
 use rgatk_hc::genotyping::EventCall;
 use rgatk_hc::likelihoods::AlleleLikelihoods;
 use rgatk_hc::output_stage::{default_annotator, OutputStage};
+use rgatk_hc::par::RngMode;
 use rgatk_hc::variant::{Allele, Genotype, InfoValue, VariantContext};
 use rgatk_hc::vcf_out::encode_record;
 use rgatk_hc::{
     find_regions, parse_intervals, whole_contigs_in_reads_order, CellRandom, HcError, HcRead,
-    ReadSource,
+    ReadSource, ReaderHooks,
 };
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
@@ -207,6 +212,76 @@ fn golden_records(name: &str) -> Vec<String> {
         .filter(|l| !l.starts_with('#'))
         .map(|l| format!("{l}\n"))
         .collect()
+}
+
+/// `case` through the chunked reader on `workers` workers in VCF mode: `call_region` on the
+/// workers, `emit_region` drawing in the ordered stage's turn. Returns the record lines and the
+/// run generator after the last region.
+fn run_case_on_threads(
+    case: &Case,
+    workers: usize,
+    chunking: rgatk_hc::chunked::Chunking,
+) -> (Vec<String>, JavaRandom) {
+    let inputs = root().join("tests/golden/hc/inputs");
+    let input = inputs.join(format!("{}.{}", case.fixture, case.input));
+    let reference =
+        reference::open(&root().join("tests/fixtures/hc").join(&case.reference)).unwrap();
+    let mut source = ReadSource::open(&input, None, &reference).unwrap();
+    let intervals = if case.intervals.is_empty() {
+        whole_contigs_in_reads_order(&mut source, &reference).unwrap()
+    } else {
+        parse_intervals(&case.intervals, &reference.dictionary()).unwrap()
+    };
+    let names: Vec<String> = reference.dictionary().into_iter().map(|(n, _)| n).collect();
+    let header = source.header().clone();
+    let mut stage = OutputStage::new();
+    let mut lines = Vec::new();
+    let (_, _, rng) = common::chunked::regions_on_threads(
+        &mut source,
+        &reference,
+        &intervals,
+        case.ploidy,
+        workers,
+        chunking,
+        RngMode::Barrier,
+        &mut ReaderHooks::default(),
+        |region| call_region(region, &header, case.ploidy, case.options).map(common::chunked::Held),
+        |calls, turn| {
+            let records =
+                turn.draw(|rng| stage.emit_region(calls.0, case.ploidy, case.options, rng))?;
+            for vc in records {
+                lines.push(encode_record(&vc, &names[vc.contig])?);
+            }
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+    (lines, rng)
+}
+
+/// Every case through [`run_case_on_threads`] at 1, 2, 3 and 8 workers and every chunking: the
+/// records and the generator after the run equal [`run_case`]'s (one thread).
+#[test]
+fn stages_on_threads_match_one_thread() {
+    let mut failures = Vec::new();
+    for case in cases() {
+        let (_, want_lines, want_rng) = run_case(&case);
+        for workers in [1, 2, 3, 8] {
+            for (name, chunking) in common::chunked::CHUNKINGS {
+                let (lines, rng) = run_case_on_threads(&case, workers, chunking);
+                let what = format!("{} ({workers} workers, {name})", case.name);
+                if lines != want_lines {
+                    failures.push(format!("{what}: records differ"));
+                }
+                if rng != want_rng {
+                    failures.push(format!(
+                        "{what}: generator {rng:?}, one thread {want_rng:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
