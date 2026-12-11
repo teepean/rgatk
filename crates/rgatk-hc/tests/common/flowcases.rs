@@ -188,3 +188,42 @@ pub fn flow_config_of(args: &[String]) -> FlowConfig {
     }
     c
 }
+
+/// The head of the block flow mode's allele filtering writes to `--debug-assembly-region-state`
+/// after the likelihoods (`AlleleFiltering.filterAlleles`): `"\nThere were " + n + "
+/// haplotypes found after subsetting by alleles. Here they are:\n"`, then the `n` haplotypes,
+/// one per line.
+const FILTER_BLOCK_HEAD: &str = "\nThere were ";
+const FILTER_BLOCK_TAIL: &str = " haplotypes found after subsetting by alleles. Here they are:\n";
+
+/// GATK's `--debug-assembly-region-state` without its allele-filtering blocks: what GATK writes
+/// up to and including assembly (each region's reads, then its assembled haplotypes), which is
+/// what `rgatk-hc-regions` writes before plan 3c-1b. Returns it and the number of blocks
+/// removed. Panics on a block cut short.
+pub fn assembly_state(state: &[u8]) -> (Vec<u8>, usize) {
+    let text = std::str::from_utf8(state).expect("state text is ASCII");
+    let mut out = String::with_capacity(text.len());
+    let mut blocks = 0;
+    let mut rest = text;
+    while let Some(at) = rest.find(FILTER_BLOCK_HEAD) {
+        let after = &rest[at + FILTER_BLOCK_HEAD.len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || !after[digits..].starts_with(FILTER_BLOCK_TAIL) {
+            // another "There were" line (assembly's own): keep it
+            out.push_str(&rest[..at + FILTER_BLOCK_HEAD.len()]);
+            rest = after;
+            continue;
+        }
+        let n: usize = after[..digits].parse().unwrap();
+        out.push_str(&rest[..at]);
+        let mut body = &after[digits + FILTER_BLOCK_TAIL.len()..];
+        for _ in 0..n {
+            let end = body.find('\n').expect("a filtered haplotype line");
+            body = &body[end + 1..];
+        }
+        blocks += 1;
+        rest = body;
+    }
+    out.push_str(rest);
+    (out.into_bytes(), blocks)
+}

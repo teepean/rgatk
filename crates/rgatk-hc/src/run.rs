@@ -46,8 +46,7 @@ use rgatk_common::threads::Threads;
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 use crate::call_region::{
-    call_region_with, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext,
-    VcfCaller,
+    call_region_in, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext, VcfCaller,
 };
 use crate::chunked::{find_regions_chunked_in, ChunkStats, Chunking, FrontEnd};
 use crate::flow::{EngineMode, FlowConfig};
@@ -276,6 +275,7 @@ fn run(
         writer_threads(config.threads, unthreaded),
     )?;
     let split = config.tuning.split;
+    let mode = EngineMode::of(config.flow);
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(empty) = custom_stage.bypass(region) {
@@ -288,7 +288,7 @@ fn run(
                     helpers: *helpers,
                     split,
                 };
-                call_region_with(region, &header, ploidy, options, &ctx)
+                call_region_in(region, &header, ploidy, options, &mode, &ctx)
             }
         }
     };
@@ -466,6 +466,10 @@ fn run_gvcf(
     observer: Option<&mut RegionObserver<'_>>,
     custom_stage: GvcfStage<'_>,
 ) -> Result<HcRunSummary, HcError> {
+    if config.flow.is_some() && matches!(custom_stage, GvcfStage::Default) {
+        // the GVCF region stage has no flow mode yet: never run normal mode's on flow regions
+        return Err(HcError::Internal("flow-mode GVCF: plan 3c-2".to_owned()));
+    }
     let mut timer = OrderedStats::start();
     let ploidy = config.ploidy;
     if !(1..=MAX_GVCF_PLOIDY).contains(&ploidy) {

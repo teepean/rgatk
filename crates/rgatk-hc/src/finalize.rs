@@ -150,7 +150,16 @@ pub fn finalize_region_in(
     if mode.flow().is_none() {
         return finalize_region(region);
     }
-    let groups = FlowOrderReadGroups::from_header(header);
+    finalize_region_with(region, mode, &FlowOrderReadGroups::from_header(header))
+}
+
+/// [`finalize_region_in`] in flow mode with the header's flow-order read groups, built once by
+/// the caller (`mode` must be `Flow`).
+pub(crate) fn finalize_region_with(
+    region: &AssemblyRegion,
+    mode: &EngineMode,
+    groups: &FlowOrderReadGroups,
+) -> Result<Vec<HcRead>, HcError> {
     let min_tail_quality = mode.min_tail_quality();
     let contig = region.span.contig;
     let mut reads_to_use = Vec::with_capacity(region.reads.len());

@@ -69,7 +69,7 @@ impl KBestHaplotype {
 }
 
 /// `BaseUtils.BASES_COMPARATOR`: signed bytes lexicographically, then length.
-fn bases_cmp(a: &[u8], b: &[u8]) -> Ordering {
+pub(crate) fn bases_cmp(a: &[u8], b: &[u8]) -> Ordering {
     for (&x, &y) in a.iter().zip(b) {
         let c = (x as i8).cmp(&(y as i8));
         if c != Ordering::Equal {

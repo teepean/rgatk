@@ -40,7 +40,19 @@
 //! `--flow-mode ADVANCED` (no other value is accepted) runs the front end as HaplotypeCaller's
 //! flow mode does with none of the mode's options given (`FlowConfig::ADVANCED`): reads of
 //! mapping quality 1 and above pass the filters, and `isActive` counts bases of quality 1 and
-//! above. Flow-mode calling is not ported yet, so with `-O` it is an error.
+//! above. `--debug-assembly-region-state` and `--haplotypes-out` then assemble as flow mode does
+//! (`assemble_region_in`: the flow finalisation, base gate 0, the adaptive pruner with prune
+//! factor 0, the collapse size read from the header). GATK's flow-mode state also has the
+//! blocks its allele filtering writes after the likelihoods ("found after subsetting by
+//! alleles"), which this tool does not write; and its bamout holds the haplotypes left after
+//! that filtering, which `--haplotypes-out` (the assembled ones) does not. Flow-mode calling is
+//! not ported yet, so with `-O` it is an error.
+//!
+//! With `RGATK_HC_STATS=1` and `--flow-mode ADVANCED`, an assembling run prints on stderr
+//! `RGATK_HC_STATS flow pruner tie cut-off regions <n>`, then `RGATK_HC_STATS flow pruner tie
+//! cut-off at <contig>:<start>-<end>` for each such region: where the adaptive pruner stopped at
+//! its variant cap with tied chains queued, the only place GATK's assembly may differ (its order
+//! there follows the JVM's identity hashes).
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -199,7 +211,8 @@ fn run(args: Args) -> Result<(), HcError> {
     .with_paths(
         args.state_out.clone().unwrap_or_default(),
         args.haplotypes_out.clone().unwrap_or_default(),
-    );
+    )
+    .with_mode(mode);
     // The debug outputs of one region, in region order (one thread).
     let mut observe = |region: &AssemblyRegion, header: &sam::Header| -> Result<(), HcError> {
         let name = &names[region.span.contig];
@@ -306,6 +319,7 @@ fn run(args: Args) -> Result<(), HcError> {
     };
     assembler.flush()?;
     let asm = assembler.stats().clone();
+    let tie_spans = assembler.pruner_tie_spans().to_vec();
     drop(assembler);
     if let Some(w) = igv.as_mut() {
         w.flush().map_err(io_err(&args.igv_out))?;
@@ -346,6 +360,15 @@ past k=25), {} without variation, {} trimmed, {} reach genotyping ({} haplotype 
             asm.genotyped,
             asm.haplotype_records
         );
+        if mode.flow().is_some() && std::env::var("RGATK_HC_STATS").is_ok_and(|v| v == "1") {
+            eprintln!(
+                "RGATK_HC_STATS flow pruner tie cut-off regions {}",
+                asm.pruner_tied_at_cut_off
+            );
+            for span in &tie_spans {
+                eprintln!("RGATK_HC_STATS flow pruner tie cut-off at {span}");
+            }
+        }
     }
     Ok(())
 }

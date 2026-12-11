@@ -36,6 +36,10 @@
 // <out>/<read> = [name|]flags|start|end|cigar|bases|quals hex|mapq|tlen|tags, GATK's getters;
 // tags sorted, ';'-joined, each <tag>:<type>:<value>: Z:<s>, A:<c>, i:<integer>, f:<float bits>,
 // B<c|C|s|S|i|I|f>:<v,...> (unsigned arrays widened, floats as 8 hex digits of the raw bits).
+//
+// Section "pruner" -> crates/rgatk-hc/tests/data/flow_pruner.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_pruner.rs): AdaptiveChainPruner on built ReadThreadingGraphs; the
+// format is described at the section.
 import java.nio.file.*;
 import java.util.*;
 import htsjdk.samtools.*;
@@ -50,6 +54,15 @@ import org.broadinstitute.hellbender.utils.genotyper.IndexedSampleList;
 import org.broadinstitute.hellbender.utils.read.GATKRead;
 import org.broadinstitute.hellbender.utils.read.SAMRecordToGATKReadAdapter;
 import org.broadinstitute.hellbender.tools.walkers.mutect.Mutect2Engine;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.AdaptiveChainPruner;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.BaseEdge;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.BaseGraph;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.BaseVertex;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.graphs.MultiSampleEdge;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.readthreading.AbstractReadThreadingGraph;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.readthreading.MultiDeBruijnVertex;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.readthreading.ReadThreadingGraph;
+import org.broadinstitute.hellbender.utils.read.ArtificialReadUtils;
 
 String OUT_DIR = "crates/rgatk-hc/tests/data/";
 
@@ -317,10 +330,313 @@ void writeFinalizeFlow() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// pruner: AdaptiveChainPruner on built read-threading graphs
+// ---------------------------------------------------------------------------------------------
+// Each graph is built as ReadThreadingAssembler.createGraph builds it (hc-rtg-fixtures.jsh): the
+// package-private constructor (kmer, debug false, the minimum base quality, 1 pruning sample,
+// -1 dangling-end matching bases) by reflection, threading not only from existing vertices, the
+// reference with count 1, then the reads (addRead, by reflection), buildGraphIfNecessary. Then
+// new AdaptiveChainPruner<>(0.001, lod, 9.210340371976184, 100).pruneLowWeightChains(g), once per
+// lod in {3.0, 2.302585092994046}, each on a freshly built graph.
+//
+// -> crates/rgatk-hc/tests/data/flow_pruner.tsv (Rust side: crates/rgatk-hc/tests/flow_pruner.rs):
+//   hand\t<case>\t<k>\t<min base quality>\t<reference>   a hand case and its reference
+//   hap\t<case>\t<i>\t<bases>                           its haplotype i (1-based; 0 is the reference)
+//   tile\t<case>\t<hap>\t<len>\t<step>\t<offset>\t<copies>\t<qual>
+//       reads in order: from haplotype <hap>, a read of <len> bases at offset, offset + step, ...
+//       while it fits, each added <copies> times, every base quality <qual>, read group rg1
+//   out\t<case>\t<text>                                 the hand case's text, or for a text
+//                                                       over PR_LONG characters:
+//   outd\t<case>\t<FNV-1a 64 hex of the text>\t<summary>  summary = the text with each graph
+//                                                       cut to its V<n> E<m> counts
+//   rand\t<i>\t<text>                                   random case i's text, i < PR_EXPLICIT
+//   digest\t<i>\t<FNV-1a 64 hex of the text>            every random case
+//   total\t<n>\t<FNV-1a 64 hex over every random text + '\n'>
+// The random cases come from prGenCase (twin: flow_pruner.rs `gen_case`), draw for draw.
+// <text> = k<k> q<min base quality> | B <graph built> | P0 <after lod 3.0> | P1 <after lod 2.30..>,
+// each graph in the rtg dump format of hc-rtg-fixtures.jsh (vertex ids per graph, first seen;
+// edges <src>><dst>:<multiplicity>:<pruning multiplicity>[r]); "EXC <message>" if the pruner throws.
+java.lang.reflect.Constructor<ReadThreadingGraph> PR_RTG_CTOR;
+java.lang.reflect.Method PR_ADD_READ;
+{
+    PR_RTG_CTOR = ReadThreadingGraph.class.getDeclaredConstructor(int.class, boolean.class, byte.class, int.class, int.class);
+    PR_RTG_CTOR.setAccessible(true);
+    PR_ADD_READ = AbstractReadThreadingGraph.class.getDeclaredMethod("addRead", GATKRead.class, SAMFileHeader.class);
+    PR_ADD_READ.setAccessible(true);
+}
+SAMFileHeader PR_HEADER = ArtificialReadUtils.createArtificialSamHeader();
+{
+    SAMReadGroupRecord prRg1 = new SAMReadGroupRecord("rg1"); prRg1.setSample("S1"); PR_HEADER.addReadGroup(prRg1);
+    SAMReadGroupRecord prRg2 = new SAMReadGroupRecord("rg2"); prRg2.setSample("S2"); PR_HEADER.addReadGroup(prRg2);
+}
+double[] PR_LODS = {3.0, 2.302585092994046};
+int PR_CASES = 1500;
+int PR_EXPLICIT = 6;
+int PR_LONG = 20000;
+
+class PrRead { byte[] bases; byte[] quals; String rg; PrRead(byte[] b, byte[] q, String r) { bases = b; quals = q; rg = r; } }
+class PrCase { int k; int minBq; byte[] ref; List<PrRead> reads = new ArrayList<>(); }
+
+Map<Object, Integer> PR_SEEN = new IdentityHashMap<>();
+String prVid(Object v, String seq) {
+    Integer id = PR_SEEN.get(v);
+    if (id != null) return Integer.toString(id);
+    PR_SEEN.put(v, PR_SEEN.size());
+    return (PR_SEEN.size() - 1) + "=" + seq;
+}
+
+<V extends BaseVertex, E extends BaseEdge> String prGraphText(BaseGraph<V, E> g) {
+    StringBuilder sb = new StringBuilder();
+    sb.append("V").append(g.vertexSet().size()).append(':');
+    sb.append(g.vertexSet().stream().map(v -> prVid(v, v.getSequenceString())).collect(java.util.stream.Collectors.joining(",")));
+    sb.append(" E").append(g.edgeSet().size()).append(':');
+    sb.append(g.edgeSet().stream().map(e -> PR_SEEN.get(g.getEdgeSource(e)) + ">" + PR_SEEN.get(g.getEdgeTarget(e)) + ":" + e.getMultiplicity()
+            + ":" + e.getPruningMultiplicity() + (e.isRef() ? "r" : "")).collect(java.util.stream.Collectors.joining(",")));
+    return sb.toString();
+}
+
+String prRun(PrCase c) throws Exception {
+    StringBuilder out = new StringBuilder("k" + c.k + " q" + c.minBq);
+    for (int li = 0; li < PR_LODS.length; li++) {
+        PR_SEEN.clear();
+        ReadThreadingGraph g = PR_RTG_CTOR.newInstance(c.k, false, (byte) c.minBq, 1, -1);
+        g.setThreadingStartOnlyAtExistingVertex(false);
+        g.addSequence("ref", c.ref, 1, true);
+        for (PrRead r : c.reads) {
+            GATKRead read = ArtificialReadUtils.createArtificialRead(r.bases, r.quals, r.bases.length + "M");
+            read.setReadGroup(r.rg);
+            PR_ADD_READ.invoke(g, read, PR_HEADER);
+        }
+        g.buildGraphIfNecessary();
+        String built = prGraphText(g);
+        if (li == 0) out.append(" | B ").append(built);
+        String after;
+        try {
+            new AdaptiveChainPruner<MultiDeBruijnVertex, MultiSampleEdge>(0.001, PR_LODS[li], 9.210340371976184, 100).pruneLowWeightChains(g);
+            after = prGraphText(g);
+        } catch (RuntimeException e) { after = "EXC " + e.getMessage(); }
+        out.append(" | P").append(li).append(' ').append(after);
+    }
+    return out.toString();
+}
+
+byte[] PR_ACGT = "ACGT".getBytes();
+byte[] prRandomBases(FlowGen g, int n) { byte[] b = new byte[n]; for (int i = 0; i < n; i++) b[i] = PR_ACGT[g.nextInt(4)]; return b; }
+byte[] prCat(byte[] a, byte[] b) { byte[] r = Arrays.copyOf(a, a.length + b.length); System.arraycopy(b, 0, r, a.length, b.length); return r; }
+
+// The random cases (twin: flow_pruner.rs gen_case): kmer 10 or 25, a reference with periodic
+// repeats one time in three, up to 3 alternative haplotypes (SNPs, insertions, deletions, extra
+// heads and tails), reads with Ns, substitutions and qualities 0-4 among 10-19 and 30-39.
+PrCase prGenCase(FlowGen g) {
+    PrCase c = new PrCase();
+    c.k = g.nextInt(2) == 0 ? 10 : 25;
+    c.minBq = g.nextInt(4) == 0 ? 10 : 0;
+    int refLen = c.k + 40 + g.nextInt(160);
+    byte[] ref = new byte[refLen];
+    int period = g.nextInt(3) == 0 ? 1 + g.nextInt(6) : 0;
+    for (int i = 0; i < refLen; i++) {
+        if (period > 0 && i >= period && g.nextInt(10) < 7) ref[i] = ref[i - period];
+        else ref[i] = PR_ACGT[g.nextInt(4)];
+    }
+    c.ref = ref;
+    List<byte[]> haps = new ArrayList<>();
+    haps.add(ref);
+    int nAlt = g.nextInt(4);
+    for (int a = 0; a < nAlt; a++) {
+        byte[] h = ref.clone();
+        int nMut = 1 + g.nextInt(3);
+        for (int m = 0; m < nMut; m++) {
+            int pos = g.nextInt(h.length);
+            int type = g.nextInt(3);
+            if (type == 0) {
+                h[pos] = PR_ACGT[g.nextInt(4)];
+            } else if (type == 1) {
+                byte[] ins = prRandomBases(g, 1 + g.nextInt(8));
+                h = prCat(prCat(Arrays.copyOfRange(h, 0, pos), ins), Arrays.copyOfRange(h, pos, h.length));
+            } else {
+                int end = Math.min(h.length - 1, pos + 1 + g.nextInt(8));
+                if (end > pos) h = prCat(Arrays.copyOfRange(h, 0, pos), Arrays.copyOfRange(h, end, h.length));
+            }
+        }
+        if (g.nextInt(3) == 0) h = prCat(prRandomBases(g, 1 + g.nextInt(12)), h);
+        if (g.nextInt(3) == 0) h = prCat(h, prRandomBases(g, 1 + g.nextInt(12)));
+        haps.add(h);
+    }
+    int nReads = 5 + g.nextInt(80);
+    for (int r = 0; r < nReads; r++) {
+        byte[] h = g.nextInt(3) == 0 ? ref : haps.get(g.nextInt(haps.size()));
+        int len = Math.min(20 + g.nextInt(80), h.length);
+        int start = g.nextInt(h.length - len + 1);
+        byte[] bases = Arrays.copyOfRange(h, start, start + len);
+        byte[] quals = new byte[len];
+        for (int i = 0; i < len; i++) {
+            int x = g.nextInt(100);
+            if (x == 0) bases[i] = 'N';
+            else if (x < 4) bases[i] = PR_ACGT[g.nextInt(4)];
+            int q = g.nextInt(40);
+            quals[i] = (byte) (q < 3 ? g.nextInt(5) : (q < 6 ? 10 + g.nextInt(10) : 30 + g.nextInt(10)));
+        }
+        String rg = g.nextInt(5) == 0 ? "rg2" : "rg1";
+        int copies = g.nextInt(4) == 0 ? 2 : 1;
+        for (int i = 0; i < copies; i++) c.reads.add(new PrRead(bases, quals, rg));
+    }
+    return c;
+}
+
+// Hand cases: a reference, haplotypes and read tilings (written out, so the Rust side needs no
+// generator for them).
+class PrHand {
+    String name; int k; int minBq; byte[] ref; List<byte[]> haps = new ArrayList<>(); List<int[]> tiles = new ArrayList<>();
+    PrHand(String n, int kk, int q, byte[] r) { name = n; k = kk; minBq = q; ref = r; }
+    PrHand hap(byte[] h) { haps.add(h); return this; }
+    // {hap, len, step, offset, copies, qual}
+    PrHand tile(int hap, int len, int step, int offset, int copies, int qual) { tiles.add(new int[] {hap, len, step, offset, copies, qual}); return this; }
+}
+
+PrCase prHandCase(PrHand h) {
+    PrCase c = new PrCase();
+    c.k = h.k; c.minBq = h.minBq; c.ref = h.ref;
+    for (int[] t : h.tiles) {
+        byte[] s = t[0] == 0 ? h.ref : h.haps.get(t[0] - 1);
+        for (int start = t[3]; start + t[1] <= s.length; start += t[2]) {
+            byte[] q = new byte[t[1]];
+            Arrays.fill(q, (byte) t[5]);
+            for (int i = 0; i < t[4]; i++) c.reads.add(new PrRead(Arrays.copyOfRange(s, start, start + t[1]), q, "rg1"));
+        }
+    }
+    return c;
+}
+
+// The k-mers of s, each once, none in `seen` (which receives them); false otherwise.
+boolean prUniqueKmers(byte[] s, int k, Set<String> seen) {
+    for (int i = 0; i + k <= s.length; i++) if (!seen.add(new String(s, i, k))) return false;
+    return true;
+}
+
+// A random sequence of n bases whose k-mers are unique and absent from `seen` (which receives them).
+byte[] prUnique(FlowGen g, int n, int k, Set<String> seen) {
+    while (true) {
+        byte[] s = prRandomBases(g, n);
+        Set<String> trial = new HashSet<>(seen);
+        if (prUniqueKmers(s, k, trial)) { seen.clear(); seen.addAll(trial); return s; }
+    }
+}
+
+byte[] prWithBase(byte[] s, int pos, char b) { byte[] r = s.clone(); r[pos] = (byte) b; return r; }
+char prOther(byte b, int n) { String o = "ACGT".replace(Character.toString((char) b), ""); return o.charAt(n); }
+
+List<PrHand> prHands() {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0x9A0E);
+    var hands = new ArrayList<PrHand>();
+    for (int k : new int[] {10, 25}) {
+        // clean: error-free reads, a balanced SNP (the first pass finds no error chain: rate 0)
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 160, k, seen);
+        byte[] alt = prWithBase(ref, 80, prOther(ref[80], 0));
+        hands.add(new PrHand("clean.k" + k, k, 0, ref).hap(alt).tile(0, 60, 2, 0, 1, 30).tile(1, 60, 2, 1, 1, 30));
+    }
+    {
+        // rare alleles: a well-supported SNP, a weak one and a single-read one
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 220, 10, seen);
+        byte[] a1 = prWithBase(ref, 60, prOther(ref[60], 0));
+        byte[] a2 = prWithBase(ref, 120, prOther(ref[120], 1));
+        byte[] a3 = prWithBase(ref, 170, prOther(ref[170], 2));
+        hands.add(new PrHand("rare", 10, 0, ref).hap(a1).hap(a2).hap(a3)
+                .tile(0, 50, 1, 0, 1, 30).tile(1, 50, 3, 0, 1, 30).tile(2, 50, 13, 5, 1, 30).tile(3, 50, 200, 140, 1, 20));
+    }
+    {
+        // ref-edge chains: the reference barely covered, the alternative everywhere; a reference
+        // stretch no read covers
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 200, 10, seen);
+        byte[] alt = prWithBase(ref, 100, prOther(ref[100], 2));
+        hands.add(new PrHand("ref_edges", 10, 0, ref).hap(alt).tile(0, 50, 37, 0, 1, 30).tile(1, 60, 1, 0, 1, 30).tile(1, 40, 2, 120, 1, 30));
+        byte[] ins = prCat(prCat(Arrays.copyOfRange(ref, 0, 90), "TTGACCA".getBytes()), Arrays.copyOfRange(ref, 90, ref.length));
+        byte[] del = prCat(Arrays.copyOfRange(ref, 0, 140), Arrays.copyOfRange(ref, 146, ref.length));
+        hands.add(new PrHand("ref_edges.indels", 10, 0, ref).hap(ins).hap(del).tile(0, 45, 50, 3, 1, 30).tile(1, 55, 2, 0, 1, 30).tile(2, 50, 2, 1, 1, 25));
+    }
+    {
+        // more than 100 variant forks, no ties: a SNP every 40 bases (k = 25), unique k-mers
+        int n = 135;
+        while (true) {
+            Set<String> seen = new HashSet<>();
+            byte[] ref = prUnique(g, 60 + 40 * n, 25, seen);
+            byte[] alt = ref.clone();
+            for (int i = 0; i < n; i++) { int p = 30 + 40 * i; alt[p] = (byte) prOther(ref[p], i % 3); }
+            Set<String> altSeen = new HashSet<>(seen);
+            boolean ok = true;
+            for (int i = 0; i + 25 <= alt.length && ok; i++) {
+                String km = new String(alt, i, 25);
+                if (!km.equals(new String(ref, i, 25)) && !altSeen.add(km)) ok = false;
+            }
+            if (!ok) continue;
+            hands.add(new PrHand("over_100", 25, 0, ref).hap(alt).tile(0, 100, 3, 0, 1, 30).tile(1, 100, 4, 1, 1, 30));
+            // the same graph with a lower alternative depth (other log odds, the same cut-off)
+            hands.add(new PrHand("over_100.thin", 25, 0, ref).hap(alt).tile(0, 100, 2, 0, 1, 30).tile(1, 100, 9, 4, 1, 30));
+            break;
+        }
+    }
+    {
+        // seeding: an island (no k-mer shared with the reference) with a 2-way fork (each fork
+        // vertex has exactly 2 seedable entries: not seeded), and with a 3-way fork (seeded)
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 160, 10, seen);
+        byte[] island = prUnique(g, 120, 10, seen);
+        byte[] ia = prWithBase(island, 60, prOther(island[60], 0));
+        byte[] ib = prWithBase(island, 60, prOther(island[60], 1));
+        hands.add(new PrHand("seed_two", 10, 0, ref).hap(island).hap(ia)
+                .tile(0, 50, 1, 0, 1, 30).tile(1, 40, 2, 0, 1, 30).tile(2, 40, 2, 1, 1, 30));
+        hands.add(new PrHand("seed_three", 10, 0, ref).hap(island).hap(ia).hap(ib)
+                .tile(0, 50, 1, 0, 1, 30).tile(1, 40, 2, 0, 1, 30).tile(2, 40, 2, 1, 1, 30).tile(3, 40, 3, 0, 1, 30));
+    }
+    {
+        // the reference alone, and an empty-read edge (no read reaches the graph)
+        Set<String> seen = new HashSet<>();
+        byte[] ref = prUnique(g, 80, 10, seen);
+        hands.add(new PrHand("ref_only", 10, 0, ref));
+        hands.add(new PrHand("ref_only.q10", 10, 10, ref).tile(0, 30, 5, 0, 1, 5));
+    }
+    return hands;
+}
+
+long prFnv(String s) {
+    long h = 0xcbf29ce484222325L;
+    for (byte b : s.getBytes()) { h ^= (b & 0xffL); h *= 0x100000001b3L; }
+    return h;
+}
+
+void writePruner() throws Exception {
+    var out = new ArrayList<String>();
+    for (PrHand h : prHands()) {
+        out.add("hand\t" + h.name + "\t" + h.k + "\t" + h.minBq + "\t" + new String(h.ref));
+        for (int i = 0; i < h.haps.size(); i++) out.add("hap\t" + h.name + "\t" + (i + 1) + "\t" + new String(h.haps.get(i)));
+        for (int[] t : h.tiles) out.add("tile\t" + h.name + "\t" + t[0] + "\t" + t[1] + "\t" + t[2] + "\t" + t[3] + "\t" + t[4] + "\t" + t[5]);
+        String text = prRun(prHandCase(h));
+        if (text.length() <= PR_LONG) out.add("out\t" + h.name + "\t" + text);
+        else out.add("outd\t" + h.name + "\t" + String.format("%016x", prFnv(text)) + "\t" + text.replaceAll("(V[0-9]+):[^ ]* (E[0-9]+):[^ ]*", "$1 $2"));
+    }
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0xAC9E);
+    long total = 0xcbf29ce484222325L;
+    for (int i = 0; i < PR_CASES; i++) {
+        String s = prRun(prGenCase(g));
+        if (i < PR_EXPLICIT) out.add("rand\t" + i + "\t" + s);
+        long one = 0xcbf29ce484222325L;
+        for (byte b : s.getBytes()) { one ^= (b & 0xffL); one *= 0x100000001b3L; total ^= (b & 0xffL); total *= 0x100000001b3L; }
+        total ^= '\n'; total *= 0x100000001b3L;
+        out.add("digest\t" + i + "\t" + String.format("%016x", one));
+    }
+    out.add("total\t" + PR_CASES + "\t" + String.format("%016x", total));
+    Files.write(Paths.get(OUT_DIR + "flow_pruner.tsv"), out);
+    System.out.println("flow_pruner.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
 Files.createDirectories(Paths.get(OUT_DIR));
 writeQuality();
 writeClipping();
 writeFinalizeFlow();
+writePruner();
 /exit
