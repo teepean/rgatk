@@ -217,8 +217,9 @@ pub enum TraceEvent {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ReaderHooks<'a> {
-    /// Receives every [`TraceEvent`].
-    pub trace: Option<&'a mut dyn FnMut(TraceEvent)>,
+    /// Receives every [`TraceEvent`] of the sequential reader (`Send`, so that hooks can go to a
+    /// reader thread).
+    pub trace: Option<&'a mut (dyn FnMut(TraceEvent) + Send)>,
     /// Truncates each shard's reference bases (for the activity's reference check) to this
     /// many, so that a test reaches the past-the-reference-end error, which the interval checks
     /// make unreachable otherwise.
@@ -232,7 +233,7 @@ struct LoopPoint<'t> {
     at: i32,
     phase: Phase,
     regions: usize,
-    trace: Option<&'t mut dyn FnMut(TraceEvent)>,
+    trace: Option<&'t mut (dyn FnMut(TraceEvent) + Send)>,
     /// The (contig, start) of the last group traced as drawing.
     drew: Option<(usize, i32)>,
 }
@@ -480,6 +481,11 @@ impl<'s> Cutter<'s> {
     /// order. The reader appends each read here as it pulls it.
     pub(crate) fn cache(&mut self) -> &mut VecDeque<Arc<HcRead>> {
         &mut self.loader.cache
+    }
+
+    /// The number of reads in [`Cutter::cache`].
+    pub(crate) fn cached_reads(&self) -> usize {
+        self.loader.cache.len()
     }
 
     /// The regions handed to the sink so far, over the whole run (earlier shards included):

@@ -10,6 +10,7 @@ pub mod assembly_out;
 pub mod bgzf_pipeline;
 pub mod call_region;
 pub mod calling;
+pub mod chunked;
 pub mod cigar;
 pub mod cigar_utils;
 pub mod clipping;

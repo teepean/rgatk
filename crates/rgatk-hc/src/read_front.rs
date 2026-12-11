@@ -154,6 +154,9 @@ pub struct Arrived {
     /// For a read LIBS fails on ([`first_step_error`]): where the sequential reader collects it,
     /// and the error. `None` for a good read, and for a malformed one it never collects.
     pub malformed: Option<(Point, HcError)>,
+    /// LIBS fails on the read wherever it collects it: it is in no pileup, whether or not
+    /// `malformed` says where it is collected.
+    pub fails: bool,
 }
 
 /// One shard's downsampler, driven in input order, with the point of each submit (module
@@ -279,10 +282,12 @@ impl ReadFront {
                 }
             }
             self.last_starts = [self.last_starts[1], Some(read.start)];
+            let fails = error.is_some();
             malformed.push(error);
             self.out.push(Arrived {
                 read: Arc::new(read),
                 malformed: None,
+                fails,
             });
         }
         self.arrived = after;

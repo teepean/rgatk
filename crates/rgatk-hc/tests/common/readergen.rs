@@ -465,6 +465,91 @@ pub fn reader_cases() -> Vec<ReaderCase> {
     ]
 }
 
+/// The malformed read before the first locus, with no context before it: LIBS collects it at
+/// the first locus's pull (`collect`'s `e < f` branch).
+fn malformed_first() -> ReaderCase {
+    let mut b = Builder::new(&[("chrA", 700)]);
+    b.add("bad".to_string(), 0, "chrA", 480, "1P2D50M");
+    b.tile("t", "chrA", 490, 1500, 10, 100);
+    ReaderCase {
+        name: "malformed_first",
+        sam: b.sam(false),
+        intervals: strings(&["chrA:500-1500"]),
+    }
+}
+
+/// The malformed read at the first locus, with no context before it.
+fn malformed_at_first() -> ReaderCase {
+    let mut b = Builder::new(&[("chrA", 700)]);
+    b.add("bad".to_string(), 0, "chrA", 500, "1P2D50M");
+    b.tile("t", "chrA", 510, 1500, 10, 100);
+    ReaderCase {
+        name: "malformed_at_first",
+        sam: b.sam(false),
+        intervals: strings(&["chrA:500-1500"]),
+    }
+}
+
+/// The malformed read is the shard's last read (its last group, collected after the end of the
+/// input), inside the intervals and before the last locus.
+fn malformed_last_group() -> ReaderCase {
+    with_malformed("malformed_last_group", 1401, 1450, &[], 1600)
+}
+
+/// The malformed read shares its start with good reads, before and after it in the input.
+fn malformed_shared_start() -> ReaderCase {
+    with_malformed("malformed_shared_start", 2300, 1201, &[1201, 1201], 2400)
+}
+
+/// A malformed read and an unsorted read whose errors fall at one point of the sequential
+/// reader's loop: the unsorted read is submitted in the fill of the pull at which LIBS collects
+/// the malformed read (single-read groups after it), so the fill's error comes first.
+fn error_tie() -> ReaderCase {
+    let mut b = Builder::new(&[("chrA", 300), ("chrA", 700)]);
+    b.tile("t", "chrA", 1, 1191, 10, 100);
+    b.add("bad".to_string(), 0, "chrA", 1195, "1P2D50M");
+    for (name, pos) in [("a", 1201), ("b", 1211), ("late", 1205)] {
+        b.add(name.to_string(), 0, "chrA", pos, "100M");
+    }
+    b.tile("u", "chrA", 1221, 2300, 10, 100);
+    let mut sam = b.sam(true);
+    sam = sam.replace("SO:coordinate", "SO:unsorted");
+    ReaderCase {
+        name: "error_tie",
+        sam,
+        intervals: strings(&["chrA:1-2400"]),
+    }
+}
+
+/// An unsorted read pulled in the last locus's drain: the sequential reader fails before the
+/// shard's last loads.
+fn unsorted_at_end() -> ReaderCase {
+    let mut b = Builder::new(&[("chrA", 300), ("chrA", 700)]);
+    b.tile("t", "chrA", 1, 1091, 10, 100);
+    b.add("late".to_string(), 0, "chrA", 1050, "100M");
+    let mut sam = b.sam(true);
+    sam = sam.replace("SO:coordinate", "SO:unsorted");
+    ReaderCase {
+        name: "unsorted_at_end",
+        sam,
+        intervals: strings(&["chrA:1-1000"]),
+    }
+}
+
+/// The cases of the chunked reader's error tests beyond [`reader_cases`]: malformed reads at
+/// the read front's other collection points, two errors tied at one point, and an error at the
+/// last locus.
+pub fn error_cases() -> Vec<ReaderCase> {
+    vec![
+        malformed_first(),
+        malformed_at_first(),
+        malformed_last_group(),
+        malformed_shared_start(),
+        error_tie(),
+        unsorted_at_end(),
+    ]
+}
+
 /// The reader case `name`.
 pub fn reader_case(name: &str) -> ReaderCase {
     reader_cases()
