@@ -29,8 +29,6 @@ pub(super) unsafe fn matrices(
     p: &SwParameters,
 ) -> Matrices {
     match level {
-        #[cfg(target_arch = "x86_64")]
-        Level::Sse2 => run(reference, alternate, n, m, overhang, p),
         // SAFETY: passed on from the caller, who guarantees the instruction set.
         #[cfg(target_arch = "x86_64")]
         Level::Avx2 => unsafe { run_avx2(reference, alternate, n, m, overhang, p) },

@@ -184,3 +184,25 @@ fn end_cell_ties_match_scalar() {
     let rev: Vec<u8> = r.iter().rev().copied().collect();
     check(&r, &rev, &PARAMS, &overhangs, "reversed");
 }
+
+#[test]
+fn cutoff_and_wrapping_match_scalar() {
+    // Penalties of 10^6 to 3·10^8: scores fall below MATRIX_MIN_CUTOFF (-1e8, the clamp fires)
+    // and the Indel edge ramps wrap around i32 (Java int arithmetic).
+    let mut g = XorShift64::new(SEED ^ 0xc0);
+    for k in 0..2000 {
+        let mut pen = || -(1_000_000 + rnd(&mut g, 300_000_000) as i32);
+        let (mismatch, open, extend) = (pen(), pen(), pen());
+        let p = SwParameters {
+            match_value: 1 + rnd(&mut g, 50_000_000) as i32,
+            mismatch_penalty: mismatch,
+            gap_open_penalty: open,
+            gap_extend_penalty: extend,
+        };
+        let rl = 1 + rnd(&mut g, 30) as usize;
+        let al = 1 + rnd(&mut g, 30) as usize;
+        let r = bases(&mut g, rl);
+        let a = bases(&mut g, al);
+        check(&r, &a, &[p], &OVERHANGS, &format!("huge case {k}"));
+    }
+}

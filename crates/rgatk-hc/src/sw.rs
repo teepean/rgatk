@@ -103,8 +103,9 @@ pub fn align(
     align_at(default_level(), reference, alternate, parameters, overhang)
 }
 
-/// [`align`] with a forced matrix kernel (tests and timing): `Level::Scalar` is the row-major
-/// loop, every other level the anti-diagonal kernel. Every level gives the same alignment.
+/// [`align`] with a forced matrix kernel (tests and timing): `Level::Scalar` and `Level::Sse2` are
+/// the row-major loop, every other level the anti-diagonal kernel. Every level gives the same
+/// alignment.
 ///
 /// # Panics
 ///
@@ -142,7 +143,11 @@ pub fn align_at(
     let n = reference.len() + 1;
     let m = alternate.len() + 1;
     let mats = match level {
-        Level::Scalar => scalar_matrices(reference, alternate, n, m, overhang, parameters),
+        // SSE2 alone has no 32-bit signed max or blend (SSE4.1), and the anti-diagonal kernel
+        // measured slower there than the row-major loop (Ultima 10 Mb, 32 threads: +21 s CPU)
+        Level::Scalar | Level::Sse2 => {
+            scalar_matrices(reference, alternate, n, m, overhang, parameters)
+        }
         // SAFETY: `level` is in `available_levels()` (asserted above), which lists a level only
         // when this CPU has its instruction set.
         _ => unsafe { diag::matrices(level, reference, alternate, n, m, overhang, parameters) },
