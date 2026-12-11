@@ -25,6 +25,34 @@ pub enum RefError {
     /// The contig is not in the FASTA.
     #[error("contig {contig} is not in the reference {}", path.display())]
     MissingContig { contig: String, path: PathBuf },
+    /// GATK's `MissingReferenceFaiFile` (UserException.java:262-269).
+    #[error(
+        "Fasta index file {} for reference {} does not exist. Please see \
+         https://gatk.broadinstitute.org/hc/articles/360035531652-FASTA-Reference-genome-format \
+         for help creating it.",
+        crate::dictionary::path_uri(index),
+        crate::dictionary::path_uri(fasta)
+    )]
+    MissingFai { index: PathBuf, fasta: PathBuf },
+    /// GATK's `MissingReferenceDictFile` (UserException.java:279-286).
+    #[error(
+        "Fasta dict file {} for reference {} does not exist. Please see \
+         https://gatk.broadinstitute.org/hc/articles/360035531652-FASTA-Reference-genome-format \
+         for help creating it.",
+        crate::dictionary::path_uri(dict),
+        crate::dictionary::path_uri(fasta)
+    )]
+    MissingDict { dict: PathBuf, fasta: PathBuf },
+    /// htsjdk's dictionary-against-index check failed, as GATK reports it
+    /// (`UserException.CouldNotReadInputFile`, UserException.java:74-76).
+    #[error(
+        "Couldn't read file {}. Error was: {detail}",
+        crate::dictionary::path_uri(fasta)
+    )]
+    DictIndexMismatch { fasta: PathBuf, detail: String },
+    /// GATK's `IncompatibleSequenceDictionaries` (UserException.java:354-366): the whole message.
+    #[error("{message}")]
+    IncompatibleDictionaries { message: String },
     /// A byte GATK's reference reader rejects (`BaseUtils.convertIUPACtoN`, bad input).
     #[error(
         "We encountered a non-standard non-IUPAC base in the provided input sequence: '{}' \
