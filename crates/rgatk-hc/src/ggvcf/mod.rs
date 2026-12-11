@@ -6,7 +6,10 @@
 //! - [`merge`]: the merger's handling of one record (`<NON_REF>` removed, PL/AD cut, GT rules,
 //!   INFO re-typed).
 //! - [`genotype`]: the re-genotyping of a merged record, up to the annotations.
+//! - [`annotate`]: the annotations of a kept record (MQ, AC/AN/AF, ExcessHet, FS, SOR, QD) and the
+//!   genotype cleanup.
 
+pub mod annotate;
 pub mod genotype;
 pub mod header;
 pub mod merge;

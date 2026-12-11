@@ -100,3 +100,11 @@ pub fn parse_raw_mq(raw: &str) -> Result<(i64, i64), HcError> {
     let total_dp = parse_long(parsed[1]).ok_or_else(malformed)?;
     Ok((square_sum, total_dp))
 }
+
+/// `RMSMappingQuality.finalizeRawData` for one merged record: `MQ = String.format("%.2f",
+/// Math.sqrt(sumSq / (double) depth))` with no depth guard (depth 0 gives `NaN` or `Infinity`).
+pub fn finalize_raw_mq(raw: &str) -> Result<InfoValue, HcError> {
+    let (square_sum, depth) = parse_raw_mq(raw)?;
+    let rms = (square_sum as f64 / depth as f64).sqrt();
+    Ok(InfoValue::Str(format_fixed(rms, 2)))
+}
