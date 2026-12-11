@@ -14,6 +14,7 @@
 #   extra/      reads.bam whose header adds @SQ chr3 LN:100
 #   m5/         reads.bam whose chr1 M5 is wrong (same names and lengths)
 #   extrareads/ as extra/, plus one read on chr3
+#   extramq0/   as extrareads/, the chr3 read with MAPQ 0 (filtered by HaplotypeCaller)
 #   cramextra/  reads.cram whose header adds @SQ chr3 LN:100 (built against ref.fa + chr3)
 # Per case GATK runs from the repository root:
 #   scripts/oracle/gatk HaplotypeCaller -R <ref> -I <input> -O <tmp>/out.vcf [args]
@@ -33,7 +34,7 @@ export GATK_XMX="${GATK_XMX:-8g}"
 # --- inputs ---------------------------------------------------------------------------------
 build() {
   local d
-  for d in std nodict nofai dictlen dictorder seqext nocommon len extra extrareads m5 cramextra; do
+  for d in std nodict nofai dictlen dictorder seqext nocommon len extra extrareads extramq0 m5 cramextra; do
     mkdir -p "$D/$d"
   done
   cp "$FIX/ref.fa" "$D/std/ref.fa" && cp "$FIX/ref.fa.fai" "$D/std/ref.fa.fai" &&
@@ -68,6 +69,11 @@ build() {
     grep -v '^@' "$FIX/reads.sam" | head -1 | awk -F'\t' -v OFS='\t' '{ $1 = $1 "_chr3"; $3 = "chr3"; $4 = 20; $7 = "*"; $8 = 0; $9 = 0; print }';
     awk -F'\t' '!/^@/ && $3 == "*"' "$FIX/reads.sam"; } |
     samtools view -b --no-PG -o "$D/extrareads/reads.bam" - && samtools index "$D/extrareads/reads.bam" || return 1
+  { awk -v OFS='\t' '/^@/ { print } /^@SQ\tSN:chr2\t/ { print "@SQ", "SN:chr3", "LN:100" }' "$FIX/reads.sam";
+    awk -F'\t' '!/^@/ && $3 != "*"' "$FIX/reads.sam";
+    grep -v '^@' "$FIX/reads.sam" | head -1 | awk -F'\t' -v OFS='\t' '{ $1 = $1 "_chr3"; $3 = "chr3"; $4 = 20; $7 = "*"; $8 = 0; $9 = 0; $5 = 0; print }';
+    awk -F'\t' '!/^@/ && $3 == "*"' "$FIX/reads.sam"; } |
+    samtools view -b --no-PG -o "$D/extramq0/reads.bam" - && samtools index "$D/extramq0/reads.bam" || return 1
   sed 's/M5:fe99a62981ea7dcf87522ff6de76a9af/M5:fe99a62981ea7dcf87522ff6de76a9ae/' "$FIX/reads.sam" |
     samtools view -b --no-PG -o "$D/m5/reads.bam" - && samtools index "$D/m5/reads.bam" || return 1
 
@@ -96,6 +102,8 @@ bam_len|std/ref.fa|len/reads.bam|
 bam_extra|std/ref.fa|extra/reads.bam|
 bam_extra_L|std/ref.fa|extra/reads.bam|-L chr1
 bam_extra_reads|std/ref.fa|extrareads/reads.bam|
+bam_extra_reads_L|std/ref.fa|extrareads/reads.bam|-L chr1
+bam_extra_mq0|std/ref.fa|extramq0/reads.bam|
 bam_m5|std/ref.fa|m5/reads.bam|
 cram_extra|std/ref.fa|cramextra/reads.cram|'
 

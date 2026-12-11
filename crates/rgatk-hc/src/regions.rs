@@ -129,19 +129,30 @@ pub fn samples_from_header(header: &sam::Header) -> Vec<String> {
 /// The traversal intervals without `-L`: every contig of the **reads** header, in its order
 /// (`IntervalUtils.getAllIntervalsForReference(readsHeader dictionary)`, AssemblyRegionWalker.java:
 /// 83), each as an interval on the reference contig of the same name. A contig the reference
-/// lacks is skipped when the reads have nothing on it, and refused otherwise.
+/// lacks is skipped unless a read there passes the HaplotypeCaller filters, which GATK would
+/// fail on when it fetches the contig's bases.
 pub fn whole_contigs_in_reads_order(
-    source: &ReadSource,
+    source: &mut ReadSource,
     reference: &Reference,
 ) -> Result<Vec<Interval>, HcError> {
     let dict = reference.dictionary();
     let mut out = Vec::new();
-    for (id, (name, rs)) in source.header().reference_sequences().iter().enumerate() {
-        let name = String::from_utf8_lossy(name).into_owned();
+    let contigs: Vec<(String, i32)> = source
+        .header()
+        .reference_sequences()
+        .iter()
+        .map(|(name, rs)| {
+            (
+                String::from_utf8_lossy(name).into_owned(),
+                usize::from(rs.length()) as i32,
+            )
+        })
+        .collect();
+    for (id, (name, length)) in contigs.into_iter().enumerate() {
         // A reads contig the reference lacks passes GATK's dictionary check (BAM); GATK fails
-        // only once it meets a read there (checked with the oracle, tests/golden/hc/dict/).
+        // only once a read there passes its filters (oracle cases in tests/golden/hc/dict/).
         let Some(contig) = dict.iter().position(|(n, _)| *n == name) else {
-            if source.may_have_reads(id) {
+            if source.has_filtered_reads(id)? {
                 return Err(HcError::ContigNotInReference {
                     contig: name,
                     dictionary: dict.iter().map(|(n, _)| n.clone()).collect(),
@@ -152,7 +163,7 @@ pub fn whole_contigs_in_reads_order(
         out.push(Interval {
             contig,
             start: 1,
-            end: usize::from(rs.length()) as i32,
+            end: length,
         });
     }
     Ok(out)

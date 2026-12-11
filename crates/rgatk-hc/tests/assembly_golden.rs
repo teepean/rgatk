@@ -81,7 +81,7 @@ fn run_case(case: &Case) -> Result<(Vec<u8>, Vec<u8>, AssemblyStats), HcError> {
     let reference = reference::open(&root().join("tests/fixtures/hc").join(&case.reference))?;
     let mut source = ReadSource::open(&input, None, &reference)?;
     let intervals = if case.args.is_empty() {
-        whole_contigs_in_reads_order(&source, &reference)?
+        whole_contigs_in_reads_order(&mut source, &reference)?
     } else {
         parse_intervals(&interval_args(&case.args), &reference.dictionary())?
     };

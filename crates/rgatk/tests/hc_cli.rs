@@ -1138,6 +1138,13 @@ const DICT_CASES: &[(&str, &str, &str, &[&str])] = &[
         &["-L", "chr1"],
     ),
     ("bam_extra_reads", "std/ref.fa", "extrareads/reads.bam", &[]),
+    (
+        "bam_extra_reads_L",
+        "std/ref.fa",
+        "extrareads/reads.bam",
+        &["-L", "chr1"],
+    ),
+    ("bam_extra_mq0", "std/ref.fa", "extramq0/reads.bam", &[]),
     ("bam_m5", "std/ref.fa", "m5/reads.bam", &[]),
     ("cram_extra", "std/ref.fa", "cramextra/reads.cram", &[]),
 ];

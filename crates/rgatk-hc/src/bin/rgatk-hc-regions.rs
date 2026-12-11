@@ -219,7 +219,7 @@ fn run(args: Args) -> Result<(), HcError> {
         None => {
             let mut source = ReadSource::open(&input, args.read_index.as_deref(), &reference)?;
             let intervals = if args.intervals.is_empty() {
-                whole_contigs_in_reads_order(&source, &reference)?
+                whole_contigs_in_reads_order(&mut source, &reference)?
             } else {
                 parse_intervals(&args.intervals, &reference.dictionary())?
             };
