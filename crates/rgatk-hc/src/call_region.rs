@@ -41,6 +41,7 @@ use crate::flow::allele_filter::{
 };
 use crate::flow::collapse::uncollapse_haplotypes;
 use crate::flow::likelihood::compute_flow_read_likelihoods;
+use crate::flow::read_group::FlowOrderReadGroups;
 use crate::flow::{EngineMode, FlowConfig};
 use crate::genotyping::{
     genotype_region_events_in, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
@@ -56,7 +57,7 @@ use crate::read_likelihood_engine::{compute_read_likelihoods_with, LikelihoodSpl
 use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
 use crate::region_assembly::{
-    assemble_region, assemble_region_in, assemble_region_keeping_reads_in, RegionAssembly,
+    assemble_region, assemble_region_in_with, assemble_region_keeping_reads_in, RegionAssembly,
     TrimmedAssembly,
 };
 use crate::regions::AssemblyRegion;
@@ -180,6 +181,9 @@ pub struct RegionContext<'a> {
     /// The reference dictionary's contig names, in order (a region's contig indexes them):
     /// flow mode names a region in an error with them.
     pub reference_names: &'a [String],
+    /// Flow mode: the reads header's flow-order read groups, built once per run (`None`: each
+    /// region builds them from the header it is given, with the same content).
+    pub flow_groups: Option<&'a FlowOrderReadGroups>,
 }
 
 impl RegionContext<'static> {
@@ -190,6 +194,7 @@ impl RegionContext<'static> {
             helpers: Helpers::none(),
             split: LikelihoodSplit::default(),
             reference_names: &[],
+            flow_groups: None,
         }
     }
 }
@@ -234,11 +239,12 @@ pub fn call_region_with(
 }
 
 /// [`call_region_with`] in `mode`. `Normal` is [`call_region_with`]. Under `Flow` the region is
-/// assembled and trimmed as flow mode does ([`assemble_region_in`]: its read-group errors are
-/// raised there), and genotyped with the flow likelihoods ([`genotype_trimmed_region_in`]);
-/// nothing falls back to normal mode's likelihoods. A region where the adaptive pruner stopped
-/// at its cap with tied chains is named in [`RegionCalls::pruner_tied_at_cut_off`], whatever
-/// its calls.
+/// assembled and trimmed as flow mode does
+/// ([`assemble_region_in`](crate::region_assembly::assemble_region_in), with `ctx`'s flow-order
+/// read groups: its read-group errors are raised there), and genotyped with the flow
+/// likelihoods ([`genotype_trimmed_region_in`]); nothing falls back to normal mode's
+/// likelihoods. A region where the adaptive pruner stopped at its cap with tied chains is named
+/// in [`RegionCalls::pruner_tied_at_cut_off`], whatever its calls.
 pub fn call_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -253,7 +259,7 @@ pub fn call_region_in(
     if region_stage_is_empty(region) {
         return Ok(RegionCalls::default());
     }
-    let Some(ra) = assemble_region_in(region, header, mode)? else {
+    let Some(ra) = assemble_region_in_with(region, header, mode, ctx.flow_groups)? else {
         return Ok(RegionCalls::default());
     };
     let tied = ra
@@ -270,8 +276,16 @@ pub fn call_region_in(
     if !t.reaches_genotyping {
         return Ok(no_calls());
     }
-    let GenotypedRegion { events, failed, .. } =
-        genotype_trimmed_region_in(region, header, &ra, t, ploidy, mode, ctx)?;
+    let GenotypedRegion { events, failed, .. } = genotype_trimmed_region_in(
+        region,
+        header,
+        &ra,
+        t,
+        ploidy,
+        CallingMode::Normal,
+        mode,
+        ctx,
+    )?;
     let mut calls = finish_genotyped_events(events, failed, ploidy, options)?;
     calls.pruner_tied_at_cut_off = tied;
     Ok(calls)
@@ -310,6 +324,10 @@ pub struct GenotypedRegion {
     pub failed: Option<HcError>,
     /// The haplotypes' event maps, indexed as the likelihoods' haplotypes.
     pub event_maps: Vec<EventMap>,
+    /// The bases of the reference haplotype of the haplotype set genotyping used (in flow mode
+    /// the uncollapsed set where there is one, else the trimmed set): the variant span's
+    /// reference in GVCF mode.
+    pub ref_bases: Vec<u8>,
     /// Flow mode's allele filtering, when it ran: the suspicious locations and the haplotype
     /// counts before and removed (`None` in normal mode and without `--flow-filter-alleles`).
     pub allele_filter: Option<AlleleFilterSummary>,
@@ -343,8 +361,8 @@ pub fn genotype_trimmed_region(
     )
 }
 
-/// [`genotype_trimmed_region`] in the engine mode `mode`, VCF calling: `Normal` is
-/// [`genotype_trimmed_region`] with [`CallingMode::Normal`]. Under `Flow` the read likelihoods
+/// [`genotype_trimmed_region`] in the engine mode `mode`, calling in `calling` (VCF, or GVCF with
+/// `<NON_REF>`): `Normal` is [`genotype_trimmed_region`]. Under `Flow` the read likelihoods
 /// are the flow engine's ([`compute_flow_read_likelihoods`], with `ctx`'s helpers; `header`, the
 /// reads header, gives its read groups); where the region's collapsing engine exists
 /// ([`FlowAssembly::collapsing`](crate::flow::collapse::FlowAssembly::collapsing)) the haplotypes
@@ -353,18 +371,21 @@ pub fn genotype_trimmed_region(
 /// at [`rpl_ploidy`]`(ploidy)`), and the kept haplotypes' likelihoods, in GATK's `HashMap` order,
 /// go on (HaplotypeCallerEngine.java:925-949). The rest is shared, and runs on the uncollapsed
 /// haplotypes where there are some; the events are genotyped in `mode`
-/// ([`genotype_region_events_in`]: FRD, and the allele-filtering INFO keys where filtering ran).
+/// ([`genotype_region_events_in`]: FRD, with `<NON_REF>` as a full allele under
+/// [`CallingMode::Gvcf`], and the allele-filtering INFO keys where filtering ran).
+#[allow(clippy::too_many_arguments)]
 pub fn genotype_trimmed_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
     ra: &RegionAssembly,
     t: &TrimmedAssembly,
     ploidy: usize,
+    calling: CallingMode,
     mode: &EngineMode,
     ctx: &RegionContext<'_>,
 ) -> Result<GenotypedRegion, HcError> {
     let Some(cfg) = mode.flow() else {
-        return genotype_trimmed_region(region, ra, t, ploidy, CallingMode::Normal, ctx);
+        return genotype_trimmed_region(region, ra, t, ploidy, calling, ctx);
     };
     let FlowLikelihoods {
         uncollapsed,
@@ -378,7 +399,7 @@ pub fn genotype_trimmed_region_in(
         haplotypes_set,
         likelihoods,
         ploidy,
-        CallingMode::Normal,
+        calling,
         mode,
         allele_filter.as_ref(),
     )?;
@@ -693,6 +714,7 @@ fn genotype_with_likelihoods(
         events,
         failed,
         event_maps,
+        ref_bases: t.haplotypes[t.ref_index].bases.clone(),
         allele_filter: None,
     })
 }

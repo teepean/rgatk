@@ -96,7 +96,8 @@ flow_args_file	ok	--arguments_file	{ARGS_FILE}
 hidden_default_without_flow	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-likelihood-optimized-comp	false	--flow-likelihood-parallel-threads	0	--dynamic-read-disqualification-threshold	1.0
 flow_hidden_other	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--flow-likelihood-parallel-threads	4
 flow_pairhmm	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--likelihood-calculation-engine	PairHMM
-flow_gvcf	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUTG}	-ERC	GVCF	--flow-mode	ADVANCED
+flow_gvcf	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUTG}	-ERC	GVCF	--flow-mode	ADVANCED
+flow_gvcf_dont_use_soft_clips	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUTG}	-ERC	GVCF	--flow-mode	ADVANCED	--dont-use-soft-clipped-bases	true
 hidden_without_flow	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-likelihood-parallel-threads	2
 flow_lowercase	fail	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	advanced
 bamout	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-bamout	{DIR}/haps.bam

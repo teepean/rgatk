@@ -1,0 +1,6 @@
+#track graphType=line
+Chromosome	Start	End	Feature	AssemblyRegions
+gvE	0	1	end-marker	0.00000
+gvE	0	300	size=300	-1.00000
+gvE	300	301	end-marker	0.00000
+gvE	300	600	size=300	-1.00000

@@ -13,20 +13,34 @@
 //! - `flow_ploidy1_real_data_checks` (ignored): the same checks on the files
 //!   `scripts/gate/hc-flow-ploidy1.sh` writes (`FLOW_P1_VCF`, `FLOW_P2_VCF`, `FLOW_P1_DIGEST`,
 //!   `FLOW_P2_DIGEST`: plain-text VCFs and digests). It prints aggregate figures only.
+//!
+//! And the same in `-ERC GVCF` mode (plan 3c-2), with the wgsextract-cli bands:
+//!
+//! - `flow_ploidy1_gvcf_runs_with_note`: `flow_basic.g.p1` and `flow_weak.g.p1` at 1, 2, 3 and 8
+//!   threads with the same bytes and one note before `##source`; their records pass
+//!   [`haploid_gvcf_record_checks`] against GATK's `.g` goldens (ploidy 2), with every digest
+//!   region compared.
+//! - `no_gvcf_note_otherwise`: no note at ploidy 2, without filtering, or in normal mode.
+//! - `haploid_gvcf_checks_catch_broken_records`: each gVCF check fails on a record broken for it.
+//! - `flow_ploidy1_gvcf_real_data_checks` (ignored): the checks on the files
+//!   `MODE=gvcf scripts/gate/hc-flow-ploidy1.sh` writes (`FLOW_P1_GVCF`, `FLOW_P2_GVCF`,
+//!   `FLOW_P1_GVCF_DIGEST`, `FLOW_P2_GVCF_DIGEST`).
+//! - `gvcf_digest_out_is_the_observers`: `rgatk-hc-regions -ERC GVCF -GQB …` with
+//!   `--flow-filter-digest-out`.
 
 mod common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 
-use common::flowcases::{first_difference, flow_case, flow_golden, flow_run_config, FlowCase};
-use common::vcfcases::{case as vcf_case, config as vcf_config};
+use common::flowcases::{
+    first_difference, flow_case, flow_golden, flow_gvcf_run_config, flow_run_config, FlowCase,
+    PLOIDY1_NOTE,
+};
+use common::vcfcases::{case as vcf_case, config as vcf_config, gvcf_case};
 use rgatk_hc::call_region::flow_filter_digest;
 use rgatk_hc::run::{run_haplotype_caller, run_with_observer};
 use rgatk_hc::HcRunConfig;
-
-/// rgatk's ploidy-1 note, verbatim.
-const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
 
 /// One row of a filter digest: `contig \t start \t end \t reads \t haplotypes \t suspicious \t
 /// filtered \t events`.
@@ -89,6 +103,7 @@ fn parse_digest(text: &str) -> Result<Vec<DigestRow>, String> {
 struct Record<'a> {
     chrom: &'a str,
     pos: i64,
+    alt: &'a str,
     alts: usize,
     qual: &'a str,
     info: Vec<(&'a str, Option<&'a str>)>,
@@ -113,6 +128,7 @@ impl<'a> Record<'a> {
         Ok(Record {
             chrom: f[0],
             pos,
+            alt: f[4],
             alts: f[4].split(',').count(),
             qual: f[5],
             info,
@@ -141,20 +157,23 @@ fn ints(s: &str) -> Result<Vec<i64>, String> {
         .collect()
 }
 
-/// The checks of one haploid record: GT one allele and an ALT, PL with one entry per allele and
-/// `PL[GT] == 0`, GQ `min(99, smallest other PL)`, `AN == 1`, AC 1 at GT's ALT and 0 at the
-/// others, AF equal to AC, QUAL at least 30.
-fn haploid_record_failures(r: &Record<'_>) -> Vec<String> {
+/// The genotype checks shared by VCF and gVCF records: GT one allele (an ALT, or with
+/// `allow_ref` any allele), PL with one entry per allele and `PL[GT] == 0`, GQ
+/// `min(99, smallest other PL)`. Returns the failures and GT's allele, if it is one.
+fn genotype_failures(r: &Record<'_>, allow_ref: bool) -> (Vec<String>, Option<usize>) {
     let mut out = Vec::new();
     let at = r.label();
     let n = r.alts + 1;
     let Some(&gt_text) = r.sample.get("GT") else {
-        return vec![format!("{at}: no GT")];
+        return (vec![format!("{at}: no GT")], None);
     };
     let Ok(gt) = gt_text.parse::<usize>() else {
-        return vec![format!("{at}: GT {gt_text:?} is not one allele")];
+        return (
+            vec![format!("{at}: GT {gt_text:?} is not one allele")],
+            None,
+        );
     };
-    if gt == 0 || gt >= n {
+    if gt >= n || (gt == 0 && !allow_ref) {
         out.push(format!("{at}: GT {gt} is not one of the {} ALTs", r.alts));
     }
     match r.sample.get("PL").map(|pl| ints(pl)) {
@@ -175,6 +194,18 @@ fn haploid_record_failures(r: &Record<'_>) -> Vec<String> {
         }
         pl => out.push(format!("{at}: PL {pl:?}")),
     }
+    (out, Some(gt))
+}
+
+/// The checks of one haploid VCF record: [`genotype_failures`] with GT an ALT, `AN == 1`, AC 1
+/// at GT's ALT and 0 at the others, AF equal to AC, QUAL at least 30.
+fn haploid_record_failures(r: &Record<'_>) -> Vec<String> {
+    let (mut out, gt) = genotype_failures(r, false);
+    let Some(gt) = gt else {
+        return out;
+    };
+    let at = r.label();
+    let n = r.alts + 1;
     if r.info("AN") != Some(Some("1")) {
         out.push(format!("{at}: AN {:?}, not 1", r.info("AN")));
     }
@@ -221,6 +252,25 @@ fn haploid_record_checks(
     p1_digest: &str,
     p2_digest: &str,
 ) -> HaploidChecks {
+    haploid_checks_of(
+        &vcf_records(vcf),
+        &vcf_records(p2_vcf),
+        p1_digest,
+        p2_digest,
+        &haploid_record_failures,
+    )
+}
+
+/// The checks of [`haploid_record_checks`] and [`haploid_gvcf_record_checks`] on the ploidy-1
+/// record lines `p1` (each through `record_failures`, then the digest checks) against the
+/// ploidy-2 record lines `p2`.
+fn haploid_checks_of(
+    p1: &[&str],
+    p2: &[&str],
+    p1_digest: &str,
+    p2_digest: &str,
+    record_failures: &dyn Fn(&Record<'_>) -> Vec<String>,
+) -> HaploidChecks {
     let mut out = Vec::new();
     let mut info_compared = 0;
     let (p1_rows, p2_rows) = match (parse_digest(p1_digest), parse_digest(p2_digest)) {
@@ -234,23 +284,23 @@ fn haploid_record_checks(
     };
     let p2_by_key: HashMap<_, _> = p2_rows.iter().map(|d| (d.key(), d)).collect();
     let mut p2_records = HashMap::new();
-    for line in vcf_records(p2_vcf) {
+    for line in p2 {
         match Record::parse(line) {
             Ok(r) => {
                 p2_records.insert((r.chrom, r.pos), r);
             }
-            Err(e) => out.push(format!("p2 VCF: {e}")),
+            Err(e) => out.push(format!("p2: {e}")),
         }
     }
-    for line in vcf_records(vcf) {
+    for line in p1 {
         let r = match Record::parse(line) {
             Ok(r) => r,
             Err(e) => {
-                out.push(format!("p1 VCF: {e}"));
+                out.push(format!("p1: {e}"));
                 continue;
             }
         };
-        out.extend(haploid_record_failures(&r));
+        out.extend(record_failures(&r));
         let at = r.label();
         let Some(region) = region_of(&p1_rows, &r) else {
             out.push(format!("{at}: in no region of the ploidy-1 digest"));
@@ -287,7 +337,150 @@ fn haploid_record_checks(
     }
 }
 
-/// What [`haploid_record_checks`] found.
+/// The record lines of a gVCF, split into variant records and reference blocks (`END=`).
+fn gvcf_split(gvcf: &str) -> (Vec<&str>, Vec<&str>) {
+    vcf_records(gvcf).into_iter().partition(|l| {
+        !l.split('\t')
+            .nth(7)
+            .is_some_and(|i| i.split(';').any(|kv| kv.starts_with("END=")))
+    })
+}
+
+/// The `##GVCFBlock` bands of a gVCF header: `[minGQ, maxGQ)` each.
+fn gvcf_bands(gvcf: &str) -> Result<Vec<(i64, i64)>, String> {
+    gvcf.lines()
+        .take_while(|l| l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("##GVCFBlock"))
+        .map(|l| {
+            let bound = |key: &str, end: &str| {
+                l.split_once(key)
+                    .and_then(|(_, v)| v.split_once(end))
+                    .and_then(|(v, _)| v.parse::<i64>().ok())
+                    .ok_or_else(|| format!("##GVCFBlock{l}: no {key}"))
+            };
+            Ok((
+                bound("minGQ=", "(inclusive)")?,
+                bound("maxGQ=", "(exclusive)")?,
+            ))
+        })
+        .collect()
+}
+
+/// The checks of one ploidy-1 gVCF variant record: ALT ends with `<NON_REF>`, and
+/// [`genotype_failures`] with GT any allele; or GT `.`, GATK's haploid no-call, with one PL per
+/// allele, at least two of them 0 (a tie) and GQ 0, as GATK's own ploidy-1 gVCFs have it.
+fn gvcf_variant_failures(r: &Record<'_>) -> Vec<String> {
+    let at = r.label();
+    let mut out = Vec::new();
+    if r.alt.rsplit(',').next() != Some("<NON_REF>") {
+        out.push(format!("{at}: ALT does not end with <NON_REF>"));
+    }
+    if r.sample.get("GT") == Some(&".") {
+        let pl = r.sample.get("PL").map(|pl| ints(pl));
+        let tie = matches!(&pl, Some(Ok(pl)) if pl.len() == r.alts + 1
+            && pl.iter().filter(|&&p| p == 0).count() >= 2);
+        if !tie || r.sample.get("GQ") != Some(&"0") {
+            out.push(format!(
+                "{at}: a no-call without tied PLs and GQ 0 ({pl:?}, GQ {:?})",
+                r.sample.get("GQ")
+            ));
+        }
+        return out;
+    }
+    out.extend(genotype_failures(r, true).0);
+    out
+}
+
+/// The checks of one ploidy-1 reference block: GT `0`, two PLs with `PL[0] == 0`, GQ
+/// `min(99, PL[1] - PL[0])` (GATK's `calculateGQFromPLs` of the block's min PLs),
+/// `MIN_DP <= DP`, and GQ inside one of the header's `bands`.
+fn gvcf_block_failures(r: &Record<'_>, bands: &[(i64, i64)]) -> Vec<String> {
+    let at = r.label();
+    let mut out = Vec::new();
+    if r.sample.get("GT") != Some(&"0") {
+        out.push(format!("{at}: block GT {:?}, not 0", r.sample.get("GT")));
+    }
+    let pl = r.sample.get("PL").map(|pl| ints(pl));
+    // GATK's block GQ is calculateGQFromPLs of its min PLs (HomRefBlock), capped at 99
+    let want_gq = match &pl {
+        Some(Ok(pl)) if pl.len() == 2 && pl[0] == 0 => Some((pl[1] - pl[0]).min(99)),
+        pl => {
+            out.push(format!("{at}: block PL {pl:?}, not two with PL[0] 0"));
+            None
+        }
+    };
+    let int = |key: &str| r.sample.get(key).and_then(|v| v.parse::<i64>().ok());
+    if let Some(want) = want_gq {
+        if int("GQ") != Some(want) {
+            out.push(format!(
+                "{at}: block GQ {:?}, not min(99, PL[1] - PL[0]) = {want}",
+                int("GQ")
+            ));
+        }
+    }
+    match (int("MIN_DP"), int("DP")) {
+        (Some(min), Some(dp)) if min <= dp => {}
+        (min, dp) => out.push(format!("{at}: block MIN_DP {min:?}, DP {dp:?}")),
+    }
+    match int("GQ") {
+        Some(gq) if bands.iter().any(|&(lo, hi)| lo <= gq && gq < hi) => {}
+        gq => out.push(format!("{at}: block GQ {gq:?} in no ##GVCFBlock band")),
+    }
+    out
+}
+
+/// The checks of a ploidy-1 flow gVCF with allele filtering against the ploidy-2 gVCF of the
+/// same input (the same bands):
+///
+/// - every variant record passes [`gvcf_variant_failures`] (ALT ends with `<NON_REF>`; GT one
+///   allele, one PL per allele, `PL[GT] == 0`, GQ the smallest other PL capped at 99; or GATK's
+///   haploid no-call);
+/// - its POS is an event start of its region in `p1_digest`, and in each region whose digest
+///   rows are equal at ploidy 1 and 2, `ASSEMBLED_HAPS`, `FILTERED_HAPS` and
+///   `SUSP_NOISY_ADJACENT_TP_VARIANT` equal those of `p2_gvcf`'s variant record at the same
+///   position (as [`haploid_record_checks`] does);
+/// - every block passes [`gvcf_block_failures`] (GT `0`, two PLs with `PL[0] == 0`, GQ
+///   `min(99, PL[1] - PL[0])`, `MIN_DP <= DP`, GQ inside one of the header's `##GVCFBlock`
+///   bands).
+///
+/// No failures means pass; `info_compared` counts the ploidy-1 variant records whose three INFO
+/// values were compared.
+fn haploid_gvcf_record_checks(
+    gvcf: &str,
+    p2_gvcf: &str,
+    p1_digest: &str,
+    p2_digest: &str,
+) -> HaploidChecks {
+    let (variants, blocks) = gvcf_split(gvcf);
+    let (p2_variants, _) = gvcf_split(p2_gvcf);
+    let mut checks = haploid_checks_of(
+        &variants,
+        &p2_variants,
+        p1_digest,
+        p2_digest,
+        &gvcf_variant_failures,
+    );
+    let bands = match gvcf_bands(gvcf) {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => {
+            checks.failures.push("no ##GVCFBlock lines".to_owned());
+            return checks;
+        }
+        Err(e) => {
+            checks.failures.push(e);
+            return checks;
+        }
+    };
+    for line in blocks {
+        match Record::parse(line) {
+            Ok(r) => checks.failures.extend(gvcf_block_failures(&r, &bands)),
+            Err(e) => checks.failures.push(format!("p1 block: {e}")),
+        }
+    }
+    checks
+}
+
+/// What [`haploid_record_checks`] and [`haploid_gvcf_record_checks`] found.
 struct HaploidChecks {
     /// Empty means pass.
     failures: Vec<String>,
@@ -711,5 +904,429 @@ fn haploid_checks_catch_broken_records() {
                 .is_empty(),
             "{what}: not caught"
         );
+    }
+}
+
+/// The GVCF rows at ploidy 1 with allele filtering (`gatk-crash` rows: GATK stops), their
+/// ploidy-2 counterparts (`ok` rows with a GATK `.g.vcf` golden, the same bands), and how many
+/// of their ploidy-1 variant records [`haploid_gvcf_record_checks`] compares the INFO values of.
+fn p1_gvcf_cases() -> Vec<(FlowCase, &'static str, usize)> {
+    let cases = vec![
+        (flow_case("flow_basic.g.p1"), "flow_basic.g", 5),
+        (flow_case("flow_weak.g.p1"), "flow_weak.g", 2),
+    ];
+    for (case, _, _) in &cases {
+        assert_eq!(case.ploidy, 1, "{}", case.name);
+        assert!(case.expect.starts_with("gatk-crash:"), "{}", case.name);
+    }
+    cases
+}
+
+#[test]
+fn flow_ploidy1_gvcf_runs_with_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut failures = Vec::new();
+    for (case, p2_name, info_compared) in p1_gvcf_cases() {
+        let mut first: Option<Vec<u8>> = None;
+        for threads in [1, 2, 3, 8] {
+            let config = flow_gvcf_run_config(&case, dir.path(), "g.vcf", threads);
+            let name = format!("{} ({threads} threads)", case.name);
+            if let Err(e) = run_haplotype_caller(&config) {
+                failures.push(format!("{name}: the run failed: {e}"));
+                continue;
+            }
+            let ours = fs::read(&config.output).unwrap();
+            failures.extend(note_failures(&name, &ours, true));
+            let first = first.get_or_insert_with(|| ours.clone());
+            if ours != *first {
+                failures.push(format!(
+                    "{name}: output differs from 1 thread's at {}",
+                    first_difference(first, &ours)
+                ));
+            }
+        }
+        let Some(p1_gvcf) = first else {
+            continue;
+        };
+
+        // the digests, from the runs' observer (which changes no output)
+        let p1_config = flow_gvcf_run_config(&case, dir.path(), "digest.g.vcf", 1);
+        let (p1_observed, p1_digest) = digest_run(&p1_config);
+        if p1_observed != p1_gvcf {
+            failures.push(format!("{}: the digest run's output differs", case.name));
+        }
+        let p2_case = flow_case(p2_name);
+        let p2_config = flow_gvcf_run_config(&p2_case, dir.path(), "digest.g.vcf", 1);
+        let (p2_observed, p2_digest) = digest_run(&p2_config);
+        let p2_gvcf = flow_golden(p2_name, "g.vcf");
+        if p2_observed != p2_gvcf {
+            failures.push(format!("{p2_name}: the digest run's gVCF is not GATK's"));
+        }
+
+        let p1_text = String::from_utf8(p1_gvcf).unwrap();
+        let p2_text = String::from_utf8(p2_gvcf).unwrap();
+        let (variants, blocks) = gvcf_split(&p1_text);
+        if variants.is_empty() || blocks.is_empty() {
+            failures.push(format!(
+                "{}: {} variant records, {} blocks",
+                case.name,
+                variants.len(),
+                blocks.len()
+            ));
+        }
+        let checks = haploid_gvcf_record_checks(&p1_text, &p2_text, &p1_digest, &p2_digest);
+        failures.extend(
+            checks
+                .failures
+                .into_iter()
+                .map(|f| format!("{}: {f}", case.name)),
+        );
+        if checks.info_compared != info_compared {
+            failures.push(format!(
+                "{}: INFO values compared on {} records, not {info_compared}",
+                case.name, checks.info_compared
+            ));
+        }
+        // no downsampling in the synthetic data: every region is compared
+        let (compared, total, differ) = filter_equivalence(&p1_digest, &p2_digest);
+        failures.extend(differ.into_iter().map(|f| format!("{}: {f}", case.name)));
+        if total == 0 || compared != total {
+            failures.push(format!(
+                "{}: {compared} of {total} digest regions compared, not all",
+                case.name
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn no_gvcf_note_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut configs: Vec<(String, HcRunConfig)> = ["flow_basic.g", "flow_basic.g.p1nf"]
+        .into_iter()
+        .map(|name| {
+            let config = flow_gvcf_run_config(&flow_case(name), dir.path(), "g.vcf", 1);
+            (name.to_owned(), config)
+        })
+        .collect();
+    for name in ["refm_haploid.p1", "adaptor.p1"] {
+        let normal = gvcf_case(name);
+        assert_eq!(normal.ploidy, 1, "{name}");
+        let config = vcf_config(&normal, dir.path(), 1);
+        assert!(config.gvcf.is_some(), "{name}: not a GVCF run");
+        configs.push((format!("{name} (normal mode)"), config));
+    }
+    for (name, config) in configs {
+        run_haplotype_caller(&config).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let ours = fs::read(&config.output).unwrap();
+        assert!(
+            !lines(&ours).iter().any(|l| l.starts_with("##rgatkNote=")),
+            "{name}: has a note"
+        );
+    }
+}
+
+/// `line` with the sample's `key` set to `value` (the FORMAT key must be there).
+fn with_sample(line: &str, key: &str, value: &str) -> String {
+    let mut f: Vec<String> = line.split('\t').map(str::to_owned).collect();
+    let at = f[8]
+        .split(':')
+        .position(|k| k == key)
+        .unwrap_or_else(|| panic!("no {key} in {}", f[8]));
+    let mut sample: Vec<&str> = f[9].split(':').collect();
+    sample[at] = value;
+    f[9] = sample.join(":");
+    f.join("\t")
+}
+
+/// `line` with field `i` set to `value`.
+fn with_field(line: &str, i: usize, value: &str) -> String {
+    let mut f: Vec<&str> = line.split('\t').collect();
+    f[i] = value;
+    f.join("\t")
+}
+
+/// Each check of `haploid_gvcf_record_checks` fails on a record broken for it.
+#[test]
+fn haploid_gvcf_checks_catch_broken_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let case = flow_case("flow_weak.g.p1");
+    let (p1, p1_digest) = digest_run(&flow_gvcf_run_config(&case, dir.path(), "p1.g.vcf", 1));
+    let p2_case = flow_case("flow_weak.g");
+    let (p2, p2_digest) = digest_run(&flow_gvcf_run_config(&p2_case, dir.path(), "p2.g.vcf", 1));
+    let (p1, p2) = (
+        String::from_utf8(p1).unwrap(),
+        String::from_utf8(p2).unwrap(),
+    );
+    let checks = haploid_gvcf_record_checks(&p1, &p2, &p1_digest, &p2_digest);
+    assert_eq!(checks.failures, Vec::<String>::new());
+    assert_eq!(checks.info_compared, 2);
+    let (variants, blocks) = gvcf_split(&p1);
+    // a variant record whose INFO values are compared (FILTERED_HAPS set) and a block
+    let variant = variants
+        .iter()
+        .find(|l| l.contains("FILTERED_HAPS="))
+        .expect("a variant record with FILTERED_HAPS")
+        .to_string();
+    let block = blocks[0].to_string();
+    let vr = Record::parse(&variant).unwrap();
+    let gt: usize = vr.sample["GT"].parse().unwrap();
+    assert!(gt > 0, "the variant record's GT is the REF");
+    let pl = ints(vr.sample["PL"]).unwrap();
+    let alts: Vec<&str> = vr.alt.split(',').collect();
+    assert_eq!(alts.last(), Some(&"<NON_REF>"));
+    let other_alts = alts[..alts.len() - 1].join(",");
+    let shifted_pl = {
+        let mut p = pl.clone();
+        p[gt] = 5;
+        p.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+    };
+    let gq: i64 = vr.sample["GQ"].parse().unwrap();
+    let assembled = vr.info("ASSEMBLED_HAPS").flatten().unwrap();
+    let br = Record::parse(&block).unwrap();
+    let dp: i64 = br.sample["DP"].parse().unwrap();
+    let pos = vr.pos;
+    // another GQ inside the block's own band
+    let block_gq: i64 = br.sample["GQ"].parse().unwrap();
+    let in_band_gq = gvcf_bands(&p1)
+        .unwrap()
+        .into_iter()
+        .find(|&(lo, hi)| lo <= block_gq && block_gq < hi)
+        .map(|(lo, hi)| {
+            if block_gq + 1 < hi {
+                block_gq + 1
+            } else {
+                lo.max(block_gq - 1)
+            }
+        })
+        .expect("the block's band")
+        .to_string();
+    assert_ne!(in_band_gq, block_gq.to_string(), "a one-value band");
+    let broken: Vec<(&str, &str, String)> = vec![
+        (
+            "GT two alleles",
+            &variant,
+            with_sample(&variant, "GT", &format!("0/{gt}")),
+        ),
+        (
+            "GT no allele index",
+            &variant,
+            with_sample(&variant, "GT", "x"),
+        ),
+        (
+            "GT past the alleles",
+            &variant,
+            with_sample(&variant, "GT", &alts.len().to_string()),
+        ),
+        (
+            "no <NON_REF>",
+            &variant,
+            with_field(&variant, 4, &format!("{other_alts},A")),
+        ),
+        (
+            "PL count",
+            &variant,
+            with_sample(&variant, "PL", &format!("{},7", vr.sample["PL"])),
+        ),
+        ("PL[GT]", &variant, with_sample(&variant, "PL", &shifted_pl)),
+        (
+            "GQ",
+            &variant,
+            with_sample(&variant, "GQ", &(gq + 1).to_string()),
+        ),
+        (
+            "POS",
+            &variant,
+            with_field(&variant, 1, &(pos + 1).to_string()),
+        ),
+        (
+            "ASSEMBLED_HAPS",
+            &variant,
+            variant.replace(
+                &format!("ASSEMBLED_HAPS={assembled}"),
+                &format!("ASSEMBLED_HAPS={}", assembled.parse::<i64>().unwrap() + 1),
+            ),
+        ),
+        ("block GT", &block, with_sample(&block, "GT", "0/0")),
+        (
+            "block three PLs",
+            &block,
+            with_sample(&block, "PL", &format!("{},9", br.sample["PL"])),
+        ),
+        ("block PL[0]", &block, with_sample(&block, "PL", "3,0")),
+        (
+            "block MIN_DP",
+            &block,
+            with_sample(&block, "MIN_DP", &(dp + 1).to_string()),
+        ),
+        ("block GQ", &block, with_sample(&block, "GQ", "100")),
+        (
+            "a no-call without a PL tie",
+            &variant,
+            with_sample(&variant, "GT", "."),
+        ),
+        (
+            "block GQ inside its band",
+            &block,
+            with_sample(&block, "GQ", &in_band_gq),
+        ),
+    ];
+    // GATK's haploid no-call (GT `.`, two PLs 0, GQ 0) passes
+    let tied_pl = {
+        let mut p = vec![9; pl.len()];
+        p[0] = 0;
+        p[gt] = 0;
+        p.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+    };
+    let no_call = with_sample(
+        &with_sample(&with_sample(&variant, "GT", "."), "PL", &tied_pl),
+        "GQ",
+        "0",
+    );
+    let checks = haploid_gvcf_record_checks(
+        &p1.replacen(&variant, &no_call, 1),
+        &p2,
+        &p1_digest,
+        &p2_digest,
+    );
+    assert_eq!(checks.failures, Vec::<String>::new(), "a no-call");
+    for (what, from, to) in broken {
+        assert_ne!(*from, to, "{what}: the record was not changed");
+        let gvcf = p1.replacen(from, &to, 1);
+        assert_ne!(gvcf, p1, "{what}: the gVCF was not changed");
+        assert!(
+            !haploid_gvcf_record_checks(&gvcf, &p2, &p1_digest, &p2_digest)
+                .failures
+                .is_empty(),
+            "{what}: not caught"
+        );
+    }
+}
+
+/// The checks on real data in GVCF mode (`MODE=gvcf scripts/gate/hc-flow-ploidy1.sh` sets the
+/// paths: plain-text gVCFs and digests). Prints aggregate figures only.
+#[test]
+#[ignore = "real data: run by MODE=gvcf scripts/gate/hc-flow-ploidy1.sh"]
+fn flow_ploidy1_gvcf_real_data_checks() {
+    let (p1, p2) = (env_text("FLOW_P1_GVCF"), env_text("FLOW_P2_GVCF"));
+    let (p1_digest, p2_digest) = (
+        env_text("FLOW_P1_GVCF_DIGEST"),
+        env_text("FLOW_P2_GVCF_DIGEST"),
+    );
+    let HaploidChecks {
+        failures,
+        info_compared,
+    } = haploid_gvcf_record_checks(&p1, &p2, &p1_digest, &p2_digest);
+    let (compared, total, differ) = filter_equivalence(&p1_digest, &p2_digest);
+    let (variants, blocks) = gvcf_split(&p1);
+    println!(
+        "flow_ploidy1_gvcf: {} ploidy-1 variant records and {} blocks checked, {} failures; INFO \
+values compared on {info_compared} records; digest regions compared {compared} of {total}, {} \
+filter outcomes differ",
+        variants.len(),
+        blocks.len(),
+        failures.len(),
+        differ.len()
+    );
+    assert!(!variants.is_empty(), "no ploidy-1 variant records");
+    assert!(!blocks.is_empty(), "no ploidy-1 blocks");
+    assert!(info_compared > 0, "no record's INFO values compared");
+    assert!(total > 0, "an empty ploidy-1 digest");
+    assert!(
+        failures.is_empty() && differ.is_empty(),
+        "{}",
+        failures
+            .iter()
+            .chain(&differ)
+            .take(50)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// `rgatk-hc-regions -O x.g.vcf -ERC GVCF -GQB …` runs in GVCF mode, and its
+/// `--flow-filter-digest-out` is the observer's, at ploidy 1 and 2; `-ERC` takes `GVCF` only,
+/// and `-ERC` and `-GQB` need `-O` (`-GQB` also `-ERC GVCF`).
+#[test]
+fn gvcf_digest_out_is_the_observers() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let base = |extra: &[&str]| {
+        let case = flow_case("flow_weak.g");
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rgatk-hc-regions"));
+        c.arg("-R")
+            .arg(
+                common::vcfcases::root()
+                    .join("tests/fixtures/hc")
+                    .join(&case.reference),
+            )
+            .arg("-I")
+            .arg(common::flowcases::flow_input(&case))
+            .args(extra);
+        c.output().unwrap()
+    };
+    for name in ["flow_weak.g.p1", "flow_weak.g"] {
+        let case = flow_case(name);
+        let (gvcf, digest) = digest_run(&flow_gvcf_run_config(&case, dir.path(), "g.vcf", 1));
+        let (out, tsv) = (
+            dir.path().join(format!("bin.{name}.g.vcf")),
+            dir.path().join(format!("bin.{name}.tsv")),
+        );
+        let (out_s, tsv_s) = (out.to_str().unwrap(), tsv.to_str().unwrap());
+        let ploidy = case.ploidy.to_string();
+        let o = base(&[
+            "--sample-ploidy",
+            &ploidy,
+            "--flow-mode",
+            "ADVANCED",
+            "-ERC",
+            "GVCF",
+            "-GQB",
+            "10",
+            "-GQB",
+            "20",
+            "-GQB",
+            "30",
+            "-GQB",
+            "60",
+            "-O",
+            out_s,
+            "--flow-filter-digest-out",
+            tsv_s,
+        ]);
+        assert!(
+            o.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert_eq!(fs::read_to_string(&tsv).unwrap(), digest, "{name}: digest");
+        assert!(!digest.is_empty(), "{name}: an empty digest");
+        assert_eq!(
+            common::flowcases::records(&fs::read(&out).unwrap()),
+            common::flowcases::records(&gvcf),
+            "{name}: records"
+        );
+        if case.ploidy == 2 {
+            // the golden's records: the bands reached the run
+            assert_eq!(
+                common::flowcases::records(&fs::read(&out).unwrap()),
+                common::flowcases::records(&flow_golden(name, "g.vcf")),
+                "{name}: not GATK's records"
+            );
+        }
+    }
+    let vcf = dir.path().join("x.g.vcf");
+    let vcf = vcf.to_str().unwrap();
+    for extra in [
+        &["-ERC", "GVCF"][..],
+        &["-ERC", "GVCF", "-GQB", "10"][..],
+        &["-O", vcf, "-GQB", "10"][..],
+        &["-O", vcf, "-ERC", "BP_RESOLUTION"][..],
+        &["-O", vcf, "-ERC", "GVCF", "-GQB", "x"][..],
+    ] {
+        let o = base(extra);
+        assert_eq!(o.status.code(), Some(2), "{extra:?}");
     }
 }

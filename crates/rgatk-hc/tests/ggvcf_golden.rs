@@ -3,7 +3,10 @@
 //! goldens) and what they answer: every question of the recon's §13
 //! (`docs/superpowers/research/2026-12-11-genotypegvcfs/genotypegvcfs.md`) that an oracle case
 //! settles is asserted here on GATK's files only, with the question named in the message. Then
-//! rgatk's whole run is compared with every golden (`ggvcf_matches_gatk_goldens`).
+//! rgatk's whole run is compared with every golden (`ggvcf_matches_gatk_goldens`). The flow cases
+//! (plan 3c-2): the `flow.*` goldens of GATK's flow gVCFs, the flow INFO keys GATK keeps and drops
+//! (`flow_info_keys_in_goldens`), and `flow_p1_note`, GATK on rgatk's ploidy-1 flow gVCF, whose
+//! `##rgatkNote` both tools pass through (`flow_note_survives_genotype_gvcfs`).
 
 mod common;
 
@@ -100,20 +103,25 @@ fn ggvcf_matches_gatk_goldens() {
             ..GgvcfTuning::default()
         };
         let written = check_ggvcf_cases(&[1, 2, 3, 8], tuning);
-        // the records of the 105 ok goldens
-        assert_eq!(written, 307, "chunks of {chunk_records}");
+        // the records of the 140 ok goldens: 105 before plan 3c-2 (307 records), the 34 flow.*
+        // goldens (87) and flow_p1_note (1)
+        assert_eq!(written, 395, "chunks of {chunk_records}");
     }
 }
 
 #[test]
 fn goldens_are_complete() {
     let cases = ggvcf_cases();
-    // 23 cases of cases.tsv (15 fixtures, 2 more ok runs, 6 failures) and the 88 ok rows of
-    // gvcf_cases.tsv
-    assert_eq!(cases.len(), 111, "cases");
+    // 24 cases of cases.tsv (16 fixtures, 2 more ok runs, 6 failures), the 88 ok rows of
+    // gvcf_cases.tsv and the 34 ok/ok+note GVCF rows of flow_cases.tsv
+    assert_eq!(cases.len(), 146, "cases");
     assert_eq!(
         cases.iter().filter(|c| c.name.starts_with("hc.")).count(),
         88
+    );
+    assert_eq!(
+        cases.iter().filter(|c| c.name.starts_with("flow.")).count(),
+        34
     );
     for case in &cases {
         let exit = ggvcf_golden_exit(case);
@@ -559,4 +567,184 @@ fn goldens_answer_recon_questions() {
         }
     }
     assert!(most <= 6, "Q17: {most} real alts");
+}
+
+/// The flow INFO keys of a HaplotypeCaller flow gVCF, with their `##INFO` lines (the Global
+/// Constraints of plan 3c-2, verbatim from the Mac oracle).
+const FLOW_INFO: [(&str, &str); 4] = [
+    (
+        "ASSEMBLED_HAPS",
+        "##INFO=<ID=ASSEMBLED_HAPS,Number=1,Type=Integer,Description=\"Haplotypes detected by the assembly region before haplotype filtering is applied\">",
+    ),
+    (
+        "FILTERED_HAPS",
+        "##INFO=<ID=FILTERED_HAPS,Number=1,Type=Integer,Description=\"Haplotypes filtered out by the haplotype filtering code\">",
+    ),
+    (
+        "SUSP_NOISY_ADJACENT_TP_VARIANT",
+        "##INFO=<ID=SUSP_NOISY_ADJACENT_TP_VARIANT,Number=0,Type=Flag,Description=\"Indicates a locus where false positive allele might be affecting a true positive allele\">",
+    ),
+    (
+        "XC",
+        "##INFO=<ID=XC,Number=1,Type=Integer,Description=\"Indicates longer hmer collapsing took place (this is a flow-based specific tag)\">",
+    ),
+];
+
+/// The GenotypeGVCFs cases whose input is a flow-mode gVCF: the `flow.*` cases (GATK's gVCFs,
+/// the non-flow `.normal` twins left out) and `flow_p1_note` (rgatk's ploidy-1 gVCF).
+fn flow_mode_cases() -> Vec<common::ggvcfcases::GgvcfCase> {
+    ggvcf_cases()
+        .into_iter()
+        .filter(|c| {
+            (c.name.starts_with("flow.") && !c.name.ends_with(".normal"))
+                || c.name == "flow_p1_note"
+        })
+        .collect()
+}
+
+/// Review Focus 5 of plan 3c-2, on GATK's files only (the byte comparison of
+/// `ggvcf_matches_gatk_goldens` is the test of rgatk): the goldens exercise every flow INFO key,
+/// and record what GATK's GenotypeGVCFs does with each.
+/// - `ASSEMBLED_HAPS`, `FILTERED_HAPS` and `XC` (an Integer key, written `XC=1`) are kept: at
+///   least one written record carries each, and every written record carries exactly the value
+///   of its input record (none is added or dropped).
+/// - The Flag `SUSP_NOISY_ADJACENT_TP_VARIANT` is dropped from the records: at least one written
+///   site's input record carries it, and no written record does.
+/// - Every flow `##INFO` line of the input is kept verbatim, SUSP's included.
+#[test]
+fn flow_info_keys_in_goldens() {
+    let cases = flow_mode_cases();
+    assert_eq!(cases.len(), 31, "flow-mode cases");
+    // per key: written records carrying it, and written sites whose input record carries it
+    let mut written: HashMap<&str, usize> = HashMap::new();
+    let mut in_input: HashMap<&str, usize> = HashMap::new();
+    for case in &cases {
+        let input = fs::read(&case.input).unwrap();
+        let input_header = header(&input);
+        let input_recs: HashMap<String, Vec<&str>> = records(&input)
+            .into_iter()
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (format!("{}:{}", f[0], f[1]), f)
+            })
+            .filter(|(_, f)| f[4] != "<NON_REF>")
+            .collect();
+        let golden = ggvcf_golden(&case.name, "vcf");
+        let golden_header = header(&golden);
+        for (key, line) in FLOW_INFO {
+            if input_header.iter().any(|l| l == line) {
+                assert_eq!(
+                    golden_header.iter().filter(|l| *l == line).count(),
+                    1,
+                    "{}: the ##INFO line of {key}",
+                    case.name
+                );
+            }
+        }
+        for l in records(&golden) {
+            let out = Rec {
+                f: l.split('\t').collect(),
+            };
+            let at = format!("{}:{}", out.f[0], out.f[1]);
+            let inp = Rec {
+                f: input_recs
+                    .get(&at)
+                    .unwrap_or_else(|| panic!("{}: no input variant record at {at}", case.name))
+                    .clone(),
+            };
+            for (key, _) in FLOW_INFO {
+                if out.info(key).is_some() {
+                    *written.entry(key).or_default() += 1;
+                }
+                if inp.info(key).is_some() {
+                    *in_input.entry(key).or_default() += 1;
+                }
+                if key == "SUSP_NOISY_ADJACENT_TP_VARIANT" {
+                    assert_eq!(out.info(key), None, "{} {at}: GATK drops {key}", case.name);
+                } else {
+                    assert_eq!(
+                        out.info(key),
+                        inp.info(key),
+                        "{} {at}: GATK keeps {key} as the input has it",
+                        case.name
+                    );
+                }
+            }
+        }
+    }
+    for key in ["ASSEMBLED_HAPS", "FILTERED_HAPS", "XC"] {
+        assert!(
+            written.get(key).is_some_and(|&n| n > 0),
+            "no golden record keeps {key}"
+        );
+    }
+    assert!(
+        in_input
+            .get("SUSP_NOISY_ADJACENT_TP_VARIANT")
+            .is_some_and(|&n| n > 0),
+        "no written site's input record has SUSP_NOISY_ADJACENT_TP_VARIANT"
+    );
+    let x = golden_records("flow.flow_collapse.g");
+    assert_eq!(
+        rec(&x, "flow.flow_collapse.g", "flowA:1553").info("XC"),
+        Some("1")
+    );
+}
+
+/// Review Focus 3 of plan 3c-2: rgatk's ploidy-1 note survives GenotypeGVCFs. GATK's output on
+/// rgatk's ploidy-1 flow gVCF (`flow_p1_note`) and rgatk's own (at 1 and 8 threads) each hold the
+/// note exactly once, verbatim, after the last `##contig` line and before `##source`, as the
+/// input does.
+#[test]
+fn flow_note_survives_genotype_gvcfs() {
+    use common::flowcases::PLOIDY1_NOTE;
+    fn note_once_in_place(vcf: &[u8], what: &str) {
+        let h = header(vcf);
+        let at: Vec<usize> = (0..h.len()).filter(|&i| h[i] == PLOIDY1_NOTE).collect();
+        assert_eq!(at.len(), 1, "{what}: notes");
+        let last_contig = h.iter().rposition(|l| l.starts_with("##contig=")).unwrap();
+        let first_source = h.iter().position(|l| l.starts_with("##source=")).unwrap();
+        assert!(
+            last_contig < at[0] && at[0] < first_source,
+            "{what}: the note at header line {}, last ##contig {last_contig}, first ##source \
+             {first_source}",
+            at[0]
+        );
+    }
+    let case = ggvcf_case("flow_p1_note");
+    note_once_in_place(&fs::read(&case.input).unwrap(), "input");
+    note_once_in_place(&ggvcf_golden("flow_p1_note", "vcf"), "GATK");
+    let dir = tempfile::tempdir().unwrap();
+    for threads in [1, 8] {
+        let output = dir.path().join(format!("t{threads}.vcf"));
+        let config = common::ggvcfcases::ggvcf_config(
+            &case,
+            &dir.path().join("ref"),
+            output.clone(),
+            threads,
+            GgvcfTuning::default(),
+        );
+        rgatk_hc::ggvcf::run_genotype_gvcfs(&config).unwrap();
+        note_once_in_place(
+            &fs::read(&output).unwrap(),
+            &format!("rgatk at {threads} threads"),
+        );
+    }
+}
+
+/// `flow_p1_note`'s input is what rgatk HaplotypeCaller writes today for the `flow_weak.g.p1` row
+/// (`--sample-ploidy 1 --flow-mode ADVANCED -ERC GVCF`, wgse bands), without a command line: a
+/// change to rgatk's ploidy-1 gVCF must come with a regenerated input and GATK golden.
+#[test]
+fn flow_p1_note_input_is_rgatks_gvcf() {
+    use common::flowcases::{flow_case, flow_gvcf_run_config};
+    let dir = tempfile::tempdir().unwrap();
+    let config = flow_gvcf_run_config(&flow_case("flow_weak.g.p1"), dir.path(), "g.vcf", 1);
+    rgatk_hc::run::run_haplotype_caller(&config).unwrap();
+    let ours = fs::read(&config.output).unwrap();
+    let fixture = fs::read(ggvcf_case("flow_p1_note").input).unwrap();
+    assert!(
+        ours == fixture,
+        "rgatk's flow_weak.g.p1 gVCF differs from tests/fixtures/ggvcf/flow_p1_note.g.vcf"
+    );
 }

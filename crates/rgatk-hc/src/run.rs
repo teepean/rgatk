@@ -13,14 +13,15 @@
 //! a quarter of the threads, 1 to 4, as compressors), the same bytes; when the run fails, the
 //! pipeline's error (of a record written earlier) is the one returned.
 //!
-//! With `--flow-mode ADVANCED` ([`HcRunConfig::flow`], VCF output) the reader, the region stage
-//! ([`call_region_in`]) and the header ([`VcfCaller::create_in`]: the flow INFO lines, and at
-//! ploidy 1 with allele filtering rgatk's note, also logged once as a warning) run in flow mode;
-//! with `RGATK_HC_STATS=1` the run then names, in region order, the regions where the adaptive
-//! pruner stopped at its cap with tied chains (`report_pruner_ties`).
+//! With `--flow-mode ADVANCED` ([`HcRunConfig::flow`]) the reader, the region stage
+//! ([`call_region_in`], or in GVCF mode [`call_region_gvcf_in`]) and the header
+//! ([`VcfCaller::create_in`] or [`GvcfCaller::create_in`]: the flow INFO lines, and at ploidy 1
+//! with allele filtering rgatk's note, also logged once as a warning) run in flow mode; with
+//! `RGATK_HC_STATS=1` the run then names, in region order, the regions where the adaptive pruner
+//! stopped at its cap with tied chains (`report_pruner_ties`).
 //!
 //! In GVCF mode ([`HcRunConfig::gvcf`]) the region stage is
-//! [`crate::gvcf::region::call_region_gvcf`] for every region, inactive ones included (only a
+//! [`crate::gvcf::region::call_region_gvcf_in`] for every region, inactive ones included (only a
 //! region without reads bypasses the workers: its output is the constant no-read sites); the
 //! ordered stage is the GVCF block combiner, which never draws, so the reader owns the generator
 //! ([`par::RngMode::ReaderOnly`]). The ordered stage also finishes the regions whose events carry
@@ -55,11 +56,10 @@ use crate::call_region::{
     call_region_in, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext, VcfCaller,
 };
 use crate::chunked::{find_regions_chunked_in, ChunkStats, Chunking, FrontEnd};
+use crate::flow::read_group::FlowOrderReadGroups;
 use crate::flow::{EngineMode, FlowConfig};
 use crate::gvcf::output::GvcfCaller;
-use crate::gvcf::region::{
-    call_region_gvcf_with, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY,
-};
+use crate::gvcf::region::{call_region_gvcf_in, no_read_output, GvcfRegionOutput, MAX_GVCF_PLOIDY};
 use crate::gvcf::{parse_partitions, GvcfOptions};
 use crate::help::Helpers;
 use crate::par::PoolStats;
@@ -206,7 +206,7 @@ fn run_gvcf_with(config: &HcRunConfig, stage: GvcfStage<'_>) -> Result<HcRunSumm
 /// The region stage of a GVCF run.
 #[derive(Clone, Copy)]
 enum GvcfStage<'a> {
-    /// `call_region_gvcf`, regions without reads bypassing it.
+    /// `call_region_gvcf_in` in the run's mode, regions without reads bypassing it.
     Default,
     /// A replacement called for every region.
     Every(&'a GvcfRegionStage<'a>),
@@ -293,6 +293,10 @@ fn run(
     // region order (RGATK_HC_STATS).
     let mut pruner_ties: Vec<(usize, i32, i32)> = Vec::new();
     let split = config.tuning.split;
+    // Flow mode: the header's flow-order read groups, once per run for every region stage.
+    let flow_groups = mode
+        .flow()
+        .map(|_| FlowOrderReadGroups::from_header(&header));
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(empty) = custom_stage.bypass(region) {
@@ -305,6 +309,7 @@ fn run(
                     helpers: *helpers,
                     split,
                     reference_names: &names,
+                    flow_groups: flow_groups.as_ref(),
                 };
                 call_region_in(region, &header, ploidy, options, &mode, &ctx)
             }
@@ -504,19 +509,17 @@ fn gvcf_bypass(region: &AssemblyRegion, ploidy: usize) -> Option<GvcfRegionOutpu
         .then(|| no_read_output(region, ploidy))
 }
 
-/// A run in `-ERC GVCF` mode. The ploidy is limited to 1 or 2 (rgatk's limit) first; the bands
-/// are checked once the inputs are open, as GATK's `makeVCFWriter` checks them in
-/// `onTraversalStart` (the `GQBands` error), before any output is created.
+/// A run in `-ERC GVCF` mode, normal or flow ([`HcRunConfig::flow`]). The ploidy is limited to 1
+/// or 2 (rgatk's limit) first; the bands are checked once the inputs are open, as GATK's
+/// `makeVCFWriter` checks them in `onTraversalStart` (the `GQBands` error), before any output is
+/// created, and a reads contig the reference lacks after them. The ploidy-1 warning follows the
+/// output's creation, so a run those checks stop prints none.
 fn run_gvcf(
     config: &HcRunConfig,
     gvcf: &GvcfOptions,
     observer: Option<&mut RegionObserver<'_>>,
     custom_stage: GvcfStage<'_>,
 ) -> Result<HcRunSummary, HcError> {
-    if config.flow.is_some() && matches!(custom_stage, GvcfStage::Default) {
-        // the GVCF region stage has no flow mode yet: never run normal mode's on flow regions
-        return Err(HcError::Internal("flow-mode GVCF: plan 3c-2".to_owned()));
-    }
     let mut timer = OrderedStats::start();
     let ploidy = config.ploidy;
     if !(1..=MAX_GVCF_PLOIDY).contains(&ploidy) {
@@ -538,11 +541,12 @@ fn run_gvcf(
     // GATK checks the bands in onTraversalStart, and meets a reads contig the reference lacks
     // only in the traversal.
     let partitions = parse_partitions(&gvcf.bands)?;
+    let mode = EngineMode::of(config.flow);
     if config.intervals.is_empty() {
-        check_reads_only_contigs(&mut source, &reference, &EngineMode::of(config.flow), true)?;
+        check_reads_only_contigs(&mut source, &reference, &mode, true)?;
     }
     let unthreaded = observer.is_some() || config.threads.is_single();
-    let mut out = GvcfCaller::create(
+    let mut out = GvcfCaller::create_in(
         &config.output,
         &header,
         &names,
@@ -554,12 +558,26 @@ fn run_gvcf(
             .then_some(config.command_line.as_str()),
         config.create_index,
         writer_threads(config.threads, unthreaded),
+        &mode,
     )?;
+    if mode
+        .flow()
+        .is_some_and(|cfg| flow_ploidy1_note_applies(cfg, ploidy))
+    {
+        eprintln!("rgatk HaplotypeCaller: warning: {FLOW_PLOIDY1_NOTE_TEXT}");
+    }
+    // Flow mode: the regions where the adaptive pruner stopped at its cap with tied chains, in
+    // region order (RGATK_HC_STATS).
+    let mut pruner_ties: Vec<(usize, i32, i32)> = Vec::new();
     let bypass = |region: &AssemblyRegion| match custom_stage {
         GvcfStage::Every(_) => None,
         GvcfStage::Default | GvcfStage::WithReads(_) => gvcf_bypass(region, ploidy),
     };
     let split = config.tuning.split;
+    // Flow mode: the header's flow-order read groups, once per run for every region stage.
+    let flow_groups = mode
+        .flow()
+        .map(|_| FlowOrderReadGroups::from_header(&header));
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(o) = bypass(region) {
@@ -571,8 +589,9 @@ fn run_gvcf(
                     helpers: *helpers,
                     split,
                     reference_names: &names,
+                    flow_groups: flow_groups.as_ref(),
                 };
-                call_region_gvcf_with(region, &header, ploidy, options, &ctx)
+                call_region_gvcf_in(region, &header, ploidy, options, &mode, &ctx)
             }
             GvcfStage::Every(stage) | GvcfStage::WithReads(stage) => stage(region),
         }
@@ -592,6 +611,7 @@ fn run_gvcf(
             observer,
             &stage,
             &mut |items| {
+                pruner_ties.extend(items.pruner_tied_at_cut_off);
                 let records = timer.combine(|| out.emit(items))?;
                 timer.write(|| out.write(records))
             },
@@ -611,7 +631,7 @@ fn run_gvcf(
                     &reference,
                     &intervals,
                     ploidy,
-                    &EngineMode::of(config.flow),
+                    &mode,
                     rng,
                     sink,
                     &FrontEnd {
@@ -626,6 +646,7 @@ fn run_gvcf(
             stage,
             |items, turn| {
                 drop(turn);
+                pruner_ties.extend(items.pruner_tied_at_cut_off);
                 let records = timer.combine(|| out.emit(items))?;
                 timer.write(|| out.write(records))
             },
@@ -642,6 +663,9 @@ fn run_gvcf(
     report_pool(pool.as_ref().map(|(pool, _)| pool));
     if let Some((_, chunks)) = &pool {
         report_chunks(chunks);
+    }
+    if mode.flow().is_some() {
+        report_pruner_ties(&pruner_ties, &names);
     }
     Ok(summary(stats, records))
 }

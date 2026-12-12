@@ -1,6 +1,7 @@
 //! The HaplotypeCaller `--flow-mode ADVANCED` cases of `tests/fixtures/hc/flow_cases.tsv`
 //! (synthetic Ultima fixtures from `scripts/oracle/make-hc-flow-fixtures.py`; GATK goldens in
-//! `tests/golden/hc/flow/`, written by `scripts/oracle/make-hc-flow-cases.sh`).
+//! `tests/golden/hc/flow/`, written by `scripts/oracle/make-hc-flow-cases.sh`). [`flow_cases`]
+//! gives the VCF rows, [`flow_gvcf_cases`] the `-ERC GVCF` rows (plan 3c-2).
 #![allow(dead_code)]
 
 use std::fs;
@@ -10,6 +11,7 @@ use rgatk_common::cancel::CancelFlag;
 use rgatk_common::threads::Threads;
 use rgatk_hc::call_region::AnnotationOptions;
 use rgatk_hc::flow::FlowConfig;
+use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
 use rgatk_hc::run::Tuning;
 use rgatk_hc::HcRunConfig;
 
@@ -28,10 +30,12 @@ pub struct FlowCase {
     /// `bam` or `cram`.
     pub input: String,
     pub ploidy: usize,
-    /// `ok`, `fail:<GATK text>` or `gatk-crash:<GATK text>` (GATK fails; rgatk is expected to
-    /// run: the ploidy-1 rule).
+    /// `ok`, `ok+note` (a GVCF row: GATK runs, and rgatk adds its ploidy-1 note), `fail:<GATK
+    /// text>` or `gatk-crash:<GATK text>` (GATK fails; rgatk is expected to run: the ploidy-1
+    /// rule).
     pub expect: String,
-    /// Everything after `--sample-ploidy`, `--flow-mode ADVANCED` included.
+    /// Everything after `--sample-ploidy`, `--flow-mode ADVANCED` included (absent from the
+    /// `.normal` twins).
     pub args: Vec<String>,
 }
 
@@ -50,9 +54,37 @@ impl FlowCase {
             .find(|w| w[0] == long)
             .map(|w| w[1].as_str())
     }
+
+    /// A `-ERC GVCF` row.
+    pub fn is_gvcf(&self) -> bool {
+        self.arg("-ERC") == Some("GVCF")
+    }
+
+    /// A row run with `--flow-mode ADVANCED` (every row but the GVCF rows' `.normal` twins).
+    pub fn is_flow(&self) -> bool {
+        self.arg("--flow-mode") == Some("ADVANCED")
+    }
+
+    /// An `ok+note` row: GATK's gVCF, and rgatk's with its ploidy-1 note added.
+    pub fn expects_note(&self) -> bool {
+        self.expect == "ok+note"
+    }
+
+    /// The `-GQB` values of a GVCF row, in order (empty: GATK's default bands).
+    pub fn gq_bands(&self) -> Vec<i32> {
+        self.args
+            .windows(2)
+            .filter(|w| w[0] == "-GQB")
+            .map(|w| {
+                w[1].parse()
+                    .unwrap_or_else(|e| panic!("{}: -GQB {}: {e}", self.name, w[1]))
+            })
+            .collect()
+    }
 }
 
-pub fn flow_cases() -> Vec<FlowCase> {
+/// Every row of `flow_cases.tsv`, VCF and GVCF.
+fn all_flow_rows() -> Vec<FlowCase> {
     let path = root().join("tests/fixtures/hc/flow_cases.tsv");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     text.lines()
@@ -77,14 +109,40 @@ pub fn flow_cases() -> Vec<FlowCase> {
         .collect()
 }
 
+/// The VCF rows of `flow_cases.tsv` (without `-ERC GVCF`).
+pub fn flow_cases() -> Vec<FlowCase> {
+    all_flow_rows()
+        .into_iter()
+        .filter(|c| !c.is_gvcf())
+        .collect()
+}
+
+/// The `-ERC GVCF` rows of `flow_cases.tsv`.
+pub fn flow_gvcf_cases() -> Vec<FlowCase> {
+    all_flow_rows()
+        .into_iter()
+        .filter(FlowCase::is_gvcf)
+        .collect()
+}
+
+/// The `-ERC GVCF` rows GATK ran to the end (`ok` and `ok+note`, exit 0): only these have a
+/// `.g.vcf` and an `.igv` golden (a `gatk-crash` row has an `.error`).
+pub fn flow_gvcf_ok_cases() -> Vec<FlowCase> {
+    flow_gvcf_cases()
+        .into_iter()
+        .filter(|c| flow_exit(&c.name) == 0)
+        .collect()
+}
+
+/// The row `name` of `flow_cases.tsv`, VCF or GVCF.
 pub fn flow_case(name: &str) -> FlowCase {
-    flow_cases()
+    all_flow_rows()
         .into_iter()
         .find(|c| c.name == name)
         .unwrap_or_else(|| panic!("no flow case {name}"))
 }
 
-/// `tests/golden/hc/flow/<name>.<ext>` (`exit`, `vcf`, `igv`, `state` or `error`).
+/// `tests/golden/hc/flow/<name>.<ext>` (`exit`, `vcf`, `g.vcf`, `igv`, `state` or `error`).
 pub fn flow_golden(name: &str, ext: &str) -> Vec<u8> {
     let path = root().join(format!("tests/golden/hc/flow/{name}.{ext}"));
     fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -130,6 +188,72 @@ pub fn flow_run_config(case: &FlowCase, dir: &Path, ext: &str, threads: usize) -
         tuning: Tuning::default(),
         flow: Some(flow_config_of(&case.args)),
     }
+}
+
+/// `case` (a GVCF row) as `rgatk HaplotypeCaller -ERC GVCF` runs it: [`flow_run_config`] with the
+/// row's `-GQB` bands (or GATK's default bands) and, for a flow row, its flow configuration (a
+/// `.normal` twin runs in normal mode).
+pub fn flow_gvcf_run_config(case: &FlowCase, dir: &Path, ext: &str, threads: usize) -> HcRunConfig {
+    assert!(case.is_gvcf(), "{}: not a GVCF row", case.name);
+    let bands = case.gq_bands();
+    HcRunConfig {
+        gvcf: Some(GvcfOptions {
+            bands: if bands.is_empty() {
+                DEFAULT_GQ_BANDS.to_vec()
+            } else {
+                bands
+            },
+            floor_blocks: false,
+        }),
+        flow: case.is_flow().then(|| flow_config_of(&case.args)),
+        ..flow_run_config(case, dir, ext, threads)
+    }
+}
+
+/// rgatk's ploidy-1 note (the flow-mode design, "Ploidy 1").
+pub const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
+
+/// The gVCF rgatk writes for an exit-0 GVCF row (`ok`, `ok+note`) under
+/// [`flow_gvcf_run_config`]: GATK's `<case>.g.vcf`, and for an `ok+note` row with
+/// [`PLOIDY1_NOTE`] as the line before `##source`.
+pub fn flow_gvcf_expected(case: &FlowCase) -> Vec<u8> {
+    let golden = flow_golden(&case.name, "g.vcf");
+    if !case.expects_note() {
+        assert_eq!(case.expect, "ok", "{}: not an exit-0 GVCF row", case.name);
+        return golden;
+    }
+    let text = String::from_utf8(golden).unwrap();
+    let at = text
+        .find("\n##source=")
+        .unwrap_or_else(|| panic!("{}: no ##source line", case.name));
+    format!("{}\n{PLOIDY1_NOTE}{}", &text[..at], &text[at..]).into_bytes()
+}
+
+/// The number of active regions in GATK's `--assembly-region-out` file: rows whose feature is
+/// `size=<n>` with a positive value (an inactive region's value is negative). Only exit-0 rows
+/// have one ([`flow_gvcf_ok_cases`]).
+pub fn active_regions(igv: &[u8]) -> usize {
+    std::str::from_utf8(igv)
+        .expect("an .igv file is ASCII")
+        .lines()
+        .filter(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            f.len() == 5 && f[3].starts_with("size=") && f[4].parse::<f64>().is_ok_and(|v| v > 0.0)
+        })
+        .count()
+}
+
+/// The locus `t` (its `T` key: `T1`, `T2.q6`, `d`, ...) of the GVCF fixture `fixture`, from
+/// `tests/fixtures/hc/flow/gvcf_loci.tsv`: `(contig, pos)`.
+pub fn gvcf_locus(fixture: &str, t: &str) -> (String, i32) {
+    let path = root().join("tests/fixtures/hc/flow/gvcf_loci.tsv");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .find(|f| f[0] == fixture && f[1] == t)
+        .map(|f| (f[2].to_string(), f[3].parse().unwrap()))
+        .unwrap_or_else(|| panic!("gvcf_loci.tsv: no locus {t} of {fixture}"))
 }
 
 /// The `-L` / `--intervals` values of `args`; a file under `tests/` is made absolute.

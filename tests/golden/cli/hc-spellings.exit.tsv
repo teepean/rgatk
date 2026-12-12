@@ -90,6 +90,7 @@ hidden_default_without_flow	0	10608d46e1283e6287a048b6cb087554
 flow_hidden_other	0	1bce295b06354cf98cb3ffb0aa8fa229
 flow_pairhmm	0	f6341854fda5ffbaa830659147770cf1
 flow_gvcf	0	6656f07e29b63cb241b9aa956cf3b143
+flow_gvcf_dont_use_soft_clips	3	-
 hidden_without_flow	0	10608d46e1283e6287a048b6cb087554
 flow_lowercase	1	-
 bamout	0	10608d46e1283e6287a048b6cb087554

@@ -108,7 +108,18 @@ pub fn assemble_region_in(
     header: &sam::Header,
     mode: &EngineMode,
 ) -> Result<Option<RegionAssembly>, HcError> {
-    assemble(region, header, mode, &mut |_, _| Ok(()), false)
+    assemble(region, header, mode, None, &mut |_, _| Ok(()), false)
+}
+
+/// [`assemble_region_in`] with the header's flow-order read groups `groups`, built once by the
+/// caller (`None`: built here in flow mode; unread in normal mode).
+pub(crate) fn assemble_region_in_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+    groups: Option<&FlowOrderReadGroups>,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, mode, groups, &mut |_, _| Ok(()), false)
 }
 
 /// [`assemble_region`] for GVCF mode: the finalised region's reads
@@ -122,6 +133,7 @@ pub fn assemble_region_keeping_reads(
         region,
         header,
         &EngineMode::Normal,
+        None,
         &mut |_, _| Ok(()),
         true,
     )
@@ -133,7 +145,18 @@ pub fn assemble_region_keeping_reads_in(
     header: &sam::Header,
     mode: &EngineMode,
 ) -> Result<Option<RegionAssembly>, HcError> {
-    assemble(region, header, mode, &mut |_, _| Ok(()), true)
+    assemble(region, header, mode, None, &mut |_, _| Ok(()), true)
+}
+
+/// [`assemble_region_keeping_reads_in`] with the header's flow-order read groups `groups`, built
+/// once by the caller (`None`: built here in flow mode; unread in normal mode).
+pub(crate) fn assemble_region_keeping_reads_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+    groups: Option<&FlowOrderReadGroups>,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, mode, groups, &mut |_, _| Ok(()), true)
 }
 
 /// [`assemble_region`] with a hook called after local assembly and before the events and
@@ -145,7 +168,14 @@ pub fn assemble_region_with(
     header: &sam::Header,
     on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
 ) -> Result<Option<RegionAssembly>, HcError> {
-    assemble(region, header, &EngineMode::Normal, on_assembled, false)
+    assemble(
+        region,
+        header,
+        &EngineMode::Normal,
+        None,
+        on_assembled,
+        false,
+    )
 }
 
 /// [`assemble_region_with`] in `mode`.
@@ -155,13 +185,17 @@ pub fn assemble_region_with_in(
     mode: &EngineMode,
     on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
 ) -> Result<Option<RegionAssembly>, HcError> {
-    assemble(region, header, mode, on_assembled, false)
+    assemble(region, header, mode, None, on_assembled, false)
 }
 
+/// The region's assembly in `mode`. `groups` are the header's flow-order read groups when the
+/// caller built them (once per run); `None` builds them here, once for the region
+/// (finalisation and trimming), in flow mode.
 fn assemble(
     region: &AssemblyRegion,
     header: &sam::Header,
     mode: &EngineMode,
+    groups: Option<&FlowOrderReadGroups>,
     on_assembled: &mut dyn FnMut(&AssemblyRegion, &AssemblyResultSet) -> Result<(), HcError>,
     keep_region_reads: bool,
 ) -> Result<Option<RegionAssembly>, HcError> {
@@ -173,14 +207,17 @@ fn assemble(
         // No reads here so nothing to do!
         return Ok(None);
     }
-    // the header's flow-order read groups, once per region (finalisation and trimming)
-    let groups = mode
-        .flow()
-        .map(|_| FlowOrderReadGroups::from_header(header));
-    let (untrimmed, flow) = assemble_reads_with(region, header, mode, groups.as_ref())?;
+    // the header's flow-order read groups: the caller's, or built once for the region
+    // (finalisation and trimming)
+    let built = match (mode.flow(), groups) {
+        (Some(_), None) => Some(FlowOrderReadGroups::from_header(header)),
+        _ => None,
+    };
+    let groups = mode.flow().and(groups.or(built.as_ref()));
+    let (untrimmed, flow) = assemble_reads_with(region, header, mode, groups)?;
     on_assembled(region, &untrimmed)?;
     let reads = ReadsInMode {
-        groups: groups.as_ref(),
+        groups,
         min_mq: mode.genotyping_min_mq(),
     };
     finish_region(region, untrimmed, flow, keep_region_reads, reads).map(Some)
@@ -322,8 +359,9 @@ pub fn trim_region_reads_in(
 }
 
 /// `AssemblyRegion.trim`'s reads, each clipped by [`ReadClipper::NORMAL`] or, given the flow
-/// read groups, by a clipper that slices the flow tags of a read in one of them.
-fn trim_reads_with(
+/// read groups (flow mode: [`trim_region_reads_in`] with the groups built once by the caller), by
+/// a clipper that slices the flow tags of a read in one of them.
+pub(crate) fn trim_reads_with(
     reads: &[HcRead],
     padded_span: (i32, i32),
     flow_groups: Option<&FlowOrderReadGroups>,

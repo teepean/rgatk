@@ -1,0 +1,997 @@
+header	@HD	VN:1.6	SO:coordinate
+header	@SQ	SN:1	LN:1000000
+header	@RG	ID:rg1	SM:S	PL:ULTIMA	FO:TGCA
+header	@RG	ID:rg2	SM:S	PL:ILLUMINA
+ref	TGACGTCAAAAAGTCCAGAGTACGNATGCTTGCAGGCATCTGAC
+case	del_next_equal_q25	5	15	1	20
+read	del_next_equal_q25	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_equal_q25	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_equal_q25	ref3	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_equal_q25	del1	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????:????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_equal_q25	del2	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????:????????	RG:Z:rg1	os:i:2	oe:i:17
+site	del_next_equal_q25	normal	1	5	G	5,0	5	174	0,174
+site	del_next_equal_q25	normal	1	6	T	5,0	5	174	0,174
+site	del_next_equal_q25	normal	1	7	C	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	8	A	3,2	5	0	0,0
+site	del_next_equal_q25	normal	1	9	A	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	10	A	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	11	A	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	12	A	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	13	G	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	14	T	5,0	5	0	0,0
+site	del_next_equal_q25	normal	1	15	C	5,0	5	0	0,0
+site	del_next_equal_q25	normal	2	5	G	5,0	5	15	0,15,174
+site	del_next_equal_q25	normal	2	6	T	5,0	5	15	0,15,174
+site	del_next_equal_q25	normal	2	7	C	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	8	A	3,2	5	0	0,0,35
+site	del_next_equal_q25	normal	2	9	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	10	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	11	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	12	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	13	G	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	14	T	5,0	5	0	0,0,0
+site	del_next_equal_q25	normal	2	15	C	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	1	5	G	5,0	5	174	0,174
+site	del_next_equal_q25	flow	1	6	T	5,0	5	174	0,174
+site	del_next_equal_q25	flow	1	7	C	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	8	A	3,2	5	0	0,0
+site	del_next_equal_q25	flow	1	9	A	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	10	A	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	11	A	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	12	A	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	13	G	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	14	T	5,0	5	0	0,0
+site	del_next_equal_q25	flow	1	15	C	5,0	5	0	0,0
+site	del_next_equal_q25	flow	2	5	G	5,0	5	15	0,15,174
+site	del_next_equal_q25	flow	2	6	T	5,0	5	15	0,15,174
+site	del_next_equal_q25	flow	2	7	C	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	8	A	3,2	5	0	0,0,45
+site	del_next_equal_q25	flow	2	9	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	10	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	11	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	12	A	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	13	G	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	14	T	5,0	5	0	0,0,0
+site	del_next_equal_q25	flow	2	15	C	5,0	5	0	0,0,0
+case	del_q6	5	15	1	20
+read	del_q6	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q6	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q6	ref3	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q6	del1	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????'????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q6	del2	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????'????????	RG:Z:rg1	os:i:2	oe:i:17
+site	del_q6	normal	1	5	G	5,0	5	174	0,174
+site	del_q6	normal	1	6	T	5,0	5	174	0,174
+site	del_q6	normal	1	7	C	5,0	5	0	0,0
+site	del_q6	normal	1	8	A	3,2	5	0	0,0
+site	del_q6	normal	1	9	A	3,0	3	0	0,0
+site	del_q6	normal	1	10	A	5,0	5	0	0,0
+site	del_q6	normal	1	11	A	5,0	5	0	0,0
+site	del_q6	normal	1	12	A	5,0	5	0	0,0
+site	del_q6	normal	1	13	G	5,0	5	0	0,0
+site	del_q6	normal	1	14	T	5,0	5	0	0,0
+site	del_q6	normal	1	15	C	5,0	5	0	0,0
+site	del_q6	normal	2	5	G	5,0	5	15	0,15,174
+site	del_q6	normal	2	6	T	5,0	5	15	0,15,174
+site	del_q6	normal	2	7	C	5,0	5	0	0,0,0
+site	del_q6	normal	2	8	A	3,2	5	0	0,0,35
+site	del_q6	normal	2	9	A	3,0	3	0	0,0,0
+site	del_q6	normal	2	10	A	5,0	5	0	0,0,0
+site	del_q6	normal	2	11	A	5,0	5	0	0,0,0
+site	del_q6	normal	2	12	A	5,0	5	0	0,0,0
+site	del_q6	normal	2	13	G	5,0	5	0	0,0,0
+site	del_q6	normal	2	14	T	5,0	5	0	0,0,0
+site	del_q6	normal	2	15	C	5,0	5	0	0,0,0
+site	del_q6	flow	1	5	G	5,0	5	174	0,174
+site	del_q6	flow	1	6	T	5,0	5	174	0,174
+site	del_q6	flow	1	7	C	5,0	5	0	0,0
+site	del_q6	flow	1	8	A	3,0	3	0	0,0
+site	del_q6	flow	1	9	A	3,0	3	0	0,0
+site	del_q6	flow	1	10	A	5,0	5	0	0,0
+site	del_q6	flow	1	11	A	5,0	5	0	0,0
+site	del_q6	flow	1	12	A	5,0	5	0	0,0
+site	del_q6	flow	1	13	G	5,0	5	0	0,0
+site	del_q6	flow	1	14	T	5,0	5	0	0,0
+site	del_q6	flow	1	15	C	5,0	5	0	0,0
+site	del_q6	flow	2	5	G	5,0	5	15	0,15,174
+site	del_q6	flow	2	6	T	5,0	5	15	0,15,174
+site	del_q6	flow	2	7	C	5,0	5	0	0,0,0
+site	del_q6	flow	2	8	A	3,0	3	0	0,0,0
+site	del_q6	flow	2	9	A	3,0	3	0	0,0,0
+site	del_q6	flow	2	10	A	5,0	5	0	0,0,0
+site	del_q6	flow	2	11	A	5,0	5	0	0,0,0
+site	del_q6	flow	2	12	A	5,0	5	0	0,0,0
+site	del_q6	flow	2	13	G	5,0	5	0	0,0,0
+site	del_q6	flow	2	14	T	5,0	5	0	0,0,0
+site	del_q6	flow	2	15	C	5,0	5	0	0,0,0
+case	del_q7	5	15	1	20
+read	del_q7	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q7	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q7	ref3	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q7	del1	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????(????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_q7	del2	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????(????????	RG:Z:rg1	os:i:2	oe:i:17
+site	del_q7	normal	1	5	G	5,0	5	174	0,174
+site	del_q7	normal	1	6	T	5,0	5	174	0,174
+site	del_q7	normal	1	7	C	5,0	5	0	0,0
+site	del_q7	normal	1	8	A	3,2	5	0	0,0
+site	del_q7	normal	1	9	A	5,0	5	0	0,0
+site	del_q7	normal	1	10	A	5,0	5	0	0,0
+site	del_q7	normal	1	11	A	5,0	5	0	0,0
+site	del_q7	normal	1	12	A	5,0	5	0	0,0
+site	del_q7	normal	1	13	G	5,0	5	0	0,0
+site	del_q7	normal	1	14	T	5,0	5	0	0,0
+site	del_q7	normal	1	15	C	5,0	5	0	0,0
+site	del_q7	normal	2	5	G	5,0	5	15	0,15,174
+site	del_q7	normal	2	6	T	5,0	5	15	0,15,174
+site	del_q7	normal	2	7	C	5,0	5	0	0,0,0
+site	del_q7	normal	2	8	A	3,2	5	0	0,0,35
+site	del_q7	normal	2	9	A	5,0	5	0	0,0,0
+site	del_q7	normal	2	10	A	5,0	5	0	0,0,0
+site	del_q7	normal	2	11	A	5,0	5	0	0,0,0
+site	del_q7	normal	2	12	A	5,0	5	0	0,0,0
+site	del_q7	normal	2	13	G	5,0	5	0	0,0,0
+site	del_q7	normal	2	14	T	5,0	5	0	0,0,0
+site	del_q7	normal	2	15	C	5,0	5	0	0,0,0
+site	del_q7	flow	1	5	G	5,0	5	174	0,174
+site	del_q7	flow	1	6	T	5,0	5	174	0,174
+site	del_q7	flow	1	7	C	5,0	5	0	0,0
+site	del_q7	flow	1	8	A	3,2	5	0	0,0
+site	del_q7	flow	1	9	A	5,0	5	0	0,0
+site	del_q7	flow	1	10	A	5,0	5	0	0,0
+site	del_q7	flow	1	11	A	5,0	5	0	0,0
+site	del_q7	flow	1	12	A	5,0	5	0	0,0
+site	del_q7	flow	1	13	G	5,0	5	0	0,0
+site	del_q7	flow	1	14	T	5,0	5	0	0,0
+site	del_q7	flow	1	15	C	5,0	5	0	0,0
+site	del_q7	flow	2	5	G	5,0	5	15	0,15,174
+site	del_q7	flow	2	6	T	5,0	5	15	0,15,174
+site	del_q7	flow	2	7	C	5,0	5	0	0,0,0
+site	del_q7	flow	2	8	A	3,2	5	0	0,0,83
+site	del_q7	flow	2	9	A	5,0	5	0	0,0,0
+site	del_q7	flow	2	10	A	5,0	5	0	0,0,0
+site	del_q7	flow	2	11	A	5,0	5	0	0,0,0
+site	del_q7	flow	2	12	A	5,0	5	0	0,0,0
+site	del_q7	flow	2	13	G	5,0	5	0	0,0,0
+site	del_q7	flow	2	14	T	5,0	5	0	0,0,0
+site	del_q7	flow	2	15	C	5,0	5	0	0,0,0
+case	del_non_hmer	27	38	22	44
+read	del_non_hmer	ref1	0	1	26	60	14M	*	0	0	ATGCTTGCAGGCAT	??????????????	RG:Z:rg1	os:i:26	oe:i:39
+read	del_non_hmer	ref2	0	1	26	60	14M	*	0	0	ATGCTTGCAGGCAT	??????????????	RG:Z:rg1	os:i:26	oe:i:39
+read	del_non_hmer	del1	0	1	26	60	3M1D10M	*	0	0	ATGTTGCAGGCAT	???5?????????	RG:Z:rg1	os:i:26	oe:i:39
+read	del_non_hmer	del2	0	1	26	60	7M2D5M	*	0	0	ATGCTTGGGCAT	???????5????	RG:Z:rg1	os:i:26	oe:i:39
+site	del_non_hmer	normal	1	27	T	4,0	4	139	0,139
+site	del_non_hmer	normal	1	28	G	4,0	4	135	0,135
+site	del_non_hmer	normal	1	29	C	3,1	4	70	0,70
+site	del_non_hmer	normal	1	30	T	4,0	4	0	0,0
+site	del_non_hmer	normal	1	31	T	4,0	4	0	0,0
+site	del_non_hmer	normal	1	32	G	4,0	4	0	0,0
+site	del_non_hmer	normal	1	33	C	3,1	4	0	0,0
+site	del_non_hmer	normal	1	34	A	3,1	4	0	0,0
+site	del_non_hmer	normal	1	35	G	4,0	4	0	0,0
+site	del_non_hmer	normal	1	36	G	4,0	4	0	0,0
+site	del_non_hmer	normal	1	37	C	4,0	4	0	0,0
+site	del_non_hmer	normal	1	38	A	4,0	4	0	0,0
+site	del_non_hmer	normal	2	27	T	4,0	4	12	0,12,139
+site	del_non_hmer	normal	2	28	G	4,0	4	9	0,9,135
+site	del_non_hmer	normal	2	29	C	3,1	4	0	0,0,70
+site	del_non_hmer	normal	2	30	T	4,0	4	0	0,0,0
+site	del_non_hmer	normal	2	31	T	4,0	4	0	0,0,0
+site	del_non_hmer	normal	2	32	G	4,0	4	0	0,0,0
+site	del_non_hmer	normal	2	33	C	3,1	4	0	0,0,70
+site	del_non_hmer	normal	2	34	A	3,1	4	0	0,0,70
+site	del_non_hmer	normal	2	35	G	4,0	4	0	0,0,0
+site	del_non_hmer	normal	2	36	G	4,0	4	0	0,0,0
+site	del_non_hmer	normal	2	37	C	4,0	4	0	0,0,0
+site	del_non_hmer	normal	2	38	A	4,0	4	0	0,0,0
+site	del_non_hmer	flow	1	27	T	4,0	4	139	0,139
+site	del_non_hmer	flow	1	28	G	4,0	4	135	0,135
+site	del_non_hmer	flow	1	29	C	3,1	4	70	0,70
+site	del_non_hmer	flow	1	30	T	4,0	4	0	0,0
+site	del_non_hmer	flow	1	31	T	4,0	4	0	0,0
+site	del_non_hmer	flow	1	32	G	4,0	4	0	0,0
+site	del_non_hmer	flow	1	33	C	3,1	4	0	0,0
+site	del_non_hmer	flow	1	34	A	3,1	4	0	0,0
+site	del_non_hmer	flow	1	35	G	4,0	4	0	0,0
+site	del_non_hmer	flow	1	36	G	4,0	4	0	0,0
+site	del_non_hmer	flow	1	37	C	4,0	4	0	0,0
+site	del_non_hmer	flow	1	38	A	4,0	4	0	0,0
+site	del_non_hmer	flow	2	27	T	4,0	4	12	0,12,139
+site	del_non_hmer	flow	2	28	G	4,0	4	9	0,9,135
+site	del_non_hmer	flow	2	29	C	3,1	4	0	0,0,70
+site	del_non_hmer	flow	2	30	T	4,0	4	0	0,0,0
+site	del_non_hmer	flow	2	31	T	4,0	4	0	0,0,0
+site	del_non_hmer	flow	2	32	G	4,0	4	0	0,0,0
+site	del_non_hmer	flow	2	33	C	3,1	4	0	0,0,70
+site	del_non_hmer	flow	2	34	A	3,1	4	0	0,0,70
+site	del_non_hmer	flow	2	35	G	4,0	4	0	0,0,0
+site	del_non_hmer	flow	2	36	G	4,0	4	0	0,0,0
+site	del_non_hmer	flow	2	37	C	4,0	4	0	0,0,0
+site	del_non_hmer	flow	2	38	A	4,0	4	0	0,0,0
+case	del_right_aligned	5	15	1	20
+read	del_right_aligned	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_right_aligned	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_right_aligned	right1	0	1	2	60	10M1D5M	*	0	0	GACGTCAAAAGTCCA	??????????5????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_right_aligned	right2	0	1	2	60	10M1D5M	*	0	0	GACGTCAAAAGTCCA	??????????5????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_right_aligned	left	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????5????????	RG:Z:rg1	os:i:2	oe:i:17
+site	del_right_aligned	normal	1	5	G	5,0	5	174	0,174
+site	del_right_aligned	normal	1	6	T	5,0	5	174	0,174
+site	del_right_aligned	normal	1	7	C	5,0	5	0	0,0
+site	del_right_aligned	normal	1	8	A	4,1	5	0	0,0
+site	del_right_aligned	normal	1	9	A	5,0	5	0	0,0
+site	del_right_aligned	normal	1	10	A	5,0	5	0	0,0
+site	del_right_aligned	normal	1	11	A	5,0	5	0	0,0
+site	del_right_aligned	normal	1	12	A	3,2	5	0	0,0
+site	del_right_aligned	normal	1	13	G	5,0	5	0	0,0
+site	del_right_aligned	normal	1	14	T	5,0	5	0	0,0
+site	del_right_aligned	normal	1	15	C	5,0	5	0	0,0
+site	del_right_aligned	normal	2	5	G	5,0	5	15	0,15,174
+site	del_right_aligned	normal	2	6	T	5,0	5	15	0,15,174
+site	del_right_aligned	normal	2	7	C	5,0	5	0	0,0,0
+site	del_right_aligned	normal	2	8	A	4,1	5	0	0,0,104
+site	del_right_aligned	normal	2	9	A	5,0	5	0	0,0,0
+site	del_right_aligned	normal	2	10	A	5,0	5	0	0,0,0
+site	del_right_aligned	normal	2	11	A	5,0	5	0	0,0,0
+site	del_right_aligned	normal	2	12	A	3,2	5	0	0,0,35
+site	del_right_aligned	normal	2	13	G	5,0	5	0	0,0,0
+site	del_right_aligned	normal	2	14	T	5,0	5	0	0,0,0
+site	del_right_aligned	normal	2	15	C	5,0	5	0	0,0,0
+site	del_right_aligned	flow	1	5	G	5,0	5	174	0,174
+site	del_right_aligned	flow	1	6	T	5,0	5	174	0,174
+site	del_right_aligned	flow	1	7	C	5,0	5	0	0,0
+site	del_right_aligned	flow	1	8	A	4,1	5	0	0,0
+site	del_right_aligned	flow	1	9	A	5,0	5	0	0,0
+site	del_right_aligned	flow	1	10	A	5,0	5	0	0,0
+site	del_right_aligned	flow	1	11	A	5,0	5	0	0,0
+site	del_right_aligned	flow	1	12	A	3,2	5	0	0,0
+site	del_right_aligned	flow	1	13	G	5,0	5	0	0,0
+site	del_right_aligned	flow	1	14	T	5,0	5	0	0,0
+site	del_right_aligned	flow	1	15	C	5,0	5	0	0,0
+site	del_right_aligned	flow	2	5	G	5,0	5	15	0,15,174
+site	del_right_aligned	flow	2	6	T	5,0	5	15	0,15,174
+site	del_right_aligned	flow	2	7	C	5,0	5	0	0,0,0
+site	del_right_aligned	flow	2	8	A	4,1	5	0	0,0,114
+site	del_right_aligned	flow	2	9	A	5,0	5	0	0,0,0
+site	del_right_aligned	flow	2	10	A	5,0	5	0	0,0,0
+site	del_right_aligned	flow	2	11	A	5,0	5	0	0,0,0
+site	del_right_aligned	flow	2	12	A	3,2	5	0	0,0,35
+site	del_right_aligned	flow	2	13	G	5,0	5	0	0,0,0
+site	del_right_aligned	flow	2	14	T	5,0	5	0	0,0,0
+site	del_right_aligned	flow	2	15	C	5,0	5	0	0,0,0
+case	del_then_ins	5	15	1	20
+read	del_then_ins	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_then_ins	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_then_ins	di_equal	0	1	2	60	6M1D2I8M	*	0	0	GACGTCACAAAAGTCC	??????0I????????	RG:Z:rg1	os:i:2	oe:i:16
+read	del_then_ins	di_differ	0	1	2	60	6M1D2I8M	*	0	0	GACGTCGAAAAAGTCC	??????0I????????	RG:Z:rg1	os:i:2	oe:i:16
+read	del_then_ins	di_low	0	1	2	60	6M1D2I8M	*	0	0	GACGTCAAAAAAGTCC	??????&I????????	RG:Z:rg1	os:i:2	oe:i:16
+read	del_then_ins	d2i_equal	0	1	2	60	6M2D1I7M	*	0	0	GACGTCAAAAGTCC	??????,???????	RG:Z:rg1	os:i:2	oe:i:16
+site	del_then_ins	normal	1	5	G	6,0	6	209	0,209
+site	del_then_ins	normal	1	6	T	6,0	6	209	0,209
+site	del_then_ins	normal	1	7	C	6,0	6	0	0,0
+site	del_then_ins	normal	1	8	A	2,4	6	0	0,0
+site	del_then_ins	normal	1	9	A	5,1	6	0	0,0
+site	del_then_ins	normal	1	10	A	6,0	6	0	0,0
+site	del_then_ins	normal	1	11	A	6,0	6	0	0,0
+site	del_then_ins	normal	1	12	A	6,0	6	0	0,0
+site	del_then_ins	normal	1	13	G	6,0	6	0	0,0
+site	del_then_ins	normal	1	14	T	6,0	6	0	0,0
+site	del_then_ins	normal	1	15	C	6,0	6	0	0,0
+site	del_then_ins	normal	2	5	G	6,0	6	18	0,18,209
+site	del_then_ins	normal	2	6	T	6,0	6	18	0,18,209
+site	del_then_ins	normal	2	7	C	6,0	6	0	0,0,0
+site	del_then_ins	normal	2	8	A	2,4	6	0	0,0,0
+site	del_then_ins	normal	2	9	A	5,1	6	0	0,0,139
+site	del_then_ins	normal	2	10	A	6,0	6	0	0,0,0
+site	del_then_ins	normal	2	11	A	6,0	6	0	0,0,0
+site	del_then_ins	normal	2	12	A	6,0	6	0	0,0,0
+site	del_then_ins	normal	2	13	G	6,0	6	0	0,0,0
+site	del_then_ins	normal	2	14	T	6,0	6	0	0,0,0
+site	del_then_ins	normal	2	15	C	6,0	6	0	0,0,0
+site	del_then_ins	flow	1	5	G	6,0	6	209	0,209
+site	del_then_ins	flow	1	6	T	6,0	6	209	0,209
+site	del_then_ins	flow	1	7	C	6,0	6	0	0,0
+site	del_then_ins	flow	1	8	A	2,3	5	0	0,0
+site	del_then_ins	flow	1	9	A	5,1	6	0	0,0
+site	del_then_ins	flow	1	10	A	6,0	6	0	0,0
+site	del_then_ins	flow	1	11	A	6,0	6	0	0,0
+site	del_then_ins	flow	1	12	A	6,0	6	0	0,0
+site	del_then_ins	flow	1	13	G	6,0	6	0	0,0
+site	del_then_ins	flow	1	14	T	6,0	6	0	0,0
+site	del_then_ins	flow	1	15	C	6,0	6	0	0,0
+site	del_then_ins	flow	2	5	G	6,0	6	18	0,18,209
+site	del_then_ins	flow	2	6	T	6,0	6	18	0,18,209
+site	del_then_ins	flow	2	7	C	6,0	6	0	0,0,0
+site	del_then_ins	flow	2	8	A	2,3	5	0	0,0,0
+site	del_then_ins	flow	2	9	A	5,1	6	0	0,0,0
+site	del_then_ins	flow	2	10	A	6,0	6	0	0,0,0
+site	del_then_ins	flow	2	11	A	6,0	6	0	0,0,0
+site	del_then_ins	flow	2	12	A	6,0	6	0	0,0,0
+site	del_then_ins	flow	2	13	G	6,0	6	0	0,0,0
+site	del_then_ins	flow	2	14	T	6,0	6	0	0,0,0
+site	del_then_ins	flow	2	15	C	6,0	6	0	0,0,0
+case	ins_then_del	5	15	1	20
+read	ins_then_del	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	ins_then_del	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	ins_then_del	id_equal	0	1	2	60	6M2I1D8M	*	0	0	GACGTCCAAAAAGTCC	??????II-???????	RG:Z:rg1	os:i:2	oe:i:16
+read	ins_then_del	id_differ	0	1	2	60	6M2I1D8M	*	0	0	GACGTCAATAAAGTCC	??????II-???????	RG:Z:rg1	os:i:2	oe:i:16
+read	ins_then_del	id_low	0	1	2	60	6M1I1D9M	*	0	0	GACGTCAAAAAGTCCA	??????I$????????	RG:Z:rg1	os:i:2	oe:i:17
+site	ins_then_del	normal	1	5	G	5,0	5	174	0,174
+site	ins_then_del	normal	1	6	T	5,0	5	174	0,174
+site	ins_then_del	normal	1	7	C	5,0	5	0	0,0
+site	ins_then_del	normal	1	8	A	2,3	5	0	0,0
+site	ins_then_del	normal	1	9	A	3,1	4	0	0,0
+site	ins_then_del	normal	1	10	A	5,0	5	0	0,0
+site	ins_then_del	normal	1	11	A	5,0	5	0	0,0
+site	ins_then_del	normal	1	12	A	5,0	5	0	0,0
+site	ins_then_del	normal	1	13	G	5,0	5	0	0,0
+site	ins_then_del	normal	1	14	T	5,0	5	0	0,0
+site	ins_then_del	normal	1	15	C	5,0	5	0	0,0
+site	ins_then_del	normal	2	5	G	5,0	5	15	0,15,174
+site	ins_then_del	normal	2	6	T	5,0	5	15	0,15,174
+site	ins_then_del	normal	2	7	C	5,0	5	0	0,0,0
+site	ins_then_del	normal	2	8	A	2,3	5	0	0,0,0
+site	ins_then_del	normal	2	9	A	3,1	4	0	0,0,70
+site	ins_then_del	normal	2	10	A	5,0	5	0	0,0,0
+site	ins_then_del	normal	2	11	A	5,0	5	0	0,0,0
+site	ins_then_del	normal	2	12	A	5,0	5	0	0,0,0
+site	ins_then_del	normal	2	13	G	5,0	5	0	0,0,0
+site	ins_then_del	normal	2	14	T	5,0	5	0	0,0,0
+site	ins_then_del	normal	2	15	C	5,0	5	0	0,0,0
+site	ins_then_del	flow	1	5	G	5,0	5	174	0,174
+site	ins_then_del	flow	1	6	T	5,0	5	174	0,174
+site	ins_then_del	flow	1	7	C	5,0	5	0	0,0
+site	ins_then_del	flow	1	8	A	2,2	4	0	0,0
+site	ins_then_del	flow	1	9	A	3,1	4	0	0,0
+site	ins_then_del	flow	1	10	A	5,0	5	0	0,0
+site	ins_then_del	flow	1	11	A	5,0	5	0	0,0
+site	ins_then_del	flow	1	12	A	5,0	5	0	0,0
+site	ins_then_del	flow	1	13	G	5,0	5	0	0,0
+site	ins_then_del	flow	1	14	T	5,0	5	0	0,0
+site	ins_then_del	flow	1	15	C	5,0	5	0	0,0
+site	ins_then_del	flow	2	5	G	5,0	5	15	0,15,174
+site	ins_then_del	flow	2	6	T	5,0	5	15	0,15,174
+site	ins_then_del	flow	2	7	C	5,0	5	0	0,0,0
+site	ins_then_del	flow	2	8	A	2,2	4	0	0,0,18
+site	ins_then_del	flow	2	9	A	3,1	4	0	0,0,70
+site	ins_then_del	flow	2	10	A	5,0	5	0	0,0,0
+site	ins_then_del	flow	2	11	A	5,0	5	0	0,0,0
+site	ins_then_del	flow	2	12	A	5,0	5	0	0,0,0
+site	ins_then_del	flow	2	13	G	5,0	5	0	0,0,0
+site	ins_then_del	flow	2	14	T	5,0	5	0	0,0,0
+site	ins_then_del	flow	2	15	C	5,0	5	0	0,0,0
+case	multi_base_del	6	22	1	26
+read	multi_base_del	ref1	0	1	2	60	22M	*	0	0	GACGTCAAAAAGTCCAGAGTAC	??????????????????????	RG:Z:rg1	os:i:2	oe:i:23
+read	multi_base_del	ref2	0	1	2	60	22M	*	0	0	GACGTCAAAAAGTCCAGAGTAC	??????????????????????	RG:Z:rg1	os:i:2	oe:i:23
+read	multi_base_del	del3	0	1	2	60	6M3D7M	*	0	0	GACGTCAAGTCCA	??????3??????	RG:Z:rg1	os:i:2	oe:i:17
+read	multi_base_del	del4	0	1	2	60	6M4D5M	*	0	0	GACGTCAGTCC	??????)????	RG:Z:rg1	os:i:2	oe:i:16
+read	multi_base_del	del2	0	1	12	60	5M2D6M	*	0	0	AGTCCAGTACG	?????5?????	RG:Z:rg1	os:i:12	oe:i:24
+site	multi_base_del	normal	1	6	T	4,0	4	90	0,90
+site	multi_base_del	normal	1	7	C	4,0	4	90	0,90
+site	multi_base_del	normal	1	8	A	2,2	4	0	0,0
+site	multi_base_del	normal	1	9	A	2,2	4	0	0,0
+site	multi_base_del	normal	1	10	A	2,2	4	0	0,0
+site	multi_base_del	normal	1	11	A	3,1	4	57	0,57
+site	multi_base_del	normal	1	12	A	5,0	5	135	0,135
+site	multi_base_del	normal	1	13	G	5,0	5	135	0,135
+site	multi_base_del	normal	1	14	T	5,0	5	0	0,0
+site	multi_base_del	normal	1	15	C	5,0	5	0	0,0
+site	multi_base_del	normal	1	16	C	5,0	5	0	0,0
+site	multi_base_del	normal	1	17	A	3,1	4	0	0,0
+site	multi_base_del	normal	1	18	G	2,1	3	0	0,0
+site	multi_base_del	normal	1	19	A	3,0	3	0	0,0
+site	multi_base_del	normal	1	20	G	3,0	3	0	0,0
+site	multi_base_del	normal	1	21	T	3,0	3	0	0,0
+site	multi_base_del	normal	1	22	A	3,0	3	0	0,0
+site	multi_base_del	normal	2	6	T	4,0	4	6	0,6,90
+site	multi_base_del	normal	2	7	C	4,0	4	6	0,6,90
+site	multi_base_del	normal	2	8	A	2,2	4	0	0,0,0
+site	multi_base_del	normal	2	9	A	2,2	4	0	0,0,0
+site	multi_base_del	normal	2	10	A	2,2	4	0	0,0,0
+site	multi_base_del	normal	2	11	A	3,1	4	0	0,0,57
+site	multi_base_del	normal	2	12	A	5,0	5	9	0,9,135
+site	multi_base_del	normal	2	13	G	5,0	5	9	0,9,135
+site	multi_base_del	normal	2	14	T	5,0	5	0	0,0,0
+site	multi_base_del	normal	2	15	C	5,0	5	0	0,0,0
+site	multi_base_del	normal	2	16	C	5,0	5	0	0,0,0
+site	multi_base_del	normal	2	17	A	3,1	4	0	0,0,70
+site	multi_base_del	normal	2	18	G	2,1	3	0	0,0,35
+site	multi_base_del	normal	2	19	A	3,0	3	0	0,0,0
+site	multi_base_del	normal	2	20	G	3,0	3	0	0,0,0
+site	multi_base_del	normal	2	21	T	3,0	3	0	0,0,0
+site	multi_base_del	normal	2	22	A	3,0	3	0	0,0,0
+site	multi_base_del	flow	1	6	T	4,0	4	90	0,90
+site	multi_base_del	flow	1	7	C	4,0	4	90	0,90
+site	multi_base_del	flow	1	8	A	2,2	4	35	0,35
+site	multi_base_del	flow	1	9	A	2,2	4	35	0,35
+site	multi_base_del	flow	1	10	A	2,2	4	35	0,35
+site	multi_base_del	flow	1	11	A	3,1	4	80	0,80
+site	multi_base_del	flow	1	12	A	5,0	5	135	0,135
+site	multi_base_del	flow	1	13	G	5,0	5	135	0,135
+site	multi_base_del	flow	1	14	T	5,0	5	0	0,0
+site	multi_base_del	flow	1	15	C	5,0	5	0	0,0
+site	multi_base_del	flow	1	16	C	5,0	5	0	0,0
+site	multi_base_del	flow	1	17	A	3,1	4	0	0,0
+site	multi_base_del	flow	1	18	G	2,1	3	0	0,0
+site	multi_base_del	flow	1	19	A	3,0	3	0	0,0
+site	multi_base_del	flow	1	20	G	3,0	3	0	0,0
+site	multi_base_del	flow	1	21	T	3,0	3	0	0,0
+site	multi_base_del	flow	1	22	A	3,0	3	0	0,0
+site	multi_base_del	flow	2	6	T	4,0	4	6	0,6,90
+site	multi_base_del	flow	2	7	C	4,0	4	6	0,6,90
+site	multi_base_del	flow	2	8	A	2,2	4	0	0,0,35
+site	multi_base_del	flow	2	9	A	2,2	4	0	0,0,35
+site	multi_base_del	flow	2	10	A	2,2	4	0	0,0,35
+site	multi_base_del	flow	2	11	A	3,1	4	0	0,0,80
+site	multi_base_del	flow	2	12	A	5,0	5	9	0,9,135
+site	multi_base_del	flow	2	13	G	5,0	5	9	0,9,135
+site	multi_base_del	flow	2	14	T	5,0	5	0	0,0,0
+site	multi_base_del	flow	2	15	C	5,0	5	0	0,0,0
+site	multi_base_del	flow	2	16	C	5,0	5	0	0,0,0
+site	multi_base_del	flow	2	17	A	3,1	4	0	0,0,80
+site	multi_base_del	flow	2	18	G	2,1	3	0	0,0,35
+site	multi_base_del	flow	2	19	A	3,0	3	0	0,0,0
+site	multi_base_del	flow	2	20	G	3,0	3	0	0,0,0
+site	multi_base_del	flow	2	21	T	3,0	3	0	0,0,0
+site	multi_base_del	flow	2	22	A	3,0	3	0	0,0,0
+case	del_next_q200	5	15	1	20
+read	del_next_q200	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_q200	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_q200	del1	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????~????????	RG:Z:rg1	os:i:2	oe:i:17	ZQ:Z:6:200
+read	del_next_q200	del2	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????~????????	RG:Z:rg1	os:i:2	oe:i:17	ZQ:Z:6:200
+site	del_next_q200	normal	1	5	G	4,0	4	139	0,139
+site	del_next_q200	normal	1	6	T	4,0	4	139	0,139
+site	del_next_q200	normal	1	7	C	4,0	4	0	0,0
+site	del_next_q200	normal	1	8	A	2,2	4	0	0,0
+site	del_next_q200	normal	1	9	A	2,0	2	0	0,0
+site	del_next_q200	normal	1	10	A	4,0	4	0	0,0
+site	del_next_q200	normal	1	11	A	4,0	4	0	0,0
+site	del_next_q200	normal	1	12	A	4,0	4	0	0,0
+site	del_next_q200	normal	1	13	G	4,0	4	0	0,0
+site	del_next_q200	normal	1	14	T	4,0	4	0	0,0
+site	del_next_q200	normal	1	15	C	4,0	4	0	0,0
+site	del_next_q200	normal	2	5	G	4,0	4	12	0,12,139
+site	del_next_q200	normal	2	6	T	4,0	4	12	0,12,139
+site	del_next_q200	normal	2	7	C	4,0	4	0	0,0,0
+site	del_next_q200	normal	2	8	A	2,2	4	0	0,0,0
+site	del_next_q200	normal	2	9	A	2,0	2	0	0,0,0
+site	del_next_q200	normal	2	10	A	4,0	4	0	0,0,0
+site	del_next_q200	normal	2	11	A	4,0	4	0	0,0,0
+site	del_next_q200	normal	2	12	A	4,0	4	0	0,0,0
+site	del_next_q200	normal	2	13	G	4,0	4	0	0,0,0
+site	del_next_q200	normal	2	14	T	4,0	4	0	0,0,0
+site	del_next_q200	normal	2	15	C	4,0	4	0	0,0,0
+site	del_next_q200	flow	1	5	G	4,0	4	139	0,139
+site	del_next_q200	flow	1	6	T	4,0	4	139	0,139
+site	del_next_q200	flow	1	7	C	4,0	4	0	0,0
+site	del_next_q200	flow	1	8	A	2,0	2	0	0,0
+site	del_next_q200	flow	1	9	A	2,0	2	0	0,0
+site	del_next_q200	flow	1	10	A	4,0	4	0	0,0
+site	del_next_q200	flow	1	11	A	4,0	4	0	0,0
+site	del_next_q200	flow	1	12	A	4,0	4	0	0,0
+site	del_next_q200	flow	1	13	G	4,0	4	0	0,0
+site	del_next_q200	flow	1	14	T	4,0	4	0	0,0
+site	del_next_q200	flow	1	15	C	4,0	4	0	0,0
+site	del_next_q200	flow	2	5	G	4,0	4	12	0,12,139
+site	del_next_q200	flow	2	6	T	4,0	4	12	0,12,139
+site	del_next_q200	flow	2	7	C	4,0	4	0	0,0,0
+site	del_next_q200	flow	2	8	A	2,0	2	0	0,0,0
+site	del_next_q200	flow	2	9	A	2,0	2	0	0,0,0
+site	del_next_q200	flow	2	10	A	4,0	4	0	0,0,0
+site	del_next_q200	flow	2	11	A	4,0	4	0	0,0,0
+site	del_next_q200	flow	2	12	A	4,0	4	0	0,0,0
+site	del_next_q200	flow	2	13	G	4,0	4	0	0,0,0
+site	del_next_q200	flow	2	14	T	4,0	4	0	0,0,0
+site	del_next_q200	flow	2	15	C	4,0	4	0	0,0,0
+case	del_next_lower	5	15	1	20
+read	del_next_lower	ref1	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_lower	ref2	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_lower	lower	0	1	2	60	6M1D9M	*	0	0	GACGTCaAAAGTCCA	??????:????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_lower	upper	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	??????:????????	RG:Z:rg1	os:i:2	oe:i:17
+site	del_next_lower	normal	1	5	G	4,0	4	139	0,139
+site	del_next_lower	normal	1	6	T	4,0	4	139	0,139
+site	del_next_lower	normal	1	7	C	4,0	4	0	0,0
+site	del_next_lower	normal	1	8	A	2,2	4	0	0,0
+site	del_next_lower	normal	1	9	A	3,1	4	0	0,0
+site	del_next_lower	normal	1	10	A	4,0	4	0	0,0
+site	del_next_lower	normal	1	11	A	4,0	4	0	0,0
+site	del_next_lower	normal	1	12	A	4,0	4	0	0,0
+site	del_next_lower	normal	1	13	G	4,0	4	0	0,0
+site	del_next_lower	normal	1	14	T	4,0	4	0	0,0
+site	del_next_lower	normal	1	15	C	4,0	4	0	0,0
+site	del_next_lower	normal	2	5	G	4,0	4	12	0,12,139
+site	del_next_lower	normal	2	6	T	4,0	4	12	0,12,139
+site	del_next_lower	normal	2	7	C	4,0	4	0	0,0,0
+site	del_next_lower	normal	2	8	A	2,2	4	0	0,0,0
+site	del_next_lower	normal	2	9	A	3,1	4	0	0,0,70
+site	del_next_lower	normal	2	10	A	4,0	4	0	0,0,0
+site	del_next_lower	normal	2	11	A	4,0	4	0	0,0,0
+site	del_next_lower	normal	2	12	A	4,0	4	0	0,0,0
+site	del_next_lower	normal	2	13	G	4,0	4	0	0,0,0
+site	del_next_lower	normal	2	14	T	4,0	4	0	0,0,0
+site	del_next_lower	normal	2	15	C	4,0	4	0	0,0,0
+site	del_next_lower	flow	1	5	G	4,0	4	139	0,139
+site	del_next_lower	flow	1	6	T	4,0	4	139	0,139
+site	del_next_lower	flow	1	7	C	4,0	4	0	0,0
+site	del_next_lower	flow	1	8	A	2,2	4	0	0,0
+site	del_next_lower	flow	1	9	A	3,1	4	0	0,0
+site	del_next_lower	flow	1	10	A	4,0	4	0	0,0
+site	del_next_lower	flow	1	11	A	4,0	4	0	0,0
+site	del_next_lower	flow	1	12	A	4,0	4	0	0,0
+site	del_next_lower	flow	1	13	G	4,0	4	0	0,0
+site	del_next_lower	flow	1	14	T	4,0	4	0	0,0
+site	del_next_lower	flow	1	15	C	4,0	4	0	0,0
+site	del_next_lower	flow	2	5	G	4,0	4	12	0,12,139
+site	del_next_lower	flow	2	6	T	4,0	4	12	0,12,139
+site	del_next_lower	flow	2	7	C	4,0	4	0	0,0,0
+site	del_next_lower	flow	2	8	A	2,2	4	0	0,0,5
+site	del_next_lower	flow	2	9	A	3,1	4	0	0,0,70
+site	del_next_lower	flow	2	10	A	4,0	4	0	0,0,0
+site	del_next_lower	flow	2	11	A	4,0	4	0	0,0,0
+site	del_next_lower	flow	2	12	A	4,0	4	0	0,0,0
+site	del_next_lower	flow	2	13	G	4,0	4	0	0,0,0
+site	del_next_lower	flow	2	14	T	4,0	4	0	0,0,0
+site	del_next_lower	flow	2	15	C	4,0	4	0	0,0,0
+case	del_next_n	5	30	1	34
+read	del_next_n	ref1	0	1	2	60	30M	*	0	0	GACGTCAAAAAGTCCAGAGTACGNATGCTT	??????????????????????????????	RG:Z:rg1	os:i:2	oe:i:31
+read	del_next_n	ref2	0	1	2	60	30M	*	0	0	GACGTCAAAAAGTCCAGAGTACGNATGCTT	??????????????????????????????	RG:Z:rg1	os:i:2	oe:i:31
+read	del_next_n	n_vs_a	0	1	2	60	6M1D9M	*	0	0	GACGTCNAAAGTCCA	??????:????????	RG:Z:rg1	os:i:2	oe:i:17
+read	del_next_n	n_vs_n	0	1	20	60	5M1D7M	*	0	0	GTACGNTGCTTG	?????7??????	RG:Z:rg1	os:i:20	oe:i:32
+read	del_next_n	a_vs_n	0	1	20	60	5M1D7M	*	0	0	GTACGATGCTTG	?????7??????	RG:Z:rg1	os:i:20	oe:i:32
+site	del_next_n	normal	1	5	G	3,0	3	104	0,104
+site	del_next_n	normal	1	6	T	3,0	3	104	0,104
+site	del_next_n	normal	1	7	C	3,0	3	90	0,90
+site	del_next_n	normal	1	8	A	2,1	3	35	0,35
+site	del_next_n	normal	1	9	A	2,1	3	40	0,40
+site	del_next_n	normal	1	10	A	3,0	3	90	0,90
+site	del_next_n	normal	1	11	A	3,0	3	90	0,90
+site	del_next_n	normal	1	12	A	3,0	3	90	0,90
+site	del_next_n	normal	1	13	G	3,0	3	90	0,90
+site	del_next_n	normal	1	14	T	3,0	3	90	0,90
+site	del_next_n	normal	1	15	C	3,0	3	90	0,90
+site	del_next_n	normal	1	16	C	3,0	3	90	0,90
+site	del_next_n	normal	1	17	A	3,0	3	90	0,90
+site	del_next_n	normal	1	18	G	2,0	2	70	0,70
+site	del_next_n	normal	1	19	A	2,0	2	70	0,70
+site	del_next_n	normal	1	20	G	4,0	4	139	0,139
+site	del_next_n	normal	1	21	T	4,0	4	90	0,90
+site	del_next_n	normal	1	22	A	4,0	4	90	0,90
+site	del_next_n	normal	1	23	C	4,0	4	0	0,0
+site	del_next_n	normal	1	24	G	4,0	4	0	0,0
+site	del_next_n	normal	1	25	N	2,2	4	0	0,0
+site	del_next_n	normal	1	26	A	3,1	4	0	0,0
+site	del_next_n	normal	1	27	T	4,0	4	0	0,0
+site	del_next_n	normal	1	28	G	4,0	4	0	0,0
+site	del_next_n	normal	1	29	C	4,0	4	0	0,0
+site	del_next_n	normal	1	30	T	4,0	4	0	0,0
+site	del_next_n	normal	2	5	G	3,0	3	9	0,9,104
+site	del_next_n	normal	2	6	T	3,0	3	9	0,9,104
+site	del_next_n	normal	2	7	C	3,0	3	6	0,6,90
+site	del_next_n	normal	2	8	A	2,1	3	0	0,0,35
+site	del_next_n	normal	2	9	A	2,1	3	0	0,0,40
+site	del_next_n	normal	2	10	A	3,0	3	6	0,6,90
+site	del_next_n	normal	2	11	A	3,0	3	6	0,6,90
+site	del_next_n	normal	2	12	A	3,0	3	6	0,6,90
+site	del_next_n	normal	2	13	G	3,0	3	6	0,6,90
+site	del_next_n	normal	2	14	T	3,0	3	6	0,6,90
+site	del_next_n	normal	2	15	C	3,0	3	6	0,6,90
+site	del_next_n	normal	2	16	C	3,0	3	6	0,6,90
+site	del_next_n	normal	2	17	A	3,0	3	6	0,6,90
+site	del_next_n	normal	2	18	G	2,0	2	6	0,6,70
+site	del_next_n	normal	2	19	A	2,0	2	6	0,6,70
+site	del_next_n	normal	2	20	G	4,0	4	12	0,12,139
+site	del_next_n	normal	2	21	T	4,0	4	6	0,6,90
+site	del_next_n	normal	2	22	A	4,0	4	6	0,6,90
+site	del_next_n	normal	2	23	C	4,0	4	0	0,0,0
+site	del_next_n	normal	2	24	G	4,0	4	0	0,0,0
+site	del_next_n	normal	2	25	N	2,2	4	0	0,0,0
+site	del_next_n	normal	2	26	A	3,1	4	0	0,0,70
+site	del_next_n	normal	2	27	T	4,0	4	0	0,0,0
+site	del_next_n	normal	2	28	G	4,0	4	0	0,0,0
+site	del_next_n	normal	2	29	C	4,0	4	0	0,0,0
+site	del_next_n	normal	2	30	T	4,0	4	0	0,0,0
+site	del_next_n	flow	1	5	G	3,0	3	104	0,104
+site	del_next_n	flow	1	6	T	3,0	3	104	0,104
+site	del_next_n	flow	1	7	C	3,0	3	90	0,90
+site	del_next_n	flow	1	8	A	2,1	3	35	0,35
+site	del_next_n	flow	1	9	A	2,1	3	40	0,40
+site	del_next_n	flow	1	10	A	3,0	3	90	0,90
+site	del_next_n	flow	1	11	A	3,0	3	90	0,90
+site	del_next_n	flow	1	12	A	3,0	3	90	0,90
+site	del_next_n	flow	1	13	G	3,0	3	90	0,90
+site	del_next_n	flow	1	14	T	3,0	3	90	0,90
+site	del_next_n	flow	1	15	C	3,0	3	90	0,90
+site	del_next_n	flow	1	16	C	3,0	3	90	0,90
+site	del_next_n	flow	1	17	A	3,0	3	90	0,90
+site	del_next_n	flow	1	18	G	2,0	2	70	0,70
+site	del_next_n	flow	1	19	A	2,0	2	70	0,70
+site	del_next_n	flow	1	20	G	4,0	4	139	0,139
+site	del_next_n	flow	1	21	T	4,0	4	90	0,90
+site	del_next_n	flow	1	22	A	4,0	4	90	0,90
+site	del_next_n	flow	1	23	C	4,0	4	0	0,0
+site	del_next_n	flow	1	24	G	4,0	4	0	0,0
+site	del_next_n	flow	1	25	N	2,2	4	0	0,0
+site	del_next_n	flow	1	26	A	3,1	4	0	0,0
+site	del_next_n	flow	1	27	T	4,0	4	0	0,0
+site	del_next_n	flow	1	28	G	4,0	4	0	0,0
+site	del_next_n	flow	1	29	C	4,0	4	0	0,0
+site	del_next_n	flow	1	30	T	4,0	4	0	0,0
+site	del_next_n	flow	2	5	G	3,0	3	9	0,9,104
+site	del_next_n	flow	2	6	T	3,0	3	9	0,9,104
+site	del_next_n	flow	2	7	C	3,0	3	6	0,6,90
+site	del_next_n	flow	2	8	A	2,1	3	0	0,0,35
+site	del_next_n	flow	2	9	A	2,1	3	0	0,0,40
+site	del_next_n	flow	2	10	A	3,0	3	6	0,6,90
+site	del_next_n	flow	2	11	A	3,0	3	6	0,6,90
+site	del_next_n	flow	2	12	A	3,0	3	6	0,6,90
+site	del_next_n	flow	2	13	G	3,0	3	6	0,6,90
+site	del_next_n	flow	2	14	T	3,0	3	6	0,6,90
+site	del_next_n	flow	2	15	C	3,0	3	6	0,6,90
+site	del_next_n	flow	2	16	C	3,0	3	6	0,6,90
+site	del_next_n	flow	2	17	A	3,0	3	6	0,6,90
+site	del_next_n	flow	2	18	G	2,0	2	6	0,6,70
+site	del_next_n	flow	2	19	A	2,0	2	6	0,6,70
+site	del_next_n	flow	2	20	G	4,0	4	12	0,12,139
+site	del_next_n	flow	2	21	T	4,0	4	6	0,6,90
+site	del_next_n	flow	2	22	A	4,0	4	6	0,6,90
+site	del_next_n	flow	2	23	C	4,0	4	0	0,0,0
+site	del_next_n	flow	2	24	G	4,0	4	0	0,0,0
+site	del_next_n	flow	2	25	N	2,2	4	0	0,0,8
+site	del_next_n	flow	2	26	A	3,1	4	0	0,0,70
+site	del_next_n	flow	2	27	T	4,0	4	0	0,0,0
+site	del_next_n	flow	2	28	G	4,0	4	0	0,0,0
+site	del_next_n	flow	2	29	C	4,0	4	0	0,0,0
+site	del_next_n	flow	2	30	T	4,0	4	0	0,0,0
+case	tails_q2_9	2	17	1	20
+read	tails_q2_9	head	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	#$%&'()*????????	RG:Z:rg1	os:i:2	oe:i:17
+read	tails_q2_9	tail	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????*)('&%$#	RG:Z:rg1	os:i:2	oe:i:17
+read	tails_q2_9	head_alt	0	1	2	60	16M	*	0	0	ATGATAGCAAAGTCCA	#$%&'()*????????	RG:Z:rg1	os:i:2	oe:i:17
+read	tails_q2_9	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+site	tails_q2_9	normal	1	2	G	2,0	2	70	0,70
+site	tails_q2_9	normal	1	3	A	2,0	2	70	0,70
+site	tails_q2_9	normal	1	4	C	2,0	2	70	0,70
+site	tails_q2_9	normal	1	5	G	2,0	2	70	0,70
+site	tails_q2_9	normal	1	6	T	2,0	2	70	0,70
+site	tails_q2_9	normal	1	7	C	3,1	4	0	0,0
+site	tails_q2_9	normal	1	8	A	3,1	4	0	0,0
+site	tails_q2_9	normal	1	9	A	3,1	4	0	0,0
+site	tails_q2_9	normal	1	10	A	4,0	4	0	0,0
+site	tails_q2_9	normal	1	11	A	4,0	4	0	0,0
+site	tails_q2_9	normal	1	12	A	4,0	4	0	0,0
+site	tails_q2_9	normal	1	13	G	3,0	3	0	0,0
+site	tails_q2_9	normal	1	14	T	3,0	3	0	0,0
+site	tails_q2_9	normal	1	15	C	3,0	3	0	0,0
+site	tails_q2_9	normal	1	16	C	3,0	3	0	0,0
+site	tails_q2_9	normal	1	17	A	3,0	3	0	0,0
+site	tails_q2_9	normal	2	2	G	2,0	2	6	0,6,70
+site	tails_q2_9	normal	2	3	A	2,0	2	6	0,6,70
+site	tails_q2_9	normal	2	4	C	2,0	2	6	0,6,70
+site	tails_q2_9	normal	2	5	G	2,0	2	6	0,6,70
+site	tails_q2_9	normal	2	6	T	2,0	2	6	0,6,70
+site	tails_q2_9	normal	2	7	C	3,1	4	0	0,0,0
+site	tails_q2_9	normal	2	8	A	3,1	4	0	0,0,70
+site	tails_q2_9	normal	2	9	A	3,1	4	0	0,0,70
+site	tails_q2_9	normal	2	10	A	4,0	4	0	0,0,0
+site	tails_q2_9	normal	2	11	A	4,0	4	0	0,0,0
+site	tails_q2_9	normal	2	12	A	4,0	4	0	0,0,0
+site	tails_q2_9	normal	2	13	G	3,0	3	0	0,0,0
+site	tails_q2_9	normal	2	14	T	3,0	3	0	0,0,0
+site	tails_q2_9	normal	2	15	C	3,0	3	0	0,0,0
+site	tails_q2_9	normal	2	16	C	3,0	3	0	0,0,0
+site	tails_q2_9	normal	2	17	A	3,0	3	0	0,0,0
+site	tails_q2_9	flow	1	2	G	2,0	2	70	0,70
+site	tails_q2_9	flow	1	3	A	2,0	2	70	0,70
+site	tails_q2_9	flow	1	4	C	2,0	2	70	0,70
+site	tails_q2_9	flow	1	5	G	2,0	2	70	0,70
+site	tails_q2_9	flow	1	6	T	2,0	2	70	0,70
+site	tails_q2_9	flow	1	7	C	3,1	4	0	0,0
+site	tails_q2_9	flow	1	8	A	3,1	4	0	0,0
+site	tails_q2_9	flow	1	9	A	3,1	4	0	0,0
+site	tails_q2_9	flow	1	10	A	4,0	4	0	0,0
+site	tails_q2_9	flow	1	11	A	4,0	4	0	0,0
+site	tails_q2_9	flow	1	12	A	4,0	4	0	0,0
+site	tails_q2_9	flow	1	13	G	3,0	3	0	0,0
+site	tails_q2_9	flow	1	14	T	3,0	3	0	0,0
+site	tails_q2_9	flow	1	15	C	3,0	3	0	0,0
+site	tails_q2_9	flow	1	16	C	3,0	3	0	0,0
+site	tails_q2_9	flow	1	17	A	3,0	3	0	0,0
+site	tails_q2_9	flow	2	2	G	2,0	2	6	0,6,70
+site	tails_q2_9	flow	2	3	A	2,0	2	6	0,6,70
+site	tails_q2_9	flow	2	4	C	2,0	2	6	0,6,70
+site	tails_q2_9	flow	2	5	G	2,0	2	6	0,6,70
+site	tails_q2_9	flow	2	6	T	2,0	2	6	0,6,70
+site	tails_q2_9	flow	2	7	C	3,1	4	0	0,0,0
+site	tails_q2_9	flow	2	8	A	3,1	4	0	0,0,70
+site	tails_q2_9	flow	2	9	A	3,1	4	0	0,0,70
+site	tails_q2_9	flow	2	10	A	4,0	4	0	0,0,0
+site	tails_q2_9	flow	2	11	A	4,0	4	0	0,0,0
+site	tails_q2_9	flow	2	12	A	4,0	4	0	0,0,0
+site	tails_q2_9	flow	2	13	G	3,0	3	0	0,0,0
+site	tails_q2_9	flow	2	14	T	3,0	3	0	0,0,0
+site	tails_q2_9	flow	2	15	C	3,0	3	0	0,0,0
+site	tails_q2_9	flow	2	16	C	3,0	3	0	0,0,0
+site	tails_q2_9	flow	2	17	A	3,0	3	0	0,0,0
+case	os_inside	2	17	1	20
+read	os_inside	clipped	0	1	2	60	16M	*	0	0	AATGTCAAAAAGTAAT	????????????????	RG:Z:rg1	os:i:5	oe:i:14
+read	os_inside	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	os_inside	wide	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:1	oe:i:20
+site	os_inside	normal	1	2	G	2,1	3	35	0,35
+site	os_inside	normal	1	3	A	3,0	3	90	0,90
+site	os_inside	normal	1	4	C	2,1	3	35	0,35
+site	os_inside	normal	1	5	G	3,0	3	90	0,90
+site	os_inside	normal	1	6	T	3,0	3	90	0,90
+site	os_inside	normal	1	7	C	3,0	3	0	0,0
+site	os_inside	normal	1	8	A	3,0	3	0	0,0
+site	os_inside	normal	1	9	A	3,0	3	0	0,0
+site	os_inside	normal	1	10	A	3,0	3	0	0,0
+site	os_inside	normal	1	11	A	3,0	3	0	0,0
+site	os_inside	normal	1	12	A	3,0	3	0	0,0
+site	os_inside	normal	1	13	G	3,0	3	0	0,0
+site	os_inside	normal	1	14	T	3,0	3	0	0,0
+site	os_inside	normal	1	15	C	2,1	3	0	0,0
+site	os_inside	normal	1	16	C	2,1	3	0	0,0
+site	os_inside	normal	1	17	A	2,1	3	0	0,0
+site	os_inside	normal	2	2	G	2,1	3	0	0,0,35
+site	os_inside	normal	2	3	A	3,0	3	6	0,6,90
+site	os_inside	normal	2	4	C	2,1	3	0	0,0,35
+site	os_inside	normal	2	5	G	3,0	3	6	0,6,90
+site	os_inside	normal	2	6	T	3,0	3	6	0,6,90
+site	os_inside	normal	2	7	C	3,0	3	0	0,0,0
+site	os_inside	normal	2	8	A	3,0	3	0	0,0,0
+site	os_inside	normal	2	9	A	3,0	3	0	0,0,0
+site	os_inside	normal	2	10	A	3,0	3	0	0,0,0
+site	os_inside	normal	2	11	A	3,0	3	0	0,0,0
+site	os_inside	normal	2	12	A	3,0	3	0	0,0,0
+site	os_inside	normal	2	13	G	3,0	3	0	0,0,0
+site	os_inside	normal	2	14	T	3,0	3	0	0,0,0
+site	os_inside	normal	2	15	C	2,1	3	0	0,0,35
+site	os_inside	normal	2	16	C	2,1	3	0	0,0,35
+site	os_inside	normal	2	17	A	2,1	3	0	0,0,35
+site	os_inside	flow	1	2	G	2,0	2	70	0,70
+site	os_inside	flow	1	3	A	2,0	2	70	0,70
+site	os_inside	flow	1	4	C	2,0	2	70	0,70
+site	os_inside	flow	1	5	G	3,0	3	90	0,90
+site	os_inside	flow	1	6	T	3,0	3	90	0,90
+site	os_inside	flow	1	7	C	3,0	3	0	0,0
+site	os_inside	flow	1	8	A	3,0	3	0	0,0
+site	os_inside	flow	1	9	A	3,0	3	0	0,0
+site	os_inside	flow	1	10	A	3,0	3	0	0,0
+site	os_inside	flow	1	11	A	3,0	3	0	0,0
+site	os_inside	flow	1	12	A	3,0	3	0	0,0
+site	os_inside	flow	1	13	G	3,0	3	0	0,0
+site	os_inside	flow	1	14	T	3,0	3	0	0,0
+site	os_inside	flow	1	15	C	2,0	2	0	0,0
+site	os_inside	flow	1	16	C	2,0	2	0	0,0
+site	os_inside	flow	1	17	A	2,0	2	0	0,0
+site	os_inside	flow	2	2	G	2,0	2	6	0,6,70
+site	os_inside	flow	2	3	A	2,0	2	6	0,6,70
+site	os_inside	flow	2	4	C	2,0	2	6	0,6,70
+site	os_inside	flow	2	5	G	3,0	3	6	0,6,90
+site	os_inside	flow	2	6	T	3,0	3	6	0,6,90
+site	os_inside	flow	2	7	C	3,0	3	0	0,0,0
+site	os_inside	flow	2	8	A	3,0	3	0	0,0,0
+site	os_inside	flow	2	9	A	3,0	3	0	0,0,0
+site	os_inside	flow	2	10	A	3,0	3	0	0,0,0
+site	os_inside	flow	2	11	A	3,0	3	0	0,0,0
+site	os_inside	flow	2	12	A	3,0	3	0	0,0,0
+site	os_inside	flow	2	13	G	3,0	3	0	0,0,0
+site	os_inside	flow	2	14	T	3,0	3	0	0,0,0
+site	os_inside	flow	2	15	C	2,0	2	0	0,0,0
+site	os_inside	flow	2	16	C	2,0	2	0	0,0,0
+site	os_inside	flow	2	17	A	2,0	2	0	0,0,0
+case	os_boundaries	5	13	1	20
+read	os_boundaries	edges	0	1	2	60	16M	*	0	0	GACAACAAAACCTCCA	????????????????	RG:Z:rg1	os:i:6	oe:i:12
+read	os_boundaries	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	os_boundaries	del_at_os_minus_1	0	1	2	60	3M1D12M	*	0	0	GACTCAAAAAGTCCA	???????????????	RG:Z:rg1	os:i:6	oe:i:17
+site	os_boundaries	normal	1	5	G	1,2	3	0	0,0
+site	os_boundaries	normal	1	6	T	2,1	3	35	0,35
+site	os_boundaries	normal	1	7	C	3,0	3	0	0,0
+site	os_boundaries	normal	1	8	A	3,0	3	0	0,0
+site	os_boundaries	normal	1	9	A	3,0	3	0	0,0
+site	os_boundaries	normal	1	10	A	3,0	3	0	0,0
+site	os_boundaries	normal	1	11	A	3,0	3	0	0,0
+site	os_boundaries	normal	1	12	A	2,1	3	0	0,0
+site	os_boundaries	normal	1	13	G	2,1	3	0	0,0
+site	os_boundaries	normal	2	5	G	1,2	3	0	0,0,0
+site	os_boundaries	normal	2	6	T	2,1	3	0	0,0,35
+site	os_boundaries	normal	2	7	C	3,0	3	0	0,0,0
+site	os_boundaries	normal	2	8	A	3,0	3	0	0,0,0
+site	os_boundaries	normal	2	9	A	3,0	3	0	0,0,0
+site	os_boundaries	normal	2	10	A	3,0	3	0	0,0,0
+site	os_boundaries	normal	2	11	A	3,0	3	0	0,0,0
+site	os_boundaries	normal	2	12	A	2,1	3	0	0,0,35
+site	os_boundaries	normal	2	13	G	2,1	3	0	0,0,35
+site	os_boundaries	flow	1	5	G	1,0	1	35	0,35
+site	os_boundaries	flow	1	6	T	2,1	3	35	0,35
+site	os_boundaries	flow	1	7	C	3,0	3	0	0,0
+site	os_boundaries	flow	1	8	A	3,0	3	0	0,0
+site	os_boundaries	flow	1	9	A	3,0	3	0	0,0
+site	os_boundaries	flow	1	10	A	3,0	3	0	0,0
+site	os_boundaries	flow	1	11	A	3,0	3	0	0,0
+site	os_boundaries	flow	1	12	A	2,1	3	0	0,0
+site	os_boundaries	flow	1	13	G	2,0	2	0	0,0
+site	os_boundaries	flow	2	5	G	1,0	1	3	0,3,35
+site	os_boundaries	flow	2	6	T	2,1	3	0	0,0,35
+site	os_boundaries	flow	2	7	C	3,0	3	0	0,0,0
+site	os_boundaries	flow	2	8	A	3,0	3	0	0,0,0
+site	os_boundaries	flow	2	9	A	3,0	3	0	0,0,0
+site	os_boundaries	flow	2	10	A	3,0	3	0	0,0,0
+site	os_boundaries	flow	2	11	A	3,0	3	0	0,0,0
+site	os_boundaries	flow	2	12	A	2,1	3	0	0,0,35
+site	os_boundaries	flow	2	13	G	2,0	2	0	0,0,0
+case	os_missing	5	15	1	20
+read	os_missing	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	os_missing	untagged	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1
+site	os_missing	normal	1	5	G	2,0	2	70	0,70
+site	os_missing	normal	1	6	T	2,0	2	70	0,70
+site	os_missing	normal	1	7	C	2,0	2	0	0,0
+site	os_missing	normal	1	8	A	2,0	2	0	0,0
+site	os_missing	normal	1	9	A	2,0	2	0	0,0
+site	os_missing	normal	1	10	A	2,0	2	0	0,0
+site	os_missing	normal	1	11	A	2,0	2	0	0,0
+site	os_missing	normal	1	12	A	2,0	2	0	0,0
+site	os_missing	normal	1	13	G	2,0	2	0	0,0
+site	os_missing	normal	1	14	T	2,0	2	0	0,0
+site	os_missing	normal	1	15	C	2,0	2	0	0,0
+site	os_missing	normal	2	5	G	2,0	2	6	0,6,70
+site	os_missing	normal	2	6	T	2,0	2	6	0,6,70
+site	os_missing	normal	2	7	C	2,0	2	0	0,0,0
+site	os_missing	normal	2	8	A	2,0	2	0	0,0,0
+site	os_missing	normal	2	9	A	2,0	2	0	0,0,0
+site	os_missing	normal	2	10	A	2,0	2	0	0,0,0
+site	os_missing	normal	2	11	A	2,0	2	0	0,0,0
+site	os_missing	normal	2	12	A	2,0	2	0	0,0,0
+site	os_missing	normal	2	13	G	2,0	2	0	0,0,0
+site	os_missing	normal	2	14	T	2,0	2	0	0,0,0
+site	os_missing	normal	2	15	C	2,0	2	0	0,0,0
+exc	os_missing	flow	1	org.broadinstitute.hellbender.exceptions.GATKException: Attempt to read soft clip start that was not saved
+exc	os_missing	flow	2	org.broadinstitute.hellbender.exceptions.GATKException: Attempt to read soft clip start that was not saved
+case	os_missing_qual_skip	5	15	1	20
+read	os_missing_qual_skip	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	os_missing_qual_skip	low	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	################	RG:Z:rg1
+read	os_missing_qual_skip	low_del	0	1	2	60	6M1D9M	*	0	0	GACGTCAAAAGTCCA	###############	RG:Z:rg1
+site	os_missing_qual_skip	normal	1	5	G	1,0	1	35	0,35
+site	os_missing_qual_skip	normal	1	6	T	1,0	1	35	0,35
+site	os_missing_qual_skip	normal	1	7	C	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	8	A	1,1	2	0	0,0
+site	os_missing_qual_skip	normal	1	9	A	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	10	A	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	11	A	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	12	A	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	13	G	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	14	T	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	1	15	C	1,0	1	0	0,0
+site	os_missing_qual_skip	normal	2	5	G	1,0	1	3	0,3,35
+site	os_missing_qual_skip	normal	2	6	T	1,0	1	3	0,3,35
+site	os_missing_qual_skip	normal	2	7	C	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	8	A	1,1	2	0	0,0,0
+site	os_missing_qual_skip	normal	2	9	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	10	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	11	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	12	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	13	G	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	14	T	1,0	1	0	0,0,0
+site	os_missing_qual_skip	normal	2	15	C	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	1	5	G	1,0	1	35	0,35
+site	os_missing_qual_skip	flow	1	6	T	1,0	1	35	0,35
+site	os_missing_qual_skip	flow	1	7	C	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	8	A	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	9	A	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	10	A	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	11	A	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	12	A	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	13	G	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	14	T	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	1	15	C	1,0	1	0	0,0
+site	os_missing_qual_skip	flow	2	5	G	1,0	1	3	0,3,35
+site	os_missing_qual_skip	flow	2	6	T	1,0	1	3	0,3,35
+site	os_missing_qual_skip	flow	2	7	C	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	8	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	9	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	10	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	11	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	12	A	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	13	G	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	14	T	1,0	1	0	0,0,0
+site	os_missing_qual_skip	flow	2	15	C	1,0	1	0	0,0,0
+case	oe_missing_after_start_skip	2	17	1	20
+read	oe_missing_after_start_skip	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	oe_missing_after_start_skip	os_only	0	1	2	60	10M	*	0	0	GACGTCAAAA	??????????	RG:Z:rg1	os:i:30
+site	oe_missing_after_start_skip	normal	1	2	G	2,0	2	45	0,45
+site	oe_missing_after_start_skip	normal	1	3	A	2,0	2	45	0,45
+site	oe_missing_after_start_skip	normal	1	4	C	2,0	2	45	0,45
+site	oe_missing_after_start_skip	normal	1	5	G	2,0	2	45	0,45
+site	oe_missing_after_start_skip	normal	1	6	T	2,0	2	45	0,45
+site	oe_missing_after_start_skip	normal	1	7	C	2,0	2	0	0,0
+site	oe_missing_after_start_skip	normal	1	8	A	2,0	2	0	0,0
+site	oe_missing_after_start_skip	normal	1	9	A	2,0	2	0	0,0
+site	oe_missing_after_start_skip	normal	1	10	A	2,0	2	0	0,0
+site	oe_missing_after_start_skip	normal	1	11	A	2,0	2	0	0,0
+site	oe_missing_after_start_skip	normal	1	12	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	normal	1	13	G	1,0	1	0	0,0
+site	oe_missing_after_start_skip	normal	1	14	T	1,0	1	0	0,0
+site	oe_missing_after_start_skip	normal	1	15	C	1,0	1	0	0,0
+site	oe_missing_after_start_skip	normal	1	16	C	1,0	1	0	0,0
+site	oe_missing_after_start_skip	normal	1	17	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	normal	2	2	G	2,0	2	3	0,3,45
+site	oe_missing_after_start_skip	normal	2	3	A	2,0	2	3	0,3,45
+site	oe_missing_after_start_skip	normal	2	4	C	2,0	2	3	0,3,45
+site	oe_missing_after_start_skip	normal	2	5	G	2,0	2	3	0,3,45
+site	oe_missing_after_start_skip	normal	2	6	T	2,0	2	3	0,3,45
+site	oe_missing_after_start_skip	normal	2	7	C	2,0	2	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	8	A	2,0	2	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	9	A	2,0	2	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	10	A	2,0	2	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	11	A	2,0	2	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	12	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	13	G	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	14	T	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	15	C	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	16	C	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	normal	2	17	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	1	2	G	1,0	1	35	0,35
+site	oe_missing_after_start_skip	flow	1	3	A	1,0	1	35	0,35
+site	oe_missing_after_start_skip	flow	1	4	C	1,0	1	35	0,35
+site	oe_missing_after_start_skip	flow	1	5	G	1,0	1	35	0,35
+site	oe_missing_after_start_skip	flow	1	6	T	1,0	1	35	0,35
+site	oe_missing_after_start_skip	flow	1	7	C	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	8	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	9	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	10	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	11	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	12	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	13	G	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	14	T	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	15	C	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	16	C	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	1	17	A	1,0	1	0	0,0
+site	oe_missing_after_start_skip	flow	2	2	G	1,0	1	3	0,3,35
+site	oe_missing_after_start_skip	flow	2	3	A	1,0	1	3	0,3,35
+site	oe_missing_after_start_skip	flow	2	4	C	1,0	1	3	0,3,35
+site	oe_missing_after_start_skip	flow	2	5	G	1,0	1	3	0,3,35
+site	oe_missing_after_start_skip	flow	2	6	T	1,0	1	3	0,3,35
+site	oe_missing_after_start_skip	flow	2	7	C	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	8	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	9	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	10	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	11	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	12	A	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	13	G	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	14	T	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	15	C	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	16	C	1,0	1	0	0,0,0
+site	oe_missing_after_start_skip	flow	2	17	A	1,0	1	0	0,0,0
+case	oe_missing	2	17	1	20
+read	oe_missing	plain	0	1	2	60	16M	*	0	0	GACGTCAAAAAGTCCA	????????????????	RG:Z:rg1	os:i:2	oe:i:17
+read	oe_missing	os_only	0	1	2	60	10M	*	0	0	GACGTCAAAA	??????????	RG:Z:rg1	os:i:5
+site	oe_missing	normal	1	2	G	2,0	2	45	0,45
+site	oe_missing	normal	1	3	A	2,0	2	45	0,45
+site	oe_missing	normal	1	4	C	2,0	2	45	0,45
+site	oe_missing	normal	1	5	G	2,0	2	45	0,45
+site	oe_missing	normal	1	6	T	2,0	2	45	0,45
+site	oe_missing	normal	1	7	C	2,0	2	0	0,0
+site	oe_missing	normal	1	8	A	2,0	2	0	0,0
+site	oe_missing	normal	1	9	A	2,0	2	0	0,0
+site	oe_missing	normal	1	10	A	2,0	2	0	0,0
+site	oe_missing	normal	1	11	A	2,0	2	0	0,0
+site	oe_missing	normal	1	12	A	1,0	1	0	0,0
+site	oe_missing	normal	1	13	G	1,0	1	0	0,0
+site	oe_missing	normal	1	14	T	1,0	1	0	0,0
+site	oe_missing	normal	1	15	C	1,0	1	0	0,0
+site	oe_missing	normal	1	16	C	1,0	1	0	0,0
+site	oe_missing	normal	1	17	A	1,0	1	0	0,0
+site	oe_missing	normal	2	2	G	2,0	2	3	0,3,45
+site	oe_missing	normal	2	3	A	2,0	2	3	0,3,45
+site	oe_missing	normal	2	4	C	2,0	2	3	0,3,45
+site	oe_missing	normal	2	5	G	2,0	2	3	0,3,45
+site	oe_missing	normal	2	6	T	2,0	2	3	0,3,45
+site	oe_missing	normal	2	7	C	2,0	2	0	0,0,0
+site	oe_missing	normal	2	8	A	2,0	2	0	0,0,0
+site	oe_missing	normal	2	9	A	2,0	2	0	0,0,0
+site	oe_missing	normal	2	10	A	2,0	2	0	0,0,0
+site	oe_missing	normal	2	11	A	2,0	2	0	0,0,0
+site	oe_missing	normal	2	12	A	1,0	1	0	0,0,0
+site	oe_missing	normal	2	13	G	1,0	1	0	0,0,0
+site	oe_missing	normal	2	14	T	1,0	1	0	0,0,0
+site	oe_missing	normal	2	15	C	1,0	1	0	0,0,0
+site	oe_missing	normal	2	16	C	1,0	1	0	0,0,0
+site	oe_missing	normal	2	17	A	1,0	1	0	0,0,0
+exc	oe_missing	flow	1	org.broadinstitute.hellbender.exceptions.GATKException: Attempt to read soft clip end that was not saved
+exc	oe_missing	flow	2	org.broadinstitute.hellbender.exceptions.GATKException: Attempt to read soft clip end that was not saved
