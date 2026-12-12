@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 
 use noodles::core::Position;
 use noodles::csi::BinningIndex;
-use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::record_buf::data::field::Value as ValueBuf;
 use noodles::sam::alignment::record_buf::Data;
 use noodles::{bam, bgzf, cram, csi, fasta, sam};
@@ -758,7 +757,7 @@ fn read_cram_container(
             &external,
         )?;
         for record in records.iter() {
-            writer.write_alignment_record(header, &record)?;
+            rgatk_common::cram_record::write_as_bam(&mut writer, header, &record)?;
         }
     }
     let bytes = writer.into_inner();
@@ -1058,6 +1057,7 @@ mod tests {
 
     /// A BAM record block (no `block_size`) with `flags`, `quals` (raw), mate on contig 0 at 500.
     fn bam_record(flags: u16, quals: &[u8]) -> Vec<u8> {
+        use noodles::sam::alignment::io::Write as _;
         use noodles::sam::alignment::record::cigar::Op;
         use noodles::sam::alignment::record::{Flags, MappingQuality};
         use noodles::sam::alignment::RecordBuf;

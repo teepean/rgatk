@@ -4,7 +4,6 @@
 //! docs/superpowers/results/2026-12-markdup-cram.md ("CRAM decode/encode facts"); rows whose
 //! action is "None" (read names, attached mates' TLEN, missing SEQ, MD/NM, multi-ref slices,
 //! CRAM 3.1) need no code here.
-use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram, sam};
 
@@ -51,7 +50,7 @@ pub fn encode_as_htsjdk_bam(
 ) -> Result<(), MarkDupError> {
     dst.clear();
     let mut writer = bam::io::Writer::from(std::mem::take(dst));
-    let written = writer.write_alignment_record(header, record);
+    let written = rgatk_common::cram_record::write_as_bam(&mut writer, header, record);
     *dst = writer.into_inner();
     written.map_err(|e| {
         let name = record

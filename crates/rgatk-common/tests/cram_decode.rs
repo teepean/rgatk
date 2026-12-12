@@ -6,10 +6,10 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::record::cigar::op::Kind;
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram, sam};
+use rgatk_common::cram_record::write_as_bam;
 use rgatk_common::reference;
 
 fn root() -> PathBuf {
@@ -112,6 +112,11 @@ fn decode_cram(name: &str, reference: &str) -> Vec<DecodedRead> {
 
 /// `decode_cram` of the CRAM at `cram` with the reference at `reference`.
 fn decode_cram_at(cram: &Path, reference: &Path) -> Vec<DecodedRead> {
+    bam_records(&decode_cram_to_bam(cram, reference)[..])
+}
+
+/// The BAM file `write_as_bam` makes of the CRAM at `cram`.
+fn decode_cram_to_bam(cram: &Path, reference: &Path) -> Vec<u8> {
     let reference = reference::open(reference).unwrap();
     let repository = reference.new_repository().unwrap();
     let mut reader = cram::io::Reader::new(File::open(cram).unwrap());
@@ -134,12 +139,11 @@ fn decode_cram_at(cram: &Path, reference: &Path) -> Vec<DecodedRead> {
                 )
                 .unwrap();
             for record in records.iter() {
-                writer.write_alignment_record(&header, &record).unwrap();
+                write_as_bam(&mut writer, &header, &record).unwrap();
             }
         }
     }
-    let bytes = writer.into_inner().finish().unwrap();
-    bam_records(&bytes[..])
+    writer.into_inner().finish().unwrap()
 }
 
 /// (name, SEQ) of the records of the CRAM at `cram`, decoded with the reference at `reference`
@@ -253,4 +257,41 @@ fn span_zero_slices_are_read() {
         .map(|r| r.name)
         .collect();
     assert_eq!(names, ["z0H", "z0I", "z0D", "z0M", "z0P"]);
+}
+
+/// Lower-case `H` values (samtools keeps them as written) decode as htsjdk reads them: the hex
+/// digits of either case (hts-corpus B5). The BAM carries them upper-cased.
+#[test]
+fn lower_case_hex_tags_decode() {
+    use noodles::sam::alignment::record::data::field::Value;
+    let bytes = decode_cram_to_bam(&input("hex_lower.cram"), &fixture("ref.fa"));
+    let mut reader = bam::io::Reader::new(&bytes[..]);
+    reader.read_header().unwrap();
+    let mut seen = 0;
+    for result in reader.records() {
+        let record = result.unwrap();
+        let name = String::from_utf8_lossy(record.name().unwrap().as_ref()).into_owned();
+        let n: usize = match name.strip_prefix('s').map(str::parse) {
+            Some(Ok(n)) => n,
+            _ => continue,
+        };
+        let want = match n {
+            1..=10 => Some(("XH", "DEAD00BEEF")),
+            11..=20 => Some(("XU", "CAFE")),
+            21 => Some(("XM", "AB0F")),
+            _ => None,
+        };
+        let Some((tag, value)) = want else { continue };
+        let data = record.data();
+        match data
+            .get(&[tag.as_bytes()[0], tag.as_bytes()[1]])
+            .unwrap()
+            .unwrap()
+        {
+            Value::Hex(h) => assert_eq!(h.as_ref() as &[u8], value.as_bytes(), "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 21);
 }

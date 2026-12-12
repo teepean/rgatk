@@ -50,7 +50,7 @@ fn root() -> PathBuf {
 /// generator swapped in per region) at commit c4aaed4: the records written, then the run
 /// generator's seed and the bits of its next `nextGaussian` after the last region. The
 /// `lookahead.p2` row comes from Task 3's code (that case was added then, not at c4aaed4).
-const PLAN4_STATES: [(&str, usize, i64, u64); 54] = [
+const PLAN4_STATES: [(&str, usize, i64, u64); 55] = [
     ("deep_qd.p1", 6, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("deep_qd.p2", 7, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("spandel.p1", 1, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
@@ -114,6 +114,8 @@ const PLAN4_STATES: [(&str, usize, i64, u64); 54] = [
     ("past_end.cram", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
     ("zero_span.p2", 19, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
     ("zero_span.cram30", 19, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    // synthetic.sam with lower-case H tags (hts-corpus B5): synthetic.p2's records and generator.
+    ("hex_lower.cram", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
 ];
 
 struct Case {
