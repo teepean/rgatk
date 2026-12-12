@@ -21,7 +21,7 @@ use rgatk_hc::run_haplotype_caller;
 #[test]
 fn gvcf_matches_gatk_goldens() {
     let cases = gvcf_cases();
-    // 88 `ok` cases (32 without calls, 6 with `*` alleles), 6 `fail:` cases (malformed bands, a
+    // 89 `ok` cases (32 without calls, 6 with `*` alleles), 6 `fail:` cases (malformed bands, a
     // reads contig the reference lacks; no output file is left behind)
     assert_eq!(cases.len(), 95, "gvcf_cases.tsv");
     let dir = tempfile::tempdir().unwrap();
