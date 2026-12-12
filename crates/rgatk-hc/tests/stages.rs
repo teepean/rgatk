@@ -50,7 +50,7 @@ fn root() -> PathBuf {
 /// generator swapped in per region) at commit c4aaed4: the records written, then the run
 /// generator's seed and the bits of its next `nextGaussian` after the last region. The
 /// `lookahead.p2` row comes from Task 3's code (that case was added then, not at c4aaed4).
-const PLAN4_STATES: [(&str, usize, i64, u64); 50] = [
+const PLAN4_STATES: [(&str, usize, i64, u64); 54] = [
     ("deep_qd.p1", 6, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("deep_qd.p2", 7, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("spandel.p1", 1, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
@@ -107,6 +107,13 @@ const PLAN4_STATES: [(&str, usize, i64, u64); 50] = [
     // (hts-corpus B7, B8): synthetic.p2's records and generator.
     ("cigar_b.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
     ("mate_neg.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    // synthetic.sam plus reads past chr2's end (hts-corpus B4): synthetic.p2's records and
+    // generator. zero_span (B6), synthetic.sam's chr1 reads plus zero-length chr2 reads:
+    // synthetic.p2's chr1 records and its generator (from this task's code).
+    ("past_end.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("past_end.cram", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("zero_span.p2", 19, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("zero_span.cram30", 19, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
 ];
 
 struct Case {
@@ -158,10 +165,12 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
-/// The reads file of `case` in `inputs` (kind `bam-raw`: `<fixture>.raw.bam`).
+/// The reads file of `case` in `inputs` (kind `bam-raw`: `<fixture>.raw.bam`, kind `cram30`:
+/// `<fixture>.cram30.cram`).
 fn input_path(inputs: &Path, case: &Case) -> PathBuf {
     match case.input.as_str() {
         "bam-raw" => inputs.join(format!("{}.raw.bam", case.fixture)),
+        "cram30" => inputs.join(format!("{}.cram30.cram", case.fixture)),
         kind => inputs.join(format!("{}.{kind}", case.fixture)),
     }
 }

@@ -58,7 +58,8 @@ impl<'r, 'c: 'r> Sequence<'r, 'c> {
 
                 let start = reference_position;
                 let end = start + match_len;
-                dst.extend(&reference_sequence[start..end]);
+                // rgatk: `N` past the end of the reference sequence (was `&reference_sequence[start..end]`).
+                extend_reference_bases(dst, reference_sequence, start, end);
 
                 reference_position += match_len;
                 read_position += match_len;
@@ -79,7 +80,12 @@ impl<'r, 'c: 'r> Sequence<'r, 'c> {
                     let reference_sequence =
                         self.reference_sequence.expect("missing reference sequence");
 
-                    let raw_reference_base = reference_sequence[reference_position];
+                    // rgatk: `N` past the end of the reference sequence (htsjdk
+                    // CRAMRecordReadFeatures.java:424; was `reference_sequence[reference_position]`).
+                    let raw_reference_base = reference_sequence
+                        .get(reference_position)
+                        .copied()
+                        .unwrap_or(b'N');
                     let reference_base = Base::try_from(raw_reference_base).unwrap_or(Base::N);
 
                     let read_base = self.substitution_matrix.get(reference_base, *code);
@@ -117,11 +123,24 @@ impl<'r, 'c: 'r> Sequence<'r, 'c> {
             let start = reference_position;
             let len = self.read_length - read_position + 1;
             let end = start + len;
-            dst.extend(&reference_sequence[start..end]);
+            // rgatk: `N` past the end of the reference sequence (was `&reference_sequence[start..end]`).
+            extend_reference_bases(dst, reference_sequence, start, end);
         } else if self.reference_sequence.is_none() && read_position != self.read_length + 1 {
             panic!("missing reference sequence");
         }
     }
+}
+
+// rgatk: the 0-based reference bases `start..end`, with `N` for each position past the end of the
+// reference sequence, as htsjdk reads them (CRAMRecordReadFeatures.java:397-403, :419, :466-471;
+// SequenceUtil.toBamReadBasesInPlace maps the unset bytes to `N`). The same rule as
+// `iter::ReferenceSequence::slice`, so `clone_into_vec` gives the bytes `iter()` gives.
+fn extend_reference_bases(dst: &mut Vec<u8>, reference_sequence: &[u8], start: usize, end: usize) {
+    let in_start = start.min(reference_sequence.len());
+    let in_end = end.min(reference_sequence.len()).max(in_start);
+    dst.extend(&reference_sequence[in_start..in_end]);
+    let missing = end.saturating_sub(start) - (in_end - in_start);
+    dst.resize(dst.len() + missing, b'N');
 }
 
 impl sam::alignment::record::Sequence for Sequence<'_, '_> {
@@ -230,5 +249,41 @@ mod tests {
         let mut actual = Vec::new();
         sequence.clone_into_vec(&mut actual);
         assert_eq!(actual, b"CACATGATT");
+    }
+
+    // rgatk
+    #[test]
+    fn test_clone_into_vec_past_the_end_of_the_reference_sequence() {
+        use sam::alignment::record::Sequence as _;
+
+        let reference_sequence = b"ACGTACGT";
+        let substitution_matrix = SubstitutionMatrix::default();
+
+        let features = [
+            Feature::Deletion {
+                position: const { Position::new(3).unwrap() },
+                len: 2,
+            },
+            Feature::Substitution {
+                position: const { Position::new(4).unwrap() },
+                code: 0b00,
+            },
+        ];
+
+        for (features, read_length) in [(&[][..], 6), (&features[..], 5)] {
+            let sequence = Sequence::new(
+                Some(reference_sequence),
+                &substitution_matrix,
+                features,
+                const { Position::new(5).unwrap() },
+                read_length,
+            );
+
+            let mut actual = Vec::new();
+            sequence.clone_into_vec(&mut actual);
+            assert_eq!(actual, sequence.iter().collect::<Vec<_>>());
+            assert_eq!(actual.len(), read_length);
+            assert_eq!(actual.last(), Some(&b'N'));
+        }
     }
 }

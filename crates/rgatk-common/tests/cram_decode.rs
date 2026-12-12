@@ -1,0 +1,189 @@
+//! noodles-cram as rgatk vendors and patches it (vendor/noodles-cram/RGATK-PATCHES.md): reads
+//! that run past their contig's end decode with `N` for the missing reference bases, as htsjdk
+//! reads them (hts-corpus B4), and containers and slices of span 0 are read (B6). Inputs are the
+//! HaplotypeCaller VCF-case inputs built by scripts/oracle/make-hc-vcf-cases.sh.
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use noodles::sam::alignment::io::Write as _;
+use noodles::sam::alignment::record::cigar::op::Kind;
+use noodles::sam::alignment::Record as _;
+use noodles::{bam, cram, sam};
+use rgatk_common::reference;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn input(name: &str) -> PathBuf {
+    root().join("tests/golden/hc/inputs").join(name)
+}
+
+fn fixture(name: &str) -> PathBuf {
+    root().join("tests/fixtures/hc").join(name)
+}
+
+/// A record as BAM carries it.
+#[derive(Debug, PartialEq)]
+struct DecodedRead {
+    name: String,
+    ref_id: i64,
+    flags: u16,
+    pos: usize,
+    end: usize,
+    cigar: String,
+    seq: String,
+    qual: Vec<u8>,
+}
+
+/// The SAM character of a CIGAR operation kind.
+fn kind_char(kind: Kind) -> char {
+    match kind {
+        Kind::Match => 'M',
+        Kind::Insertion => 'I',
+        Kind::Deletion => 'D',
+        Kind::Skip => 'N',
+        Kind::SoftClip => 'S',
+        Kind::HardClip => 'H',
+        Kind::Pad => 'P',
+        Kind::SequenceMatch => '=',
+        Kind::SequenceMismatch => 'X',
+    }
+}
+
+/// The records of a BAM stream.
+fn bam_records<R: io::Read>(inner: R) -> Vec<DecodedRead> {
+    let mut reader = bam::io::Reader::new(inner);
+    reader.read_header().unwrap();
+    reader
+        .records()
+        .map(|result| {
+            let record = result.unwrap();
+            let cigar = record
+                .cigar()
+                .iter()
+                .map(|op| {
+                    let op = op.unwrap();
+                    format!("{}{}", op.len(), kind_char(op.kind()))
+                })
+                .collect::<String>();
+            let end = record
+                .alignment_end()
+                .transpose()
+                .unwrap()
+                .map_or(0, usize::from);
+            DecodedRead {
+                name: record
+                    .name()
+                    .map(|n| String::from_utf8_lossy(n).into_owned())
+                    .unwrap_or_default(),
+                ref_id: record
+                    .reference_sequence_id()
+                    .transpose()
+                    .unwrap()
+                    .map_or(-1, |id| id as i64),
+                flags: u16::from(record.flags()),
+                pos: record
+                    .alignment_start()
+                    .transpose()
+                    .unwrap()
+                    .map_or(0, usize::from),
+                end,
+                cigar: if cigar.is_empty() {
+                    "*".to_string()
+                } else {
+                    cigar
+                },
+                seq: String::from_utf8(record.sequence().iter().collect()).unwrap(),
+                qual: record.quality_scores().as_ref().to_vec(),
+            }
+        })
+        .collect()
+}
+
+/// The records of the CRAM `name` (in the inputs directory), decoded with the reference
+/// `reference` (in the fixtures directory) slice by slice and BAM-encoded by noodles from each
+/// `cram::Record`, as HaplotypeCaller (`rgatk_hc::reads`) and MarkDuplicates
+/// (`rgatk_markdup::input`) read CRAM.
+fn decode_cram(name: &str, reference: &str) -> Vec<DecodedRead> {
+    let reference = reference::open(&fixture(reference)).unwrap();
+    let repository = reference.new_repository().unwrap();
+    let mut reader = cram::io::Reader::new(File::open(input(name)).unwrap());
+    let header: sam::Header = reader.read_header().unwrap();
+    let mut writer = bam::io::Writer::new(Vec::new());
+    writer.write_header(&header).unwrap();
+    let mut container = cram::io::reader::Container::default();
+    while reader.read_container(&mut container).unwrap() != 0 {
+        let compression_header = container.compression_header().unwrap();
+        for slice in container.slices() {
+            let slice = slice.unwrap();
+            let (core, external) = slice.decode_blocks().unwrap();
+            let records = slice
+                .records(
+                    repository.clone(),
+                    &header,
+                    &compression_header,
+                    &core,
+                    &external,
+                )
+                .unwrap();
+            for record in records.iter() {
+                writer.write_alignment_record(&header, &record).unwrap();
+            }
+        }
+    }
+    let bytes = writer.into_inner().finish().unwrap();
+    bam_records(&bytes[..])
+}
+
+/// The records of the BAM `name` (in the inputs directory).
+fn read_bam(name: &str) -> Vec<DecodedRead> {
+    bam_records(File::open(input(name)).unwrap())
+}
+
+/// The reference sequence context of every slice of the CRAM `name`: (reference sequence id,
+/// alignment span) of each single-reference slice.
+fn slice_contexts(name: &str) -> Vec<(usize, usize)> {
+    let mut reader = cram::io::Reader::new(File::open(input(name)).unwrap());
+    reader.read_header().unwrap();
+    let mut container = cram::io::reader::Container::default();
+    let mut contexts = Vec::new();
+    while reader.read_container(&mut container).unwrap() != 0 {
+        for slice in container.slices() {
+            let slice = slice.unwrap();
+            if let cram::container::ReferenceSequenceContext::Some(context) =
+                slice.header().reference_sequence_context()
+            {
+                contexts.push((context.reference_sequence_id(), context.alignment_span()));
+            }
+        }
+    }
+    contexts
+}
+
+#[test]
+fn reads_past_the_contig_end_decode_as_from_bam() {
+    let (cram, bam) = (
+        decode_cram("past_end.cram", "ref.fa"),
+        read_bam("past_end.bam"),
+    );
+    assert_eq!(cram.len(), bam.len());
+    for (c, b) in cram.iter().zip(&bam) {
+        assert_eq!((&c.name, &c.cigar, &c.seq), (&b.name, &b.cigar, &b.seq));
+    }
+    assert!(cram.iter().any(|r| r.name == "pe12" && r.end > 1500));
+}
+
+#[test]
+fn span_zero_slices_are_read() {
+    assert!(slice_contexts("zero_span.cram30.cram")
+        .iter()
+        .any(|&(id, span)| id == 1 && span == 0));
+    let names: Vec<_> = decode_cram("zero_span.cram30.cram", "ref.fa")
+        .into_iter()
+        .filter(|r| r.ref_id == 1)
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, ["z0H", "z0I", "z0D", "z0M", "z0P"]);
+}

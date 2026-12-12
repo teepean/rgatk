@@ -26,6 +26,10 @@
 # Oracle logs: data/golden-logs/cases/<fixture>.<case>.log (git-ignored).
 # With no arguments cases/ and inputs/ are emptied first; with arguments the named cases' old
 # outputs are removed before regeneration.
+# FIXTURES="<fixture> ..." (environment) restricts the run to those fixtures: `*` rows run for
+# them only, rows naming another fixture are skipped, and only their files are removed first
+# (inputs/<fixture>.*, so the CRAM inputs are rebuilt from the current sorted BAM, and
+# cases/<fixture>.<case>.* of the selected cases) instead of the whole of cases/ and inputs/.
 set -uo pipefail
 # htsjdk rewrites @RG DT in the JVM's default time zone (as make-markdup-golden.sh).
 export TZ=America/St_Johns
@@ -54,10 +58,28 @@ selected() { # case -> 0 if it is to be regenerated
 }
 
 WANT=("$@")
-if [ "${#WANT[@]}" -eq 0 ]; then
+# shellcheck disable=SC2206
+ONLY=(${FIXTURES:-})
+only_fixture() { # fixture -> 0 if FIXTURES is unset or names it
+  [ "${#ONLY[@]}" -eq 0 ] && return 0
+  local f
+  for f in "${ONLY[@]}"; do [ "$f" = "$1" ] && return 0; done
+  return 1
+}
+if [ "${#ONLY[@]}" -gt 0 ]; then
+  for fx in "${ONLY[@]}"; do
+    [ -f "$FIX/$fx.sam" ] || { echo "FIXTURES: no fixture $FIX/$fx.sam" >&2; exit 1; }
+    rm -f "${INPUTS:?}/${fx:?}".*
+    if [ "${#WANT[@]}" -eq 0 ]; then
+      rm -f "${CASES:?}/${fx:?}".*
+    else
+      for c in "${WANT[@]}"; do rm -f "${CASES:?}/${fx:?}.${c:?}".*; done
+    fi
+  done
+elif [ "${#WANT[@]}" -eq 0 ]; then
   find "$CASES" "$INPUTS" -type f -delete
 else
-  for c in "${WANT[@]}"; do rm -f "$CASES"/*."$c".*; done
+  for c in "${WANT[@]}"; do rm -f "${CASES:?}"/*."${c:?}".*; done
 fi
 
 input_for() { # fixture input-kind -> input path (built if needed), or empty with a message
@@ -86,8 +108,8 @@ input_for() { # fixture input-kind -> input path (built if needed), or empty wit
         samtools view -C -T "$REF" --no-PG "${opts[@]}" -o "$out.tmp" "$GOLD/$fx.sorted.bam" &&
           samtools view -H --no-PG "$out.tmp" | sed $'s/\tUR:[^\t]*//' >"$out.hdr" &&
           samtools reheader --no-PG "$out.hdr" "$out.tmp" >"$out" ||
-          { echo "CRAM conversion failed: $fx $kind" >&2; rm -f "$out" "$out.tmp" "$out.hdr"; return 1; }
-        rm -f "$out.tmp" "$out.hdr"
+          { echo "CRAM conversion failed: $fx $kind" >&2; rm -f "${out:?}" "${out:?}.tmp" "${out:?}.hdr"; return 1; }
+        rm -f "${out:?}.tmp" "${out:?}.hdr"
       fi
       echo "$out"
       ;;
@@ -101,10 +123,10 @@ input_for() { # fixture input-kind -> input path (built if needed), or empty wit
           "$ROOT/scripts/oracle/gatk" PrintReads -R "$rd/ref.fa" -I "$GOLD/$fx.sorted.bam" \
             -O "$out" --disable-tool-default-read-filters true \
             --add-output-sam-program-record false >"$LOGS/$fx.gatk-cram.log" 2>&1 </dev/null ||
-          { echo "GATK CRAM conversion failed: $fx" >&2; rm -f "$out"; rm -rf "${rd:?}"; return 1; }
+          { echo "GATK CRAM conversion failed: $fx" >&2; rm -f "${out:?}"; rm -rf "${rd:?}"; return 1; }
         rm -rf "${rd:?}"
         # GATK writes no index we want to commit.
-        rm -f "$out.crai" "$out.bai"
+        rm -f "${out:?}.crai" "${out:?}.bai"
       fi
       echo "$out"
       ;;
@@ -119,12 +141,16 @@ while IFS=$'\t' read -r name fixture input output inv expect args; do
   case "$name" in '#'*) continue ;; esac
   selected "$name" || continue
   found=1
+  fixtures=()
   if [ "$fixture" = '*' ]; then
-    fixtures=()
-    for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done
-  else
+    for f in "$FIX"/*.sam; do
+      f="$(basename "$f" .sam)"
+      only_fixture "$f" && fixtures+=("$f")
+    done
+  elif only_fixture "$fixture"; then
     fixtures=("$fixture")
   fi
+  [ "${#fixtures[@]}" -eq 0 ] && continue
   case "$expect" in
     oracle) ;;
     reject | same:*)
@@ -168,8 +194,8 @@ while IFS=$'\t' read -r name fixture input output inv expect args; do
     for t in "${rest[@]+"${rest[@]}"}"; do cmd+=("${t//\{IN\}/$in}"); done
     "${cmd[@]}" >"$LOGS/$fx.$name.log" 2>&1 </dev/null
     rc=$?
-    rm -rf "$tmp"
-    if [ "$rc" -ne 0 ]; then rm -f "$stem".*; fi
+    rm -rf "${tmp:?}"
+    if [ "$rc" -ne 0 ]; then rm -f "${stem:?}".*; fi
     echo "$rc" >"$stem.exit"
     echo "$fx.$name exit=$rc"
   done

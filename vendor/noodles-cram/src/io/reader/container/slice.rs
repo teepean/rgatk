@@ -2,7 +2,7 @@ mod header;
 pub mod reader;
 mod records;
 
-use std::{borrow::Cow, io, iter, sync::Arc};
+use std::{borrow::Cow, cmp, io, iter, sync::Arc};
 
 use noodles_core::Position;
 use noodles_fasta as fasta;
@@ -35,7 +35,10 @@ pub struct Slice<'c> {
 }
 
 impl<'c> Slice<'c> {
-    pub(crate) fn header(&self) -> &Header {
+    /// Returns the slice header.
+    // rgatk: public (was `pub(crate)`), so rgatk's tests can read a slice's reference sequence
+    // context.
+    pub fn header(&self) -> &Header {
         &self.header
     }
 
@@ -512,12 +515,29 @@ fn get_slice_reference_sequence<'c>(
             .transpose()?
             .expect("invalid slice reference sequence name");
 
+        // rgatk: a slice starting past the end of its reference sequence fails as in htsjdk
+        // (CRAMReferenceRegion.java:166-170), before and independent of the MD5.
+        let bases: &[u8] = (*sequence).as_ref();
+        let start0 = usize::from(context.alignment_start()) - 1;
+
+        if start0 >= bases.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Requested start {start0} is beyond the sequence length {reference_sequence_name}"
+                ),
+            ));
+        }
+
         // § 8.5 "Slice header block" (2024-09-04): "MD5sums should not be validated if the stored
         // checksum is all-zero."
         if let Some(expected_md5) = slice_header.reference_md5() {
-            let interval = context.alignment_start()..=context.alignment_end();
-            let subsequence = &sequence[interval];
-            validate_sequence(subsequence, expected_md5)?;
+            // rgatk: the MD5 covers the slice's span clipped to the end of the reference sequence,
+            // as in htsjdk (Slice.java:694-703), so a slice running past the end validates and a
+            // span-0 slice hashes nothing (was `&sequence[alignment_start..=alignment_end]`, which
+            // panics past the end).
+            let end = cmp::min(start0 + context.alignment_span(), bases.len());
+            validate_sequence(&bases[start0..end], expected_md5)?;
         }
 
         Ok(Some(ReferenceSequence::External { sequence }))

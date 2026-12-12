@@ -28,7 +28,7 @@ fi
 
 if [ $# -gt 0 ]; then
   fixtures=("$@")
-  for fx in "${fixtures[@]}"; do rm -f "$GOLD/$fx".*; done
+  for fx in "${fixtures[@]}"; do rm -f "${GOLD:?}/${fx:?}".*; done
 else
   fixtures=()
   for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done

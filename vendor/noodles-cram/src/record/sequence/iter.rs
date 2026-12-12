@@ -19,17 +19,66 @@ impl<'c> ReferenceSequence<'c> {
         Self(src)
     }
 
+    // rgatk: a position past the end of the reference sequence reads as `N`, as in htsjdk
+    // (CRAMRecordReadFeatures.java:419, :424, `getByteOrDefault`), instead of panicking.
     fn at(&self, position: Position) -> u8 {
         let i = usize::from(position) - 1;
-        self.0[i]
+        self.0.get(i).copied().unwrap_or(b'N')
     }
 
-    fn slice(&self, range: Range<Position>) -> &'c [u8] {
+    // rgatk: the part of `range` within the reference sequence, then `N` for each position past
+    // its end (htsjdk: CRAMRecordReadFeatures.java:397-403, :419, :466-471 with
+    // SequenceUtil.toBamReadBasesInPlace mapping the unset bytes to `N`).
+    fn slice(&self, range: Range<Position>) -> RefBases<'c> {
         let start = usize::from(range.start) - 1;
         let end = usize::from(range.end) - 1;
-        &self.0[start..end]
+        let len = end.saturating_sub(start);
+        let in_start = start.min(self.0.len());
+        let in_end = end.min(self.0.len()).max(in_start);
+        RefBases {
+            bases: self.0[in_start..in_end].iter(),
+            missing: len - (in_end - in_start),
+        }
     }
 }
+
+// rgatk: reference bases of a range, then `missing` `N`s for the positions past the end of the
+// reference sequence.
+struct RefBases<'c> {
+    bases: slice::Iter<'c, u8>,
+    missing: usize,
+}
+
+impl RefBases<'_> {
+    fn empty() -> Self {
+        Self {
+            bases: [].iter(),
+            missing: 0,
+        }
+    }
+}
+
+impl Iterator for RefBases<'_> {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(base) = self.bases.next() {
+            Some(*base)
+        } else if self.missing > 0 {
+            self.missing -= 1;
+            Some(b'N')
+        } else {
+            None
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.bases.len() + self.missing;
+        (n, Some(n))
+    }
+}
+
+impl ExactSizeIterator for RefBases<'_> {}
 
 pub(super) struct Iter<'r, 'c: 'r> {
     reference_sequence: Option<ReferenceSequence<'c>>,
@@ -66,10 +115,12 @@ impl<'r, 'c: 'r> Iter<'r, 'c> {
 
 enum State<'r, 'c: 'r> {
     Next,
-    Prepare(slice::Iter<'c, u8>, Position, &'r Feature<'c>),
+    // rgatk: `RefBases` (was `slice::Iter<'c, u8>`).
+    Prepare(RefBases<'c>, Position, &'r Feature<'c>),
     Base(u8),
     Bases(slice::Iter<'c, u8>),
-    Finish(slice::Iter<'c, u8>),
+    // rgatk: `RefBases` (was `slice::Iter<'c, u8>`).
+    Finish(RefBases<'c>),
     Done,
 }
 
@@ -90,10 +141,10 @@ impl<'r: 'c, 'c: 'r> Iterator for Iter<'r, 'c> {
                             } else if read_position != self.last_read_position {
                                 panic!("next: missing reference sequence");
                             } else {
-                                &[]
+                                RefBases::empty()
                             };
 
-                        State::Prepare(bases.iter(), reference_position, feature)
+                        State::Prepare(bases, reference_position, feature)
                     } else if let Some(reference_sequence) = self.reference_sequence.as_ref() {
                         let last_read_position = usize::from(self.last_read_position);
 
@@ -109,7 +160,7 @@ impl<'r: 'c, 'c: 'r> Iterator for Iter<'r, 'c> {
 
                             let bases = reference_sequence.slice(self.last_reference_position..end);
 
-                            State::Finish(bases.iter())
+                            State::Finish(bases)
                         }
                     } else if usize::from(self.last_read_position) != self.read_length + 1 {
                         panic!(
@@ -127,7 +178,7 @@ impl<'r: 'c, 'c: 'r> Iterator for Iter<'r, 'c> {
                 }
                 State::Prepare(ref mut reference_bases, reference_position, feature) => {
                     if let Some(base) = reference_bases.next() {
-                        return Some(*base);
+                        return Some(base);
                     }
 
                     self.state = match feature {
@@ -173,7 +224,7 @@ impl<'r: 'c, 'c: 'r> Iterator for Iter<'r, 'c> {
                     None => self.state = State::Next,
                 },
                 State::Finish(ref mut iter) => match iter.next() {
-                    Some(base) => return Some(*base),
+                    Some(base) => return Some(base),
                     None => self.state = State::Done,
                 },
                 State::Done => return None,
@@ -286,6 +337,51 @@ mod tests {
 
         let actual: Vec<_> = iter.collect();
         assert_eq!(actual, b"CACATGATT");
+
+        Ok(())
+    }
+
+    // rgatk
+    #[test]
+    fn test_next_past_the_end_of_the_reference_sequence() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let reference_sequence = b"ACGTACGT";
+        let substitution_matrix = SubstitutionMatrix::default();
+
+        // A read of 6 bases at position 5: 4 reference bases, then 2 past the end.
+        let iter = Iter::new(
+            Some(reference_sequence),
+            &substitution_matrix,
+            &[],
+            Position::try_from(5)?,
+            6,
+        );
+        assert_eq!(iter.len(), 6);
+        assert_eq!(iter.collect::<Vec<_>>(), b"ACGTNN");
+
+        // A deletion, a substitution and a match past the end.
+        let features = [
+            Feature::Deletion {
+                position: Position::try_from(3)?,
+                len: 2,
+            },
+            Feature::Substitution {
+                position: Position::try_from(4)?,
+                code: 0b00,
+            },
+        ];
+        let iter = Iter::new(
+            Some(reference_sequence),
+            &substitution_matrix,
+            &features,
+            Position::try_from(5)?,
+            5,
+        );
+        let n_substitution = u8::from(substitution_matrix.get(Base::N, 0b00));
+        assert_eq!(
+            iter.collect::<Vec<_>>(),
+            [b'A', b'C', b'N', n_substitution, b'N']
+        );
 
         Ok(())
     }

@@ -78,6 +78,11 @@ impl Byte {
         len: usize,
     ) -> io::Result<Cow<'de, [u8]>> {
         match self {
+            // rgatk: taking nothing from a block the slice lacks (e.g. `QS` in a slice whose reads
+            // all have length 0) succeeds, as in htsjdk: `InputStreamUtils.readFully(stream, 0)`
+            // (cram/io/InputStreamUtils.java:54-58, :70-73) never touches the missing (`null`)
+            // stream (cram/structure/SliceBlocksReadStreams.java:84).
+            Self::MissingExternalBlock(_) if len == 0 => Ok(Cow::from(&[][..])),
             Self::External(i) => {
                 let src = external_data_readers.get_index_mut(*i);
                 let buf = src.split_off(..len).ok_or_else(unexpected_eof)?;
@@ -161,6 +166,16 @@ mod tests {
         );
         assert!(matches!(
             codec.decode(&mut core_data_reader, &mut external_data_readers),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData
+        ));
+
+        // rgatk: taking nothing from a missing external block succeeds; taking more fails.
+        assert!(matches!(
+            codec.decode_take(&mut core_data_reader, &mut external_data_readers, 0),
+            Ok(buf) if buf.is_empty()
+        ));
+        assert!(matches!(
+            codec.decode_take(&mut core_data_reader, &mut external_data_readers, 1),
             Err(e) if e.kind() == io::ErrorKind::InvalidData
         ));
 

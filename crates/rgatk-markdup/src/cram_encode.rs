@@ -49,10 +49,11 @@ const MISSING_QUALITY_SCORE: u8 = 0xff;
 /// - missing QUAL (first byte 0xFF): 0xFF for every base, which both readers decode as `*`;
 /// - tags: an `RG` naming no read group of `header` removed, arrays signed, integers in the
 ///   narrowest type, sorted by name;
-/// - a placed record whose CIGAR consumes read bases but has no SEQ (`*`), or that keeps a long
-///   CIGAR in a `CG` tag, is refused (`Unsupported`: GATK writes it, rgatk's CRAM writer cannot
-///   reproduce it; BAM output can); one whose CIGAR and SEQ lengths differ, or that runs past
-///   the end of its reference sequence, is an error (`Cram`), where noodles would panic.
+/// - a placed record whose CIGAR consumes read bases but has no SEQ (`*`), that keeps a long
+///   CIGAR in a `CG` tag, or that runs past the end of its reference sequence, is refused
+///   (`Unsupported`: GATK writes it, rgatk's CRAM writer cannot reproduce it, noodles' writer
+///   would panic on the last; BAM output can); one whose CIGAR and SEQ lengths differ is an error
+///   (`Cram`), where noodles would panic.
 pub fn prepare(block: &mut Vec<u8>, header: &sam::Header) -> Result<(), MarkDupError> {
     let data_start = crate::input::data_offset(block)
         .ok_or_else(|| MarkDupError::Cram("malformed BAM record for CRAM output".to_string()))?;
@@ -193,8 +194,9 @@ fn check_placed(
     let length = sq.length().get() as u64;
     let end = position + ref_len.max(1);
     if end > length {
-        return Err(MarkDupError::Cram(format!(
-            "read {}: it ends at {end}, past the end of {} (length {length})",
+        return Err(MarkDupError::Unsupported(format!(
+            "read {}: it ends at {end}, past the end of {} (length {length}); CRAM output of such \
+             a read is not supported; write BAM output instead",
             name(),
             String::from_utf8_lossy(contig)
         )));
@@ -428,5 +430,6 @@ mod tests {
         // 9 + 2 = 11 <= 100 is fine; 9 + 92 = 101 is past the end.
         let e = prepared(block(0, &[M2, (90 << 4) | 2], 2, &[30, 30], b"")).unwrap_err();
         assert!(e.to_string().contains("past the end of chr1"), "{e}");
+        assert!(e.to_string().contains("BAM output"), "{e}");
     }
 }

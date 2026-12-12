@@ -479,8 +479,9 @@ fn duplicate_indexes_match_gatk_flags() {
             checked += 1;
         }
     }
-    // 18 fixtures × 4 argsets (cram_edges, cram_multiref and cram_noqual joined in Task 4)
-    assert_eq!(checked, 18 * 4);
+    // 19 fixtures × 4 argsets (cram_edges, cram_multiref and cram_noqual joined in Task 4,
+    // past_end in hts-corpus Task 5)
+    assert_eq!(checked, 19 * 4);
     // guard against a vacuous comparison (307 flagged x 2 RAM settings at the time of writing)
     assert!(
         flagged_total > 100,

@@ -69,3 +69,11 @@ as_tag.p2	as_tag	ref.fa	bam	2	ok	-
 cigar_b.p2	cigar_b	ref.fa	bam	2	ok	-
 cigar_b_mapped.fail	cigar_b_mapped	ref.fa	bam	2	fail:Unrecognized CigarOperator: 9	-
 mate_neg.p2	mate_neg	ref.fa	bam-raw	2	ok	-
+# Reads past their contig's end (hts-corpus B4): past_end is synthetic.sam plus 12 reads that run
+# past chr2's end (LN 1500); htsjdk reads the missing reference bases as N. zero_span (B6) is
+# synthetic.sam's chr1 reads plus 5 chr2 reads with a zero-length CIGAR, which samtools writes
+# (kind cram30, one contig per slice) as a chr2 container and slice of span 0.
+past_end.p2	past_end	ref.fa	bam	2	ok	-
+past_end.cram	past_end	ref.fa	cram	2	ok	-
+zero_span.p2	zero_span	ref.fa	bam	2	ok	-
+zero_span.cram30	zero_span	ref.fa	cram30	2	ok	-
