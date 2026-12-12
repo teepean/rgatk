@@ -57,6 +57,10 @@
 // crates/rgatk-hc/tests/flow_allele_filter.rs): AlleleFilteringHC.filterAlleles,
 // BaseUtils.equalUpToHmerChange and Haplotype.insertAllele; the format is described at the section.
 //
+// Section "frd" (plan 3c-1b) -> crates/rgatk-hc/tests/data/flow_frd.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_frd.rs): DRAGENGenotypesModel with FRD, the DRAGEN MQ transform and
+// the soft-unclipped retain predicate; the format is described at the section.
+//
 // FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
@@ -2270,9 +2274,417 @@ void writeFilter() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Section "frd" (plan 3c-1b): DRAGENGenotypesModel(false, true, 2, 0, null).calculateLikelihoods,
+// as HaplotypeCallerGenotypingEngine builds it under --apply-frd, on hand-built
+// AlleleLikelihoods<GATKRead, Allele> (one sample "S", contig "1"). Each case's reads get their
+// likelihoods, then filterPoorlyModeledEvidence(r -> -100.0) moves the reads whose best likelihood
+// is below -100 to the filtered evidence (the disqualified reads). Each event of a case then runs,
+// in turn, on that one object, as HCGE's event loop does: marginalize(mapping) (sharing the
+// filtered list), retainEvidence(HCGE's private softUnclippedReadOverlapsInterval(read, window),
+// by reflection), setVariantCallingSubsetUsed(window), and the genotype likelihoods. The baseline
+// is GenotypeLikelihoodCalculator.computeLog10GenotypeLikelihoods (protected, by reflection).
+//
+// -> crates/rgatk-hc/tests/data/flow_frd.tsv (Rust side: crates/rgatk-hc/tests/flow_frd.rs):
+//   phredmq\t<mq>\t<bits|ERR ...>  DRAGENMappingQualityReadTransformer
+//                                  .mapMappingQualityToPhredLikelihoodScore(mq), mq = 0..257
+//   pred\t<start>\t<cigar>\t<winStart>\t<winEnd>\t<soft>\t<overlaps>
+//                                  softUnclippedReadOverlapsInterval(read, window) and
+//                                  window.overlaps(read), true/false
+//   dcase\t<case>\t<ploidy>\t<alleles>    alleles ','-joined, the reference marked '*'
+//   dread\t<case>\t<name>\t<F|R>\t<start>\t<cigar>\t<mq>\t<quals>   quals unsigned, ','-joined;
+//                                  bases are all 'A' (read length = the cigar's)
+//   dvals\t<case>\t<rows>          per allele the reads' bits ','-joined, rows ';'-joined
+//   dfilt\t<case>\t<names>         the filtered evidence after filterPoorlyModeledEvidence
+//   devent\t<case>\t<k>\t<mapping>\t<winStart>\t<winEnd>\t<reads>\t<filtered>\t<baseline>\t<gls>
+//       mapping: per new allele the old indexes ','-joined, ';'-joined (the new allele is the
+//       old allele of its first index); reads/filtered: names after retainEvidence ('-' if
+//       none); baseline/gls: bits ','-joined (or ERR ...)
+import htsjdk.samtools.util.Locatable;
+import org.broadinstitute.hellbender.tools.walkers.genotyper.DRAGENGenotypesModel;
+import org.broadinstitute.hellbender.tools.walkers.genotyper.GenotypeLikelihoodCalculator;
+import org.broadinstitute.hellbender.tools.walkers.genotyper.GenotypingData;
+import org.broadinstitute.hellbender.tools.walkers.genotyper.GenotypingLikelihoods;
+import org.broadinstitute.hellbender.tools.walkers.genotyper.HomogeneousPloidyModel;
+import org.broadinstitute.hellbender.transformers.DRAGENMappingQualityReadTransformer;
+
+SAMFileHeader FRD_HEADER = ArtificialReadUtils.createArtificialSamHeader(1, 1, 1000000);
+double FRD_DISQ = -100.0;
+double NINF = Double.NEGATIVE_INFINITY;
+
+HaplotypeCallerGenotypingEngine frdEngine() {
+    var a = new HaplotypeCallerArgumentCollection();
+    a.flowMode = HaplotypeCallerArgumentCollection.FlowMode.ADVANCED;
+    a.applyFRD = true;
+    return new HaplotypeCallerGenotypingEngine(a, new IndexedSampleList("S"), false, false);
+}
+
+HaplotypeCallerGenotypingEngine FRD_ENGINE;
+Method FRD_SOFT;
+Method FRD_BASELINE;
+
+void frdReflect() throws Exception {
+    FRD_ENGINE = frdEngine();
+    FRD_SOFT = HaplotypeCallerGenotypingEngine.class.getDeclaredMethod("softUnclippedReadOverlapsInterval",
+            GATKRead.class, Locatable.class);
+    FRD_SOFT.setAccessible(true);
+    FRD_BASELINE = GenotypeLikelihoodCalculator.class.getDeclaredMethod("computeLog10GenotypeLikelihoods",
+            int.class, LikelihoodMatrix.class);
+    FRD_BASELINE.setAccessible(true);
+}
+
+boolean frdSoft(GATKRead r, SimpleInterval w) {
+    try { return (Boolean) FRD_SOFT.invoke(FRD_ENGINE, r, w); }
+    catch (Exception e) { throw new RuntimeException(e); }
+}
+
+int frdReadLen(String cigar) { return TextCigarCodec.decode(cigar).getReadLength(); }
+
+// quals: one value per base (q[i % q.length])
+GATKRead frdRead(String name, boolean rev, int start, String cigar, int mq, int... q) {
+    int n = frdReadLen(cigar);
+    byte[] bases = new byte[n];
+    byte[] quals = new byte[n];
+    for (int i = 0; i < n; i++) { bases[i] = 'A'; quals[i] = (byte) q[i % q.length]; }
+    GATKRead r = ArtificialReadUtils.createArtificialRead(FRD_HEADER, name, 0, start, bases, quals, cigar);
+    r.setIsReverseStrand(rev);
+    r.setMappingQuality(mq);
+    return r;
+}
+
+String frdBits(double[] v) {
+    var s = new ArrayList<String>();
+    for (double d : v) s.add(hex(d));
+    return String.join(",", s);
+}
+
+String frdNames(List<GATKRead> reads) {
+    if (reads.isEmpty()) return "-";
+    var s = new ArrayList<String>();
+    for (GATKRead r : reads) s.add(r.getName());
+    return String.join(",", s);
+}
+
+String frdAlleleText(Allele a) { return a.getBaseString() + (a.isReference() ? "*" : ""); }
+
+// One case: alleles (the reference first, marked '*'), reads, vals[allele][read], events as
+// {mapping, winStart, winEnd} (mapping as in the file).
+void frdCase(List<String> out, String name, int ploidy, String alleleSpec, List<GATKRead> reads,
+             double[][] vals, String[][] events) {
+    var alleles = new ArrayList<Allele>();
+    for (String a : alleleSpec.split(","))
+        alleles.add(Allele.create(a.replace("*", ""), a.endsWith("*")));
+    out.add("dcase\t" + name + "\t" + ploidy + "\t" + alleleSpec);
+    for (GATKRead r : reads) {
+        var q = new ArrayList<String>();
+        for (byte b : r.getBaseQualities()) q.add(String.valueOf(b & 0xff));
+        out.add("dread\t" + name + "\t" + r.getName() + "\t" + (r.isReverseStrand() ? "R" : "F") + "\t"
+                + r.getStart() + "\t" + r.getCigar() + "\t" + r.getMappingQuality() + "\t" + String.join(",", q));
+    }
+    Map<String, List<GATKRead>> evidence = new HashMap<>();
+    evidence.put("S", new ArrayList<>(reads));
+    var lk = new AlleleLikelihoods<GATKRead, Allele>(new IndexedSampleList("S"), new IndexedAlleleList<>(alleles), evidence);
+    var rows = new ArrayList<String>();
+    for (int a = 0; a < alleles.size(); a++) {
+        var cells = new ArrayList<String>();
+        for (int r = 0; r < reads.size(); r++) {
+            lk.sampleMatrix(0).set(a, r, vals[a][r]);
+            cells.add(hex(vals[a][r]));
+        }
+        rows.add(String.join(",", cells));
+    }
+    out.add("dvals\t" + name + "\t" + String.join(";", rows));
+    lk.filterPoorlyModeledEvidence(r -> FRD_DISQ);
+    out.add("dfilt\t" + name + "\t" + frdNames(lk.filteredSampleEvidence(0)));
+    for (int k = 0; k < events.length; k++) {
+        String mapping = events[k][0];
+        int ws = Integer.parseInt(events[k][1]);
+        int we = Integer.parseInt(events[k][2]);
+        Map<Allele, List<Allele>> m = new LinkedHashMap<>();
+        for (String part : mapping.split(";")) {
+            var olds = new ArrayList<Allele>();
+            for (String i : part.split(",")) olds.add(alleles.get(Integer.parseInt(i)));
+            m.put(olds.get(0), olds);
+        }
+        String prefix = "devent\t" + name + "\t" + k + "\t" + mapping + "\t" + ws + "\t" + we + "\t";
+        AlleleLikelihoods<GATKRead, Allele> ev = lk.marginalize(m);
+        var win = new SimpleInterval("1", ws, we);
+        ev.retainEvidence(r -> frdSoft(r, win));
+        ev.setVariantCallingSubsetUsed(win);
+        String head = prefix + frdNames(ev.sampleEvidence(0)) + "\t" + frdNames(ev.filteredSampleEvidence(0)) + "\t";
+        String baseline;
+        try {
+            baseline = frdBits((double[]) FRD_BASELINE.invoke(null, ploidy, ev.sampleMatrix(0)));
+        } catch (Exception x) {
+            baseline = ucErr(x);
+        }
+        String gls;
+        try {
+            var model = new DRAGENGenotypesModel(false, true, 2, 0, null);
+            var data = new GenotypingData<>(new HomogeneousPloidyModel(new IndexedSampleList("S"), ploidy), ev);
+            GenotypingLikelihoods<Allele> g = model.calculateLikelihoods(ev, data, null, 0, null);
+            gls = frdBits(g.sampleLikelihoods(0).getAsVector());
+        } catch (RuntimeException x) {
+            gls = ucErr(x);
+        }
+        out.add(head + baseline + "\t" + gls);
+    }
+}
+
+String[][] frdOne(int ws, int we, int nAlleles) {
+    var idx = new ArrayList<String>();
+    for (int a = 0; a < nAlleles; a++) idx.add(String.valueOf(a));
+    return new String[][] {{String.join(";", idx), String.valueOf(ws), String.valueOf(we)}};
+}
+
+// vals for reads that support allele sup[r] (-1 = disqualified): the supported allele `hi`, the
+// others `lo`, a disqualified read -500 everywhere.
+double[][] frdVals(int nAlleles, int[] sup, double hi, double lo) {
+    double[][] v = new double[nAlleles][sup.length];
+    for (int r = 0; r < sup.length; r++)
+        for (int a = 0; a < nAlleles; a++)
+            v[a][r] = sup[r] < 0 ? -500.0 - r : (a == sup[r] ? hi - 0.01 * r : lo - 0.37 * r);
+    return v;
+}
+
+void frdHandCases(List<String> out) {
+    // basic: soft clips, hard clips, every MQ class, an offset -1 read (soft range reaches the
+    // window, the base does not), a soft-clip-only overlap, a read dropped by the soft predicate,
+    // disqualified reads near and far
+    for (int ploidy : new int[] {2, 1}) {
+        var reads = List.of(
+            frdRead("f1", false, 90, "20M", 60, 30),
+            frdRead("f2", false, 85, "3S20M", 19, 25, 31),
+            frdRead("f3", false, 95, "2H10M", 1, 30),
+            frdRead("f4", false, 80, "21M", 255, 20, 40),
+            frdRead("r1", true, 92, "15M5S", 60, 33),
+            frdRead("r2", true, 99, "10M", 0, 12),
+            frdRead("r3", true, 88, "13M", 60, 30),
+            frdRead("x1", false, 103, "4S10M", 30, 30),
+            frdRead("x2", true, 80, "18M3S", 45, 30),
+            frdRead("x3", false, 80, "17M", 60, 30),
+            frdRead("d1", false, 90, "20M", 45, 30),
+            frdRead("d2", true, 95, "10M", 5, 30),
+            frdRead("d3", false, 200, "10M", 7, 30));
+        int[] sup = {1, 1, 0, 0, 0, 1, 0, 1, 0, 0, -1, -1, -1};
+        frdCase(out, "basic" + ploidy, ploidy, "A*,C", reads, frdVals(2, sup, -0.3, -12.0), frdOne(98, 102, 2));
+    }
+    // only disqualified reverse reads: the reverse model has 0/0 (NaN beta), never consumed;
+    // the disqualified reads still give thresholds (MQ 0 gives 0.0 for the reference)
+    for (int ploidy : new int[] {2, 1}) {
+        var reads = List.of(
+            frdRead("f1", false, 90, "20M", 60, 30),
+            frdRead("f2", false, 91, "20M", 60, 31),
+            frdRead("f3", false, 92, "20M", 60, 32),
+            frdRead("f4", false, 93, "20M", 60, 33),
+            frdRead("f5", false, 94, "20M", 1, 34),
+            frdRead("f6", false, 95, "20M", 1, 35),
+            frdRead("d1", true, 90, "20M", 3, 30),
+            frdRead("d2", true, 91, "20M", 33, 30),
+            frdRead("d3", true, 92, "20M", 70, 30),
+            frdRead("d4", true, 93, "20M", 0, 30));
+        int[] sup = {0, 0, 0, 0, 1, 1, -1, -1, -1, -1};
+        frdCase(out, "only_disqualified_reverse" + ploidy, ploidy, "A*,C", reads, frdVals(2, sup, -0.1, -10.0), frdOne(98, 102, 2));
+    }
+    // the shared filtered list shrinks event by event: dB (MQ 0) is disqualified, fails event 0's
+    // window and so is gone by event 1, which it overlaps. A disqualified read's critical value
+    // can change a GL only where no scored read bounds it: here dB's 0.0 (MQ 0, the reference as
+    // the foreign allele) makes FRD's all-excluded value, the hom-alt reads summed in feather-end
+    // order (-1.0), beat the baseline summed in matrix order (-1.0000000000000002).
+    // shared_list_fresh runs event 1 alone, dB still in the list. dA (disqualified, overlapping
+    // both events) stays in the list throughout.
+    {
+        var reads = List.of(
+            frdRead("r0", false, 95, "50M", 60, 30),
+            frdRead("r1", false, 96, "50M", 60, 30),
+            frdRead("r2", false, 90, "50M", 60, 30),
+            frdRead("dA", true, 95, "40M", 60, 30),
+            frdRead("dB", false, 120, "15M", 0, 30));
+        double[][] v = {
+            {-10.0, -10.0, -10.0, -500.0, -500.0},
+            {-1e-16, -1e-16, -1.0, -500.0, -500.0},
+            {-1e-16, -1e-16, -1.0, -500.0, -500.0}};
+        String[][] two = {{"0;1", "98", "102"}, {"0;2", "128", "132"}};
+        String[][] second = {{"0;2", "128", "132"}};
+        for (int ploidy : new int[] {2, 1}) {
+            frdCase(out, "shared_list_shrinks" + ploidy, ploidy, "A*,C,T", reads, v, two);
+            frdCase(out, "shared_list_fresh" + ploidy, ploidy, "A*,C,T", reads, v, second);
+        }
+    }
+    // multi-allelic, an indel allele among them
+    for (int ploidy : new int[] {2, 1}) {
+        var reads = List.of(
+            frdRead("m1", false, 90, "20M", 60, 30),
+            frdRead("m2", true, 91, "2S18M", 19, 30, 20),
+            frdRead("m3", false, 92, "20M", 1, 30),
+            frdRead("m4", true, 93, "1H20M", 0, 30),
+            frdRead("m5", false, 94, "20M", 255, 30),
+            frdRead("m6", true, 95, "20M", 30, 30),
+            frdRead("m7", false, 96, "20M", 31, 30),
+            frdRead("m8", true, 97, "20M", 99, 30),
+            frdRead("m9", false, 85, "5M2D15M", 100, 30),
+            frdRead("dq", true, 90, "20M", 2, 30));
+        int[] sup = {0, 1, 2, 2, 0, 1, 2, 0, 1, -1};
+        frdCase(out, "multi" + ploidy, ploidy, "A*,C,AT", reads, frdVals(3, sup, -0.2, -9.0), frdOne(98, 102, 3));
+    }
+    // ties: equal feather ends broken by BQ, a BQ above 127 (a negative byte), offsets -1
+    {
+        var reads = List.of(
+            frdRead("t1", false, 90, "20M", 60, 30),
+            frdRead("t2", false, 90, "20M", 59, 200),
+            frdRead("t3", false, 90, "20M", 61, 10),
+            frdRead("t4", true, 90, "20M", 60, 30),
+            frdRead("t5", true, 90, "20M", 20, 130),
+            frdRead("t6", true, 90, "20M", 10, 5),
+            frdRead("t7", false, 101, "1S10M", 60, 30),
+            frdRead("t8", false, 102, "10M", 60, 30),
+            frdRead("t9", true, 80, "19M", 60, 30));
+        int[] sup = {0, 1, 0, 1, 0, 1, 1, 0, 1};
+        frdCase(out, "ties", 2, "A*,G", reads, frdVals(2, sup, -0.4, -7.5), frdOne(98, 102, 2));
+    }
+    // -Infinity likelihoods
+    {
+        var reads = List.of(
+            frdRead("i1", false, 90, "20M", 60, 30),
+            frdRead("i2", true, 90, "20M", 5, 30),
+            frdRead("i3", false, 90, "20M", 1, 30),
+            frdRead("i4", true, 90, "20M", 0, 30));
+        double[][] v = {{-0.1, NINF, NINF, -3.0}, {NINF, -0.2, NINF, -1.0}};
+        frdCase(out, "neg_inf2", 2, "A*,C", reads, v, frdOne(98, 102, 2));
+        frdCase(out, "neg_inf1", 1, "A*,C", reads, v, frdOne(98, 102, 2));
+    }
+    // a scored read at -Infinity for both the foreign and the homozygous allele: its ratio term
+    // is NaN, so beta is Java's Math.min(NaN, 0.5) = NaN (the read's own -Infinity hides it)
+    {
+        var reads = List.of(
+            frdRead("n1", false, 90, "20M", 60, 30),
+            frdRead("n2", true, 91, "20M", 1, 30),
+            frdRead("n3", false, 92, "20M", 19, 30),
+            frdRead("n4", true, 93, "20M", 45, 30));
+        double[][] v = {{NINF, -0.2, -3.0, -0.1}, {NINF, -4.0, -0.3, -2.0}, {-0.1, -6.0, -0.5, -5.0}};
+        frdCase(out, "nan_beta2", 2, "A*,C,G", reads, v, frdOne(98, 102, 3));
+        frdCase(out, "nan_beta1", 1, "A*,C,G", reads, v, frdOne(98, 102, 3));
+        // a NaN foreign likelihood with a finite homozygous one: beta NaN reaches the sum
+        double NAN = Double.NaN;
+        double[][] w = {{NAN, -0.2, -3.0, -0.1}, {-0.4, -4.0, -0.3, -2.0}, {-0.1, -6.0, NAN, -5.0}};
+        frdCase(out, "nan_lik2", 2, "A*,C,G", reads, w, frdOne(98, 102, 3));
+        frdCase(out, "nan_lik1", 1, "A*,C,G", reads, w, frdOne(98, 102, 3));
+        // forward reads only, one critical value: the forward and both-strand models are NaN at
+        // the reference as foreign allele, so hom-alt keeps its baseline
+        var fwd = List.of(
+            frdRead("f1", false, 90, "20M", 60, 30),
+            frdRead("f2", false, 91, "20M", 60, 30),
+            frdRead("f3", false, 92, "20M", 60, 30));
+        double[][] x = {{NAN, -0.1, -0.1}, {-5.0, -8.0, -8.0}};
+        frdCase(out, "nan_fwd2", 2, "A*,C", fwd, x, frdOne(98, 102, 2));
+        frdCase(out, "nan_fwd1", 1, "A*,C", fwd, x, frdOne(98, 102, 2));
+    }
+    // every read disqualified; no reads at all
+    {
+        var reads = List.of(
+            frdRead("d1", false, 90, "20M", 0, 30),
+            frdRead("d2", true, 90, "20M", 40, 30));
+        frdCase(out, "all_disqualified", 2, "A*,C", reads, frdVals(2, new int[] {-1, -1}, 0, 0), frdOne(98, 102, 2));
+        frdCase(out, "no_reads", 2, "A*,C", List.of(), new double[][] {{}, {}}, frdOne(98, 102, 2));
+    }
+}
+
+int[] FRD_MQS = {0, 1, 2, 19, 20, 29, 30, 31, 45, 59, 60, 61, 99, 100, 101, 150, 199, 200, 201, 254, 255};
+String[] FRD_ALLELES = {"C", "G", "T", "AC", "ACG"};
+
+String frdRandomCigar(Random rnd) {
+    StringBuilder c = new StringBuilder();
+    if (rnd.nextInt(5) == 0) c.append(1 + rnd.nextInt(3)).append('H');
+    if (rnd.nextInt(3) == 0) c.append(1 + rnd.nextInt(5)).append('S');
+    int k = rnd.nextInt(4);
+    if (k == 0) {
+        c.append(3 + rnd.nextInt(15)).append('M').append(1 + rnd.nextInt(3)).append('D').append(3 + rnd.nextInt(15)).append('M');
+    } else if (k == 1) {
+        c.append(3 + rnd.nextInt(15)).append('M').append(1 + rnd.nextInt(3)).append('I').append(3 + rnd.nextInt(15)).append('M');
+    } else {
+        c.append(5 + rnd.nextInt(30)).append('M');
+    }
+    if (rnd.nextInt(3) == 0) c.append(1 + rnd.nextInt(5)).append('S');
+    if (rnd.nextInt(5) == 0) c.append(1 + rnd.nextInt(3)).append('H');
+    return c.toString();
+}
+
+void frdRandomCases(List<String> out) {
+    var rnd = new Random(20261212);
+    for (int c = 0; c < 80; c++) {
+        int ploidy = 1 + rnd.nextInt(2);
+        int nAlleles = 2 + rnd.nextInt(3);
+        var spec = new ArrayList<String>();
+        spec.add("A*");
+        var pool = new ArrayList<>(Arrays.asList(FRD_ALLELES));
+        Collections.shuffle(pool, rnd);
+        for (int a = 1; a < nAlleles; a++) spec.add(pool.get(a - 1));
+        int nReads = rnd.nextInt(26);
+        var reads = new ArrayList<GATKRead>();
+        double[][] v = new double[nAlleles][nReads];
+        for (int r = 0; r < nReads; r++) {
+            int nq = 1 + rnd.nextInt(3);
+            int[] q = new int[nq];
+            for (int i = 0; i < nq; i++) q[i] = rnd.nextInt(20) == 0 ? 128 + rnd.nextInt(100) : rnd.nextInt(45);
+            reads.add(frdRead("q" + r, rnd.nextBoolean(), 75 + rnd.nextInt(32), frdRandomCigar(rnd),
+                    FRD_MQS[rnd.nextInt(FRD_MQS.length)], q));
+            boolean disq = rnd.nextInt(5) == 0;
+            int sup = rnd.nextInt(nAlleles);
+            for (int a = 0; a < nAlleles; a++) {
+                double x;
+                if (disq) x = -200.0 - 50 * rnd.nextDouble();
+                else if (a == sup) x = -rnd.nextDouble();
+                else if (rnd.nextInt(25) == 0) x = NINF;
+                else x = -20.0 * rnd.nextDouble();
+                v[a][r] = x;
+            }
+        }
+        String[][] events;
+        if (nAlleles >= 3 && rnd.nextBoolean()) {
+            String rest = "";
+            for (int a = 2; a < nAlleles; a++) rest += ";" + a;
+            int w2 = 98 + rnd.nextInt(10);
+            events = new String[][] {{"0;1", "98", "102"}, {"0" + rest, String.valueOf(w2), String.valueOf(w2 + 4)}};
+        } else {
+            events = frdOne(98, 102, nAlleles);
+        }
+        frdCase(out, "rnd" + c, ploidy, String.join(",", spec), reads, v, events);
+    }
+}
+
+void frdPhred(List<String> out) {
+    for (int mq = 0; mq <= 257; mq++) {
+        String v;
+        try { v = hex(DRAGENMappingQualityReadTransformer.mapMappingQualityToPhredLikelihoodScore(mq)); }
+        catch (RuntimeException x) { v = ucErr(x); }
+        out.add("phredmq\t" + mq + "\t" + v);
+    }
+}
+
+void frdPred(List<String> out) {
+    String[] cigars = {"10M", "3S10M", "10M3S", "2H3S10M3S2H", "5S", "2H10M", "4M3D4M", "4M3I4M", "1S1M1S"};
+    for (String cigar : cigars)
+        for (int start = 85; start <= 106; start++) {
+            GATKRead r = frdRead("p", false, start, cigar, 60, 30);
+            var w = new SimpleInterval("1", 98, 102);
+            out.add("pred\t" + start + "\t" + cigar + "\t98\t102\t" + frdSoft(r, w) + "\t" + w.overlaps(r));
+        }
+}
+
+void writeFrd() throws Exception {
+    frdReflect();
+    var out = new ArrayList<String>();
+    frdPhred(out);
+    frdPred(out);
+    frdHandCases(out);
+    frdRandomCases(out);
+    Files.write(Paths.get(OUT_DIR + "flow_frd.tsv"), out);
+    System.out.println("flow_frd.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
-// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter) runs only
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter, frd) runs only
 // those sections; unset, every section runs.
 String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
 Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
@@ -2285,4 +2697,5 @@ if (runs("reads")) writeReads();
 if (runs("engine")) writeEngine();
 if (runs("uncollapse")) writeUncollapse();
 if (runs("filter")) writeFilter();
+if (runs("frd")) writeFrd();
 /exit

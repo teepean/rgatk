@@ -41,7 +41,7 @@ use crate::flow::collapse::uncollapse_haplotypes;
 use crate::flow::likelihood::{compute_flow_read_likelihoods, contig_name};
 use crate::flow::EngineMode;
 use crate::genotyping::{
-    genotype_region_events_with_maps, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
+    genotype_region_events_in, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
 };
 use crate::help::Helpers;
 use crate::likelihoods::AlleleLikelihoods;
@@ -308,7 +308,16 @@ pub fn genotype_trimmed_region(
 ) -> Result<GenotypedRegion, HcError> {
     let likelihoods =
         compute_read_likelihoods_with(&t.haplotypes, &t.reads, &ctx.helpers, ctx.split)?;
-    genotype_with_likelihoods(region, ra, t, likelihoods, ploidy, mode)
+    genotype_with_likelihoods(
+        region,
+        ra,
+        t,
+        likelihoods,
+        ploidy,
+        mode,
+        &EngineMode::Normal,
+        None,
+    )
 }
 
 /// [`genotype_trimmed_region`] in the engine mode `mode`, VCF calling: `Normal` is
@@ -320,7 +329,8 @@ pub fn genotype_trimmed_region(
 /// `--flow-filter-alleles` the alleles are then filtered ([`filter_alleles`], the RPL genotyped
 /// at [`rpl_ploidy`]`(ploidy)`), and the kept haplotypes' likelihoods, in GATK's `HashMap` order,
 /// go on (HaplotypeCallerEngine.java:925-949). The rest is shared, and runs on the uncollapsed
-/// haplotypes where there are some.
+/// haplotypes where there are some; the events are genotyped in `mode`
+/// ([`genotype_region_events_in`]: FRD, and the allele-filtering INFO keys where filtering ran).
 pub fn genotype_trimmed_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -382,6 +392,8 @@ pub fn genotype_trimmed_region_in(
             likelihoods,
             ploidy,
             CallingMode::Normal,
+            mode,
+            None,
         );
     }
     // the kept haplotypes' likelihoods index the same list; their order is the HashMap's.
@@ -400,6 +412,11 @@ pub fn genotype_trimmed_region_in(
         &region.span,
         &contig_name(header, region.span.contig),
     )?;
+    let summary = AlleleFilterSummary {
+        suspicious,
+        assembled_haps,
+        filtered_haps,
+    };
     let mut genotyped = genotype_with_likelihoods(
         region,
         ra,
@@ -407,17 +424,17 @@ pub fn genotype_trimmed_region_in(
         likelihoods,
         ploidy,
         CallingMode::Normal,
+        mode,
+        Some(&summary),
     )?;
-    genotyped.allele_filter = Some(AlleleFilterSummary {
-        suspicious,
-        assembled_haps,
-        filtered_haps,
-    });
+    genotyped.allele_filter = Some(summary);
     Ok(genotyped)
 }
 
 /// [`genotype_trimmed_region`] from its read likelihoods on: the reads realigned to their best
-/// haplotype, the per-event genotype likelihoods, the contig check.
+/// haplotype, the per-event genotype likelihoods (in `engine`, with flow mode's allele-filtering
+/// summary where filtering ran: [`genotype_region_events_in`]), the contig check.
+#[allow(clippy::too_many_arguments)]
 fn genotype_with_likelihoods(
     region: &AssemblyRegion,
     ra: &RegionAssembly,
@@ -425,6 +442,8 @@ fn genotype_with_likelihoods(
     likelihoods: AlleleLikelihoods<usize>,
     ploidy: usize,
     mode: CallingMode,
+    engine: &EngineMode,
+    allele_filter: Option<&AlleleFilterSummary>,
 ) -> Result<GenotypedRegion, HcError> {
     let realigned = realign_reads_to_best_haplotype(
         &likelihoods,
@@ -436,7 +455,7 @@ fn genotype_with_likelihoods(
         events,
         failed,
         event_maps,
-    } = genotype_region_events_with_maps(
+    } = genotype_region_events_in(
         t,
         &likelihoods,
         &realigned,
@@ -445,6 +464,8 @@ fn genotype_with_likelihoods(
         ploidy,
         MAX_GENOTYPE_COUNT,
         mode,
+        engine,
+        allele_filter,
     )?;
     // events.rs falls back to contig 0 for a haplotype without a location: a call off the
     // region's contig would be written on the wrong contig, so it is an error.
