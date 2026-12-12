@@ -874,6 +874,9 @@ pub(crate) fn assemble_reads_with(
         Some(_) => Some(collapse_hmer_size(header)?),
         None => None,
     };
+    // whether the collapsing engine exists, from the reference haplotype before assembly
+    // (needsCollapsing(refHaplotype.getBases(), size), AssemblyBasedCallerUtils.java:370-374)
+    let flow = collapse_size.map(|size| FlowAssembly::new(size, &ref_haplotype.bases, false));
     let (set, pruner_ties) = ReadThreadingAssembler::for_mode(mode).run_local_assembly_traced(
         reads,
         header,
@@ -882,7 +885,9 @@ pub(crate) fn assemble_reads_with(
         (pad_left, pad_right),
         (region.span.contig, start, end),
     )?;
-    let flow = collapse_size
-        .map(|size| FlowAssembly::new(size, &set.reference_haplotype().bases, pruner_ties));
+    let flow = flow.map(|f| FlowAssembly {
+        pruner_tied_at_cut_off: pruner_ties,
+        ..f
+    });
     Ok((set, flow))
 }

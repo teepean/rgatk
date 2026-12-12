@@ -2,10 +2,11 @@
 //! GATK's `Haplotype`: bases, the reference flag, the CIGAR against the padded reference
 //! haplotype, the offset into the reference array, the genome location and the k-best score.
 //!
-//! Equality is GATK's `equals` (bases and the reference flag; the uniqueness value is always 0
-//! outside flow mode) and hashing GATK's `hashCode` (the bases), so a `HashSet<Haplotype>` or the
-//! assembler's `LinkedHashSet` behave as GATK's. Not ported: the event map (`crate::events` keeps
-//! events beside the haplotypes), `insertAllele` and the flow-mode collapsing state.
+//! Equality is GATK's `equals` (the uniqueness value, the reference flag and the bases; the
+//! uniqueness value is always 0 outside flow mode's uncollapse) and hashing GATK's `hashCode` (the
+//! bases), so a `HashSet<Haplotype>` or the assembler's `LinkedHashSet` behave as GATK's. Equal
+//! haplotypes have equal bases, so equal haplotypes hash alike. Not ported: the event map
+//! (`crate::events` keeps events beside the haplotypes) and `insertAllele`.
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -27,6 +28,13 @@ pub struct Haplotype {
     pub location: Option<(usize, i32, i32)>,
     /// The k-best path score; `NaN` unless set.
     pub score: f64,
+    /// `uniquenessValue`: tells apart haplotypes of the same bases and reference flag (flow
+    /// mode's uncollapse sets it to the haplotype's index; 0 otherwise). Part of equality, not of
+    /// the hash.
+    pub uniqueness: i32,
+    /// `isCollapsed`: flow mode's uncollapse filled a homopolymer back in; the haplotype's SNP
+    /// and MNP events then carry `XC` ([`crate::events::Event::xc`]). Not part of equality.
+    pub collapsed: bool,
 }
 
 impl Haplotype {
@@ -39,6 +47,8 @@ impl Haplotype {
             alignment_start_hap_wrt_ref: 0,
             location: None,
             score: f64::NAN,
+            uniqueness: 0,
+            collapsed: false,
         }
     }
 
@@ -93,16 +103,19 @@ impl Haplotype {
     }
 }
 
-/// `equals`: same reference flag and bases.
+/// `equals`: same uniqueness value, reference flag and bases.
 impl PartialEq for Haplotype {
     fn eq(&self, other: &Self) -> bool {
-        self.is_ref == other.is_ref && self.bases == other.bases
+        self.uniqueness == other.uniqueness
+            && self.is_ref == other.is_ref
+            && self.bases == other.bases
     }
 }
 
 impl Eq for Haplotype {}
 
-/// `hashCode`: the bases only (consistent with [`PartialEq`]).
+/// `hashCode`: the bases only (consistent with [`PartialEq`], whose equal haplotypes have equal
+/// bases).
 impl Hash for Haplotype {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.bases.hash(state);

@@ -62,6 +62,7 @@ use rgatk_java::priority_queue::JavaPriorityQueue;
 use crate::calling::CallingMode;
 use crate::error::HcError;
 use crate::events::{event_map_from_haplotype, Event, EventMap};
+use crate::flow::collapse::EXT_COLLAPSED_TAG;
 use crate::gatk_math::pls_from_log10;
 use crate::genotype_counts::compute_max_acceptable_allele_count;
 use crate::genotype_likelihoods::compute_log10_genotype_likelihoods;
@@ -69,7 +70,7 @@ use crate::haplotype::Haplotype;
 use crate::likelihoods::AlleleLikelihoods;
 use crate::reads::{coord_overlaps, HcRead};
 use crate::region_assembly::TrimmedAssembly;
-use crate::variant::{Allele, Genotype, VariantContext};
+use crate::variant::{Allele, Genotype, InfoValue, VariantContext};
 
 /// `--informative-read-overlap-margin` default.
 pub const INFORMATIVE_READ_OVERLAP_MARGIN: i32 = 2;
@@ -89,8 +90,9 @@ fn verr(msg: impl Into<String>) -> HcError {
 pub struct EventCall {
     /// The event position (`loc`): the merged site's start.
     pub loc: i32,
-    /// `mergedVC` after `removeAltAllelesIfTooManyGenotypes`: contig, start, end and alleles
-    /// only (no genotype, INFO, QUAL or filters).
+    /// `mergedVC` after `removeAltAllelesIfTooManyGenotypes`: contig, start, end and alleles;
+    /// no genotype, QUAL or filters, and in INFO only flow mode's `XC=1` (when a merged event
+    /// carries [`Event::xc`]).
     pub merged: VariantContext,
     /// `mergedAllelesListSizeBeforePossibleTrimming`: the merged allele count before the
     /// genotype-count cut (`makeAnnotatedCall` reverse-trims a call with fewer alleles).
@@ -428,8 +430,9 @@ fn interval_overlaps_read(interval: (i32, i32), read: &HcRead) -> bool {
 }
 
 /// One event's site before merging (`Event.convertToVariantContext(source)`, then possibly
-/// `replaceWithSpanDelVC`): its contig, span, reference and alternate allele, and the index of
-/// the haplotype it was first found on (its source `"HC<i>"`).
+/// `replaceWithSpanDelVC`, which keeps the attributes): its contig, span, reference and
+/// alternate allele, the index of the haplotype it was first found on (its source `"HC<i>"`),
+/// and the event's `XC` attribute ([`Event::xc`]).
 #[derive(Clone, Debug)]
 struct SiteVc {
     contig: usize,
@@ -438,6 +441,7 @@ struct SiteVc {
     ref_allele: Allele,
     alt_allele: Allele,
     source: usize,
+    xc: bool,
 }
 
 /// `getVariantsFromActiveHaplotypes(loc, haplotypes, true)`: every distinct event (`Event`
@@ -463,6 +467,7 @@ fn variants_from_active_haplotypes(loc: i32, maps: &[EventMap]) -> Vec<SiteVc> {
                         is_ref: false,
                     },
                     source: hap_number,
+                    xc: event.xc,
                 });
             }
         }
@@ -553,7 +558,8 @@ fn create_allele_mapping(
 /// `makeMergedVariantContext` = `simpleMerge(vcs, sources, KEEP_IF_ANY_UNFILTERED,
 /// PRIORITIZE, false)`: `None` without sites. The `PRIORITIZE` sort is by the first index of each
 /// site's source in the list of sources, which never decreases along the list, so the (stable)
-/// sort keeps the order.
+/// sort keeps the order. The only attribute a site can carry is `XC`, always `"1"`, so the
+/// consistent-attribute rule gives the merged site `XC=1` when any site has it.
 fn simple_merge(sites: &[SiteVc]) -> Result<Option<VariantContext>, HcError> {
     if sites.is_empty() {
         return Ok(None);
@@ -595,7 +601,14 @@ fn simple_merge(sites: &[SiteVc]) -> Result<Option<VariantContext>, HcError> {
             }
         }
     }
-    VariantContext::new(longest.contig, longest.start, longest.end, alleles).map(Some)
+    let mut merged = VariantContext::new(longest.contig, longest.start, longest.end, alleles)?;
+    if sites.iter().any(|s| s.xc) {
+        merged.info.insert(
+            EXT_COLLAPSED_TAG.to_string(),
+            InfoValue::Str("1".to_string()),
+        );
+    }
+    Ok(Some(merged))
 }
 
 /// `AssemblyBasedCallerUtils.createAlleleMapper(mergedVC, loc, haplotypes, true)`.

@@ -49,6 +49,10 @@
 // crates/rgatk-hc/tests/flow_likelihood.rs): FlowBasedAlignmentLikelihoodEngine's scores,
 // disqualification thresholds and matrices; the format is described at the section.
 //
+// Section "uncollapse" (plan 3c-1b) -> crates/rgatk-hc/tests/data/flow_uncollapse.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_uncollapse.rs): LongHomopolymerHaplotypeCollapsingEngine's uncollapse
+// after the likelihoods; the format is described at the section.
+//
 // FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
@@ -1382,9 +1386,386 @@ void writeEngine() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// uncollapse: LongHomopolymerHaplotypeCollapsingEngine after the likelihoods (plan 3c-1b Task 3)
+// ---------------------------------------------------------------------------------------------
+// HaplotypeCallerEngine.possiblyUncollapseHaplotypesInReadLikelihoods on hand-built haplotype
+// lists: new LongHomopolymerHaplotypeCollapsingEngine(t, false, fullRef, 1:<refStart>-<refEnd>,
+// logger, false, the JAVA Smith-Waterman aligner, NEW_SW_PARAMETERS), then
+// uncollapseHmersInHaplotypes(lk.alleles(), false, null), identicalBySequence, changeAlleles and
+// marginalize, exactly as HCE does. The haplotypes are on contig 1 at <locStart>-<locEnd>; the
+// reference haplotype has the CIGAR <len>M and offset locStart - refStart; each haplotype's score
+// is set; the likelihood matrix (one sample, reads r0, r1, ...) is set cell by cell.
+//
+// -> crates/rgatk-hc/tests/data/flow_uncollapse.tsv (Rust side: crates/rgatk-hc/tests/flow_uncollapse.rs):
+//   ucase\t<case>\t<t>\t<refStart>\t<locStart>\t<locEnd>\t<fullRef>
+//   uhap\t<case>\t<i>\t<bases>\t<isRef>\t<score bits>                the input list, in order
+//   uvals\t<case>\t<rows>          input likelihoods: per haplotype the reads' bits ','-joined,
+//                                  rows ';'-joined
+//   ubyref\t<case>\t<i>\t<fwd|rev>\t<bases>\t<offset>\t<collapsed>
+//                                  the private uncollapseByRef(bases, ref at the location, rev)
+//                                  of each non-reference input haplotype (by reflection)
+//   uout\t<case>\t<i>\t<bases>\t<isRef>\t<cigar|->\t<offset>\t<collapsed>\t<uniqueness>\t<score bits>\t<start>\t<end>
+//                                  uncollapseHmersInHaplotypes' list, in order
+//   ugroup\t<case>\t<key>\t<members>   identicalBySequence's map, in order: the key's index in the
+//                                  uncollapsed list and its group's indexes (','-joined)
+//   umarg\t<case>\t<rows>          the marginalised likelihoods, as uvals
+//   uerr\t<case>\t<ERR class: message>   a step threw (no later rows for the case)
+//   onhp\t<t>\t<ref>\t<ofs>\t<base>\t<true|false>   the private onHomoPolymer(ref, ofs, base, t)
+//                                  on an engine of threshold t (by reflection)
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import org.apache.logging.log4j.LogManager;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.LongHomopolymerHaplotypeCollapsingEngine;
+import org.broadinstitute.hellbender.utils.genotyper.IndexedAlleleList;
+import org.broadinstitute.hellbender.utils.haplotype.Haplotype;
+import org.broadinstitute.hellbender.utils.smithwaterman.SmithWatermanAligner;
+import org.broadinstitute.hellbender.utils.smithwaterman.SmithWatermanAlignmentConstants;
+
+Method UC_BYREF;
+Method UC_ONHP;
+Field UC_RB;
+Field UC_RO;
+Field UC_RC;
+
+void ucReflect() throws Exception {
+    var c = LongHomopolymerHaplotypeCollapsingEngine.class;
+    UC_BYREF = c.getDeclaredMethod("uncollapseByRef", byte[].class, byte[].class, boolean.class);
+    UC_BYREF.setAccessible(true);
+    UC_ONHP = c.getDeclaredMethod("onHomoPolymer", byte[].class, int.class, byte.class, int.class);
+    UC_ONHP.setAccessible(true);
+    var r = Class.forName(c.getName() + "$UncollapseResult");
+    UC_RB = r.getDeclaredField("bases");
+    UC_RB.setAccessible(true);
+    UC_RO = r.getDeclaredField("offset");
+    UC_RO.setAccessible(true);
+    UC_RC = r.getDeclaredField("collapsed");
+    UC_RC.setAccessible(true);
+}
+
+LongHomopolymerHaplotypeCollapsingEngine ucEngine(int t, byte[] fullRef, int refStart) {
+    return new LongHomopolymerHaplotypeCollapsingEngine(t, false, fullRef,
+            new SimpleInterval("1", refStart, refStart + fullRef.length - 1),
+            LogManager.getLogger("uncollapse"), false,
+            SmithWatermanAligner.getAligner(SmithWatermanAligner.Implementation.JAVA),
+            SmithWatermanAlignmentConstants.NEW_SW_PARAMETERS);
+}
+
+String ucErr(Throwable x) {
+    Throwable c = x instanceof java.lang.reflect.InvocationTargetException ? x.getCause() : x;
+    return "ERR " + c.getClass().getName() + ": " + c.getMessage();
+}
+
+String ucRows(LikelihoodMatrix<GATKRead, Haplotype> m) {
+    var rows = new ArrayList<String>();
+    for (int a = 0; a < m.numberOfAlleles(); a++) {
+        var cells = new ArrayList<String>();
+        for (int e = 0; e < m.evidenceCount(); e++) cells.add(hex(m.get(a, e)));
+        rows.add(String.join(",", cells));
+    }
+    return String.join(";", rows);
+}
+
+// One case: the haplotype list (null bases = the reference haplotype; refPos >= 0 puts it there)
+// and the reads' likelihoods (vals[allele][read]).
+void ucCase(List<String> out, String name, int t, String fullRef, int refStart, int locStart,
+            int locEnd, List<String> nonRefs, int refPos, double[][] vals) throws Exception {
+    byte[] full = fullRef.getBytes();
+    out.add("ucase\t" + name + "\t" + t + "\t" + refStart + "\t" + locStart + "\t" + locEnd + "\t" + fullRef);
+    String refBases = fullRef.substring(locStart - refStart, locEnd - refStart + 1);
+    var names = new ArrayList<String>(nonRefs);
+    if (refPos >= 0) names.add(refPos, null);
+    var haps = new ArrayList<Haplotype>();
+    for (int i = 0; i < names.size(); i++) {
+        boolean isRef = names.get(i) == null;
+        String b = isRef ? refBases : names.get(i);
+        var h = new Haplotype(b.getBytes(), isRef);
+        h.setGenomeLocation(new SimpleInterval("1", locStart, locEnd));
+        h.setScore(-1.25 * i - 0.5);
+        if (isRef) {
+            h.setCigar(TextCigarCodec.decode(b.length() + "M"));
+            h.setAlignmentStartHapwrtRef(locStart - refStart);
+        }
+        haps.add(h);
+        out.add("uhap\t" + name + "\t" + i + "\t" + b + "\t" + isRef + "\t" + hex(h.getScore()));
+    }
+    int nReads = vals[0].length;
+    var reads = new ArrayList<GATKRead>();
+    for (int r = 0; r < nReads; r++) {
+        GATKRead read = ArtificialReadUtils.createArtificialRead(TextCigarCodec.decode("10M"));
+        read.setName("r" + r);
+        reads.add(read);
+    }
+    Map<String, List<GATKRead>> evidence = new HashMap<>();
+    evidence.put("S", reads);
+    var lk = new AlleleLikelihoods<GATKRead, Haplotype>(new IndexedSampleList("S"),
+            new IndexedAlleleList<>(haps), evidence);
+    for (int a = 0; a < haps.size(); a++)
+        for (int r = 0; r < nReads; r++) lk.sampleMatrix(0).set(a, r, vals[a][r]);
+    out.add("uvals\t" + name + "\t" + ucRows(lk.sampleMatrix(0)));
+    var eng = ucEngine(t, full, refStart);
+    byte[] locRef = Arrays.copyOfRange(full, locStart - refStart, locEnd - refStart + 1);
+    for (int i = 0; i < haps.size(); i++) {
+        if (haps.get(i).isReference()) continue;
+        for (boolean rev : new boolean[] {false, true}) {
+            Object res = UC_BYREF.invoke(eng, haps.get(i).getBases(), locRef, rev);
+            out.add("ubyref\t" + name + "\t" + i + "\t" + (rev ? "rev" : "fwd") + "\t"
+                    + new String((byte[]) UC_RB.get(res)) + "\t" + UC_RO.get(res) + "\t" + UC_RC.get(res));
+        }
+    }
+    List<Haplotype> unc;
+    Map<Haplotype, List<Haplotype>> groups;
+    try {
+        unc = eng.uncollapseHmersInHaplotypes(lk.alleles(), false, null);
+        for (int i = 0; i < unc.size(); i++) {
+            Haplotype h = unc.get(i);
+            out.add("uout\t" + name + "\t" + i + "\t" + h.getBaseString() + "\t" + h.isReference() + "\t"
+                    + (h.getCigar() == null ? "-" : h.getCigar().toString()) + "\t"
+                    + h.getAlignmentStartHapwrtRef() + "\t" + h.isCollapsed() + "\t"
+                    + h.getUniquenessValue() + "\t" + hex(h.getScore()) + "\t" + h.getStart() + "\t" + h.getEnd());
+        }
+        groups = LongHomopolymerHaplotypeCollapsingEngine.identicalBySequence(unc);
+    } catch (RuntimeException x) {
+        out.add("uerr\t" + name + "\t" + ucErr(x));
+        return;
+    }
+    for (var e : groups.entrySet()) {
+        var members = new ArrayList<String>();
+        for (Haplotype m : e.getValue()) members.add(String.valueOf(m.getUniquenessValue()));
+        out.add("ugroup\t" + name + "\t" + e.getKey().getUniquenessValue() + "\t" + String.join(",", members));
+    }
+    lk.changeAlleles(unc);
+    var marg = lk.marginalize(groups);
+    out.add("umarg\t" + name + "\t" + ucRows(marg.sampleMatrix(0)));
+}
+
+String ucRandomBases(Random rnd, int n) {
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < n; i++) sb.append("ACGT".charAt(rnd.nextInt(4)));
+    return sb.toString();
+}
+
+double[][] ucRandomVals(Random rnd, int alleles, int reads) {
+    double[][] v = new double[alleles][reads];
+    double[] specials = {Double.NEGATIVE_INFINITY, 0.0, -0.0, -3.5, -3.5, -12.25};
+    for (int a = 0; a < alleles; a++)
+        for (int r = 0; r < reads; r++) {
+            int k = rnd.nextInt(10);
+            v[a][r] = k < 3 ? specials[rnd.nextInt(specials.length)]
+                    : k == 3 && rnd.nextInt(8) == 0 ? Double.NaN
+                    : -rnd.nextDouble() * 40.0;
+        }
+    return v;
+}
+
+// A random edit of s: a deletion, insertion or substitution in or around a homopolymer run of
+// at least minRun bases (or anywhere).
+String ucEdit(Random rnd, String s, int minRun) {
+    // find the runs
+    var runs = new ArrayList<int[]>();
+    for (int i = 0; i < s.length(); ) {
+        int j = i;
+        while (j < s.length() && s.charAt(j) == s.charAt(i)) j++;
+        if (j - i >= minRun) runs.add(new int[] {i, j});
+        i = j;
+    }
+    int len = s.length();
+    int kind = rnd.nextInt(9);
+    int[] run = runs.isEmpty() ? null : runs.get(rnd.nextInt(runs.size()));
+    switch (kind) {
+        case 0: case 1: case 2: { // deletion inside a run
+            if (run == null) break;
+            int rl = run[1] - run[0];
+            int k = 1 + rnd.nextInt(Math.max(1, Math.min(rl - 1, 10)));
+            int at = run[0] + rnd.nextInt(Math.max(1, rl - k + 1));
+            return s.substring(0, at) + s.substring(Math.min(len, at + k));
+        }
+        case 3: { // deletion just before a run
+            if (run == null || run[0] == 0) break;
+            int k = 1 + rnd.nextInt(Math.min(run[0], 4));
+            return s.substring(0, run[0] - k) + s.substring(run[0]);
+        }
+        case 4: { // deletion just after a run
+            if (run == null || run[1] >= len) break;
+            int k = 1 + rnd.nextInt(Math.min(len - run[1], 4));
+            return s.substring(0, run[1]) + s.substring(run[1] + k);
+        }
+        case 5: { // insertion into a run
+            if (run == null) break;
+            int at = run[0] + rnd.nextInt(run[1] - run[0] + 1);
+            String ins = rnd.nextBoolean() ? String.valueOf(s.charAt(run[0])).repeat(1 + rnd.nextInt(3))
+                    : ucRandomBases(rnd, 1 + rnd.nextInt(3));
+            return s.substring(0, at) + ins + s.substring(at);
+        }
+        default: break;
+    }
+    // a substitution, deletion or insertion anywhere
+    int at = rnd.nextInt(len);
+    int what = rnd.nextInt(3);
+    if (what == 0) {
+        char c = "ACGT".charAt(rnd.nextInt(4));
+        return s.substring(0, at) + c + s.substring(at + 1);
+    } else if (what == 1 && len > 2) {
+        int k = 1 + rnd.nextInt(Math.min(3, len - at));
+        return s.substring(0, at) + s.substring(at + k);
+    } else {
+        return s.substring(0, at) + ucRandomBases(rnd, 1 + rnd.nextInt(3)) + s.substring(at);
+    }
+}
+
+void ucHandCases(List<String> out) throws Exception {
+    Random rnd = new Random(31);
+    String l = "CGTACGGTCATGCAGTCAGGCTACGTCATG";      // 30 bases, no run of 3
+    String r = "GTCAGCTAGCATGCGTACTGCAGTCGATGC";      // 30 bases
+    String a25 = "A".repeat(25), a20 = "A".repeat(20);
+    String full = l + a25 + r;
+    int rs = 1001, re = rs + full.length() - 1;
+    // a ref run of 25 at t 20; deletions inside the run (one to 20, one to 19, one to 22)
+    ucCase(out, "inside", 20, full, rs, rs + 5, re - 5,
+            List.of(l.substring(5) + a20 + r.substring(0, 25),
+                    l.substring(5) + "A".repeat(19) + r.substring(0, 25),
+                    l.substring(5) + "A".repeat(22) + r.substring(0, 25)),
+            3, ucRandomVals(rnd, 4, 5));
+    // deletions before and after the run, the run itself collapsed to 20
+    ucCase(out, "before_after", 20, full, rs, rs + 5, re - 5,
+            List.of(l.substring(5, 28) + a20 + r.substring(0, 25),
+                    l.substring(5) + a20 + r.substring(3, 25),
+                    l.substring(5, 29) + a25 + r.substring(0, 25),
+                    l.substring(5) + a25 + r.substring(2, 25)),
+            0, ucRandomVals(rnd, 5, 4));
+    // an uncollapsed non-reference haplotype equal to the reference, before it (the reference
+    // group moves to the end) and after it
+    String collapsedRef = l.substring(5) + a20 + r.substring(0, 25);
+    String snp = l.substring(5, 10) + "G" + l.substring(11) + a20 + r.substring(0, 25);
+    ucCase(out, "equal_ref_first", 20, full, rs, rs + 5, re - 5,
+            List.of(snp, collapsedRef, l.substring(5) + a25 + "T" + r.substring(1, 25)), 2, ucRandomVals(rnd, 4, 6));
+    ucCase(out, "equal_ref_after", 20, full, rs, rs + 5, re - 5,
+            List.of(snp, collapsedRef), 0, ucRandomVals(rnd, 3, 6));
+    // the same SNP on a collapsed and on a plain haplotype, in both orders
+    String snpPlain = l.substring(5, 10) + "G" + l.substring(11) + a25 + r.substring(0, 25);
+    ucCase(out, "snp_shared", 20, full, rs, rs + 5, re - 5,
+            List.of(snp, snpPlain), 2, ucRandomVals(rnd, 3, 3));
+    // the haplotype starts inside the run: a deletion at its first base
+    ucCase(out, "first_base", 20, full, rs, rs + 30, re - 5,
+            List.of(a20 + r.substring(0, 25), "A".repeat(21) + r.substring(0, 25), "C" + a20 + r.substring(0, 25)),
+            3, ucRandomVals(rnd, 4, 4));
+    // the haplotype ends inside the run
+    ucCase(out, "last_base", 20, full, rs, rs + 5, rs + 54,
+            List.of(l.substring(5) + a20, l.substring(5) + "A".repeat(18), l.substring(5) + "A".repeat(21) + "G"),
+            1, ucRandomVals(rnd, 4, 4));
+    // two runs, one deletion in each, at t 12
+    String full2 = l + "C".repeat(15) + "GTAG" + "T".repeat(16) + r;
+    int re2 = rs + full2.length() - 1;
+    ucCase(out, "two_runs", 12, full2, rs, rs + 2, re2 - 2,
+            List.of(l.substring(2) + "C".repeat(12) + "GTAG" + "T".repeat(12) + r.substring(0, 28),
+                    l.substring(2) + "C".repeat(12) + "GTAG" + "T".repeat(16) + r.substring(0, 28),
+                    l.substring(2) + "C".repeat(15) + "GTG" + "T".repeat(12) + r.substring(0, 28)),
+            3, ucRandomVals(rnd, 4, 3));
+    // a run of exactly t + 1 and of t at the threshold
+    String full3 = l + "G".repeat(13) + r;
+    ucCase(out, "threshold", 12, full3, rs, rs, rs + full3.length() - 1,
+            List.of(l + "G".repeat(12) + r, l + "G".repeat(11) + r, l + "G".repeat(10) + r),
+            1, ucRandomVals(rnd, 4, 2));
+    // a tie between forward and reverse: a deletion of a G between two runs
+    String full4 = l + "A".repeat(14) + "G" + "A".repeat(14) + r;
+    ucCase(out, "tie", 12, full4, rs, rs, rs + full4.length() - 1,
+            List.of(l + "A".repeat(28) + r, l + "A".repeat(12) + "G" + "A".repeat(12) + r), 2, ucRandomVals(rnd, 3, 3));
+    // no reference haplotype: identicalBySequence throws
+    ucCase(out, "no_ref", 20, full, rs, rs + 5, re - 5,
+            List.of(collapsedRef, snp), -1, ucRandomVals(rnd, 2, 2));
+    // a non-reference haplotype with the reference's bases (before uncollapsing)
+    ucCase(out, "nonref_is_ref", 20, full, rs, rs + 5, re - 5,
+            List.of(l.substring(5) + a25 + r.substring(0, 25), collapsedRef), 1, ucRandomVals(rnd, 3, 3));
+}
+
+void ucRandomCases(List<String> out) throws Exception {
+    Random rnd = new Random(20261212);
+    int[] ts = {20, 12, 5, 3};
+    for (int c = 0; c < 160; c++) {
+        int t = ts[rnd.nextInt(ts.length)];
+        StringBuilder sb = new StringBuilder(ucRandomBases(rnd, 5 + rnd.nextInt(20)));
+        int nRuns = 1 + rnd.nextInt(2);
+        for (int k = 0; k < nRuns; k++) {
+            char b = "ACGT".charAt(rnd.nextInt(4));
+            sb.append(String.valueOf(b).repeat(Math.max(1, t - 2 + rnd.nextInt(10))));
+            sb.append(ucRandomBases(rnd, rnd.nextInt(12)));
+        }
+        sb.append(ucRandomBases(rnd, 5 + rnd.nextInt(20)));
+        String full = sb.toString();
+        int rs = 1 + rnd.nextInt(5000);
+        int padL = rnd.nextInt(6), padR = rnd.nextInt(6);
+        int ls = rs + padL, le = rs + full.length() - 1 - padR;
+        String ref = full.substring(padL, full.length() - padR);
+        var set = new LinkedHashSet<String>();
+        int n = 1 + rnd.nextInt(5);
+        for (int k = 0; k < n * 3 && set.size() < n; k++) {
+            String h = ucEdit(rnd, ref, Math.max(2, t - 3));
+            if (rnd.nextInt(3) == 0) h = ucEdit(rnd, h, Math.max(2, t - 3));
+            if (!h.isEmpty() && !h.equals(ref)) set.add(h);
+        }
+        if (set.isEmpty()) set.add(ref.substring(1));
+        var list = new ArrayList<>(set);
+        int refPos = rnd.nextInt(list.size() + 1);
+        ucCase(out, "rnd" + c, t, full, rs, ls, le, list, refPos,
+                ucRandomVals(rnd, list.size() + 1, 1 + rnd.nextInt(6)));
+    }
+}
+
+// Cases where uncollapseByRef forward and reverse give results of one length but different bases
+// (the forward one wins the tie), found by search: up to 6, from small references at t 3 to 5.
+void ucTieCases(List<String> out) throws Exception {
+    Random rnd = new Random(77);
+    int found = 0;
+    for (int attempt = 0; attempt < 200000 && found < 6; attempt++) {
+        int t = 3 + rnd.nextInt(3);
+        StringBuilder sb = new StringBuilder(ucRandomBases(rnd, 2 + rnd.nextInt(5)));
+        for (int k = 0; k < 2; k++) {
+            sb.append(String.valueOf("ACGT".charAt(rnd.nextInt(4))).repeat(t - 1 + rnd.nextInt(4)));
+            sb.append(ucRandomBases(rnd, rnd.nextInt(4)));
+        }
+        sb.append(ucRandomBases(rnd, 2 + rnd.nextInt(5)));
+        String ref = sb.toString();
+        String h = ucEdit(rnd, ref, Math.max(2, t - 1));
+        if (rnd.nextBoolean()) h = ucEdit(rnd, h, Math.max(2, t - 1));
+        if (h.isEmpty() || h.equals(ref)) continue;
+        var eng = ucEngine(t, ref.getBytes(), 1);
+        byte[] f = (byte[]) UC_RB.get(UC_BYREF.invoke(eng, h.getBytes(), ref.getBytes(), false));
+        byte[] r = (byte[]) UC_RB.get(UC_BYREF.invoke(eng, h.getBytes(), ref.getBytes(), true));
+        if (f.length != r.length || Arrays.equals(f, r)) continue;
+        found++;
+        ucCase(out, "tie" + found, t, ref, 1, 1, ref.length(), List.of(h), rnd.nextInt(2),
+                ucRandomVals(rnd, 2, 3));
+    }
+    System.out.println("tie cases: " + found);
+}
+
+void ucOnHomopolymer(List<String> out) throws Exception {
+    String[] refs = {"AAAAACGT", "CAAAAA", "AAAA", "GGGGGGGGGG", "ACGTACGT", "TTTCCCC"};
+    for (int t : new int[] {1, 3, 4, 5}) {
+        var eng = ucEngine(t, "ACGT".getBytes(), 1);
+        for (String ref : refs)
+            for (int ofs = -6; ofs <= ref.length() + 1; ofs++)
+                for (char b : new char[] {'A', 'C', 'G', 'T'}) {
+                    Object v = UC_ONHP.invoke(eng, ref.getBytes(), ofs, (byte) b, t);
+                    out.add("onhp\t" + t + "\t" + ref + "\t" + ofs + "\t" + b + "\t" + v);
+                }
+    }
+}
+
+void writeUncollapse() throws Exception {
+    ucReflect();
+    var out = new ArrayList<String>();
+    ucHandCases(out);
+    ucRandomCases(out);
+    ucTieCases(out);
+    ucOnHomopolymer(out);
+    Files.write(Paths.get(OUT_DIR + "flow_uncollapse.tsv"), out);
+    System.out.println("flow_uncollapse.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
-// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine) runs only
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse) runs only
 // those sections; unset, every section runs.
 String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
 Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
@@ -1395,4 +1776,5 @@ if (runs("clipping")) { writeClipping(); writeFinalizeFlow(); }
 if (runs("pruner")) writePruner();
 if (runs("reads")) writeReads();
 if (runs("engine")) writeEngine();
+if (runs("uncollapse")) writeUncollapse();
 /exit

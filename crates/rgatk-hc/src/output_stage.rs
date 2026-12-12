@@ -35,6 +35,7 @@ use crate::annotate::{annotate_except_qd, annotate_gvcf};
 use crate::call_region::{finish_event, AnnotationOptions, PendingRecord, RegionCalls};
 use crate::calling::reverse_trim_alleles;
 use crate::error::HcError;
+use crate::flow::collapse::EXT_COLLAPSED_TAG;
 use crate::genotyping::EventCall;
 use crate::variant::{Allele, VariantContext};
 
@@ -165,15 +166,21 @@ pub fn default_annotator(
     }
 }
 
-/// `makeAnnotatedCall` for a call of `event`: `annotate`, then `reverseTrimAlleles` when the
-/// annotated call has a different number of alleles than the merged site before the
-/// genotype-count cut. The QD is left to the caller.
+/// `makeAnnotatedCall` for a call of `event`: `annotate`, the merged site's `XC` (flow mode)
+/// copied onto the call, then `reverseTrimAlleles` when the annotated call has a different number
+/// of alleles than the merged site before the genotype-count cut. The QD is left to the caller.
 pub(crate) fn make_annotated_call(
     call: VariantContext,
     event: &EventCall,
     annotate: &mut Annotator<'_>,
 ) -> Result<(VariantContext, QdValue), HcError> {
-    let (annotated, qd) = annotate(call, event)?;
+    let (mut annotated, qd) = annotate(call, event)?;
+    // propagate the tag indicating that the VC was collapsed (flow mode's XC)
+    if let Some(xc) = event.merged.info.get(EXT_COLLAPSED_TAG) {
+        annotated
+            .info
+            .insert(EXT_COLLAPSED_TAG.to_string(), xc.clone());
+    }
     let vc = if annotated.alleles.len() == event.merged_allele_count_before_trimming {
         annotated
     } else {
