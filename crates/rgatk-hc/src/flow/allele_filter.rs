@@ -17,18 +17,30 @@
 //!    in one, singletons too) come from a union-find; their order does not matter, since every set
 //!    starts again from all haplotypes and the outputs are unions.
 //! 3. Per set, until nothing is removed: the active alleles (events of the set on the active
-//!    haplotypes, in the active `HashSet`'s iteration order, first occurrence kept); per allele
+//!    haplotypes, in the active `HashSet`'s iteration order, first occurrence kept; the set is
+//!    `new HashSet<>(readLikelihoods.alleles())`); per allele
 //!    the reads marginalised to {allele, its inverse} (the haplotypes carrying it, the others), its
 //!    RPL (`min(PL[1] - PL[0], PL[2] - PL[0])` of `[inverse, allele]` genotyped at the RPL ploidy)
 //!    and SOR (the whole-coverage strand table); candidates by RPL above -30 or SOR above 3; any
 //!    candidate flags every active allele's start as suspicious; the first candidate's
 //!    haplotypes are disabled when more than one allele is active, or when the only one has
-//!    RPL >= 0.
+//!    RPL >= 0. They leave the active set by `activeHaplotypes.removeAll(list)`, the list being
+//!    the active haplotypes carrying the allele in the likelihoods' order: `AbstractSet
+//!    .removeAll` calls `remove` per list element when the set is larger than the list, and
+//!    otherwise (the list holds every active haplotype) removes through the set's iterator, which
+//!    leaves a tree bin's order otherwise alone ([`JavaHashOrder::remove_all`]).
 //! 4. The kept haplotypes go into a `HashSet`, then a `HashMap` (`removeAllelesToSubset`), and the
 //!    likelihoods are marginalised in that map's order: **the haplotype order genotyping sees is
 //!    Java `HashMap` iteration order**, modelled by [`JavaHashOrder`] with GATK's
-//!    `Haplotype.hashCode` (`Arrays.hashCode(getBases())`). A bin that would become a tree bin
-//!    (whose order is not modelled) is `HcError::Internal`, never a guess.
+//!    `Haplotype.hashCode` (`Arrays.hashCode(getBases())`).
+//!
+//! Tree bins (9 or more haplotypes in one bin of a table of 64 or more) are modelled, from the
+//! clean-room spec `hashmap-tree-bins.md`. The one case that stays an error is haplotypes with
+//! equal hash codes but different bases meeting in a tree bin: `Haplotype` is not
+//! self-comparable, so Java orders them by identity hash codes, which no run reproduces. That is
+//! `HcError::Internal`, never a guess. With `RGATK_HC_STATS=1` a region whose allele filtering
+//! treeified a bin is named on stderr (`RGATK_HC_STATS flow allele filter tree bin at …`, in the
+//! order the workers finish).
 //!
 //! GATK's `InverseAllele` is [`FilterAllele::Inverse`], a reference-flagged allele; the order of
 //! the two-allele map (`HashMap` of the alternate `Allele` and its `InverseAllele`) is modelled
@@ -37,7 +49,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use rgatk_java::arrays_hash_code_bytes;
-use rgatk_java::hash_order::{JavaHashOrder, TreeBin};
+use rgatk_java::hash_order::{JavaHashOrder, Nondeterministic};
 
 use crate::annotate::strand_bias::{calculate_sor, contingency_table_wrt_all, Table};
 use crate::error::HcError;
@@ -245,7 +257,8 @@ impl DisjointSets {
 /// built first, as HaplotypeCallerEngine.java:926-938 runs it. `likelihoods.alleles` index
 /// `haplotypes` (the trimmed or uncollapsed list); `full_ref` starts at `padded_ref_loc.0`.
 /// `rpl_ploidy` is the RPL genotyping's ploidy ([`rpl_ploidy`]); below 2 it is GATK's
-/// `ArrayIndexOutOfBoundsException`. A `HashMap` tree bin is `HcError::Internal` naming
+/// `ArrayIndexOutOfBoundsException`. Haplotypes with equal hash codes meeting in a `HashMap`
+/// tree bin (an order that depends on identity hash codes) are `HcError::Internal` naming
 /// `contig_name:region.start-region.end`.
 pub fn filter_alleles(
     likelihoods: &AlleleLikelihoods<usize>,
@@ -308,12 +321,14 @@ fn run(
     contig_name: &str,
     mut trace: Option<&mut Vec<Vec<FilterIteration>>>,
 ) -> Result<AlleleFilterOutcome, HcError> {
-    let tree_bin = |_: TreeBin| {
+    let tree_bin = |_: Nondeterministic| {
         HcError::Internal(format!(
-            "Java HashMap tree bin in allele filtering at {contig_name}:{}-{}",
+            "Java HashMap tree bin with equal hash codes in allele filtering at {contig_name}:{}-{} \
+             (the order depends on identity hash codes)",
             region.start, region.end
         ))
     };
+    let mut treeifies = 0;
     let haps: Vec<&Haplotype> = likelihoods
         .alleles
         .iter()
@@ -386,12 +401,13 @@ fn run(
     // 3. per set, remove weak alleles
     let mut disabled = vec![false; n];
     let mut suspicious = BTreeSet::new();
-    let capacity = (((n as f32) / 0.75f32) as usize + 1).max(16);
     for set in 0..set_count {
-        let mut active: JavaHashOrder<HapKey<'_>> = JavaHashOrder::with_initial_capacity(capacity);
+        // new HashSet<>(readLikelihoods.alleles())
+        let mut active: JavaHashOrder<HapKey<'_>> = JavaHashOrder::for_hash_set_copy(n);
         for (p, &hash) in hashes.iter().enumerate() {
             active.insert(hash, key(p)).map_err(tree_bin)?;
         }
+        treeifies += active.treeifies();
         let mut iterations = Vec::new();
         loop {
             let mut active_alleles: Vec<usize> = Vec::new();
@@ -445,16 +461,21 @@ fn run(
                     ));
                 }
                 let victim = active_alleles[candidates[0]];
-                for &p in &active_pos {
-                    if carriers[victim][p] {
-                        for (q, d) in disabled.iter_mut().enumerate() {
-                            if haps[q] == haps[p] {
-                                *d = true;
-                            }
+                // alleleHaplotypeMap.get(candidateToDisable): the active haplotypes carrying it,
+                // in the likelihoods' order
+                let to_remove: Vec<(i32, HapKey<'_>)> = active_pos
+                    .iter()
+                    .filter(|&&p| carriers[victim][p])
+                    .map(|&p| (hashes[p], key(p)))
+                    .collect();
+                for (_, k) in &to_remove {
+                    for (q, d) in disabled.iter_mut().enumerate() {
+                        if haps[q] == k.hap {
+                            *d = true;
                         }
-                        active.remove(hashes[p], &key(p));
                     }
                 }
+                active.remove_all(&to_remove);
                 removed = Some(columns[victim].clone());
             }
             if trace.is_some() {
@@ -477,9 +498,13 @@ fn run(
     for p in (0..n).filter(|&p| !disabled[p]) {
         eventual.insert(hashes[p], key(p)).map_err(tree_bin)?;
     }
-    let mut subset: JavaHashOrder<HapKey<'_>> = JavaHashOrder::new();
-    for k in eventual.iter() {
-        subset.insert(hashes[k.pos], *k).map_err(tree_bin)?;
+    let subset = eventual.reinsert_copy().map_err(tree_bin)?;
+    treeifies += eventual.treeifies() + subset.treeifies();
+    if treeifies > 0 && crate::run::stats_wanted() {
+        eprintln!(
+            "RGATK_HC_STATS flow allele filter tree bin at {contig_name}:{}-{}",
+            region.start, region.end
+        );
     }
     let mapping: Vec<(Kept, Vec<usize>)> = subset
         .iter()
@@ -539,7 +564,9 @@ fn allele_stats(
 ) -> Result<FilterAlleleStats, HcError> {
     let (alt_hash, inverse_hash) = filter_allele_hashes(&event.alt_allele);
     let mut order: JavaHashOrder<FilterAllele> = JavaHashOrder::new();
-    let two_keys = |_: TreeBin| HcError::Internal("a two-key HashMap became a tree bin".into());
+    let two_keys = |_: Nondeterministic| {
+        HcError::Internal("a two-key HashMap order depends on identity hash codes".into())
+    };
     order
         .insert(alt_hash, FilterAllele::Alt)
         .map_err(two_keys)?;

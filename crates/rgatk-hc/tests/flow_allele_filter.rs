@@ -8,7 +8,8 @@
 //!   iteration of every allele set (active alleles in `HashSet` order, their PLs, strand tables,
 //!   SORs and the allele removed), from GATK's own debug log.
 //! - `BaseUtils.equalUpToHmerChange` (runs of 128 and more) and `Haplotype.insertAllele`.
-//! - A Java `HashMap` bin that would become a tree bin is an error naming the region.
+//! - A Java `HashMap` tree bin is modelled; haplotypes with equal hash codes meeting in one
+//!   (an order Java takes from identity hash codes) are an error naming the region.
 //! - The RPL ploidy is at least 2, so a haploid run filters as a diploid one.
 
 mod common;
@@ -449,15 +450,19 @@ fn spread(h: i32) -> i32 {
     h ^ (((h as u32) >> 16) as i32)
 }
 
-#[test]
-fn tree_bin_is_an_error() {
-    // 48 haplotypes (a 128-bin activeHaplotypes table), 9 of them in one bin
+/// 48 haplotypes (a 128-bin `activeHaplotypes` table) on a 74-base reference, 9 of them (2-SNP
+/// variants) in one bin; `pair`, if given, replaces two of those nine by two 3-SNP variants with
+/// one hash code (`Arrays.hashCode` collides) in that bin. Filtered at ploidy 2 over `chrT:25-60`.
+fn filter_tree_bin_case(pair: Option<[&[u8]; 2]>) -> Result<AlleleFilterOutcome, HcError> {
     let loc_ref = b"CGTAGCTTGACCTAGGCATCGAGCTACTGACGTTAGCCATGGTACGTTATGCATGCAGTCCGATCGATCAGG";
     let mut full_ref = b"GATTACAGGC".to_vec();
     full_ref.extend_from_slice(loc_ref);
     full_ref.extend_from_slice(b"TTGACCGATC");
     let (ref_start, loc) = (1, (11, 10 + loc_ref.len() as i32));
+    let bin_of = |b: &[u8]| (spread(arrays_hash_code_bytes(b)) & 127) as usize;
+    let target = pair.map(|p| bin_of(p[0]));
     let mut by_bin: Vec<Vec<Vec<u8>>> = vec![Vec::new(); 128];
+    let wanted = if pair.is_some() { 7 } else { 9 };
     'search: for i in 2..loc_ref.len() - 2 {
         for j in i + 3..loc_ref.len() - 2 {
             for (bi, bj) in [(b'A', b'C'), (b'G', b'T'), (b'T', b'A')] {
@@ -467,9 +472,9 @@ fn tree_bin_is_an_error() {
                 let mut b = loc_ref.to_vec();
                 b[i] = bi;
                 b[j] = bj;
-                let bin = (spread(arrays_hash_code_bytes(&b)) & 127) as usize;
+                let bin = bin_of(&b);
                 by_bin[bin].push(b);
-                if by_bin[bin].len() == 9 {
+                if by_bin[bin].len() == wanted && target.is_none_or(|t| t == bin) {
                     break 'search;
                 }
             }
@@ -477,9 +482,15 @@ fn tree_bin_is_an_error() {
     }
     let full_bin = by_bin
         .iter()
-        .position(|v| v.len() == 9)
-        .expect("9 in one bin");
+        .enumerate()
+        .position(|(k, v)| v.len() == wanted && target.is_none_or(|t| t == k))
+        .expect("a full bin");
     let mut bases: Vec<Vec<u8>> = by_bin[full_bin].clone();
+    if let Some(p) = pair {
+        assert_eq!(arrays_hash_code_bytes(p[0]), arrays_hash_code_bytes(p[1]));
+        assert_ne!(p[0], p[1]);
+        bases.extend(p.iter().map(|b| b.to_vec()));
+    }
     for (k, v) in by_bin.iter().enumerate() {
         if k != full_bin {
             for b in v.iter().take(2) {
@@ -518,7 +529,7 @@ fn tree_bin_is_an_error() {
         active: true,
     };
     let full_end = ref_start + full_ref.len() as i32 - 1;
-    match filter_alleles(
+    filter_alleles(
         &lk,
         &haps,
         &full_ref,
@@ -526,12 +537,34 @@ fn tree_bin_is_an_error() {
         2,
         &region,
         "chrT",
-    ) {
-        Err(HcError::Internal(m)) => {
-            assert_eq!(m, "Java HashMap tree bin in allele filtering at chrT:25-60")
-        }
+    )
+}
+
+#[test]
+fn tree_bin_with_distinct_hashes_is_modelled() {
+    // 9 haplotypes with distinct hash codes in one bin: a tree bin, ordered by the hashes.
+    let outcome = filter_tree_bin_case(None).expect("a tree bin of distinct hashes is modelled");
+    assert_eq!(outcome.assembled_haps, 48);
+    assert_eq!(
+        outcome.likelihoods.number_of_alleles() + outcome.filtered_haps,
+        48
+    );
+}
+
+#[test]
+fn tree_bin_with_equal_hashes_is_an_error() {
+    // Two haplotypes whose bases differ but whose Arrays.hashCode is equal (2372466248 as
+    // unsigned), with 7 more in their bin: Java orders them by identity hash codes.
+    let a = b"CGGAGCTTGACCTAGGCATCGAGCCACTGACGTTAGCCATGGTACGTTATGCATGCAGTCCGATCTATCAGG";
+    let b = b"CGAAGCTTGACCTAGGCATCGAGCTACTGACATTAGCCCTGGTACGTTATGCATGCAGTCCGATCGATCAGG";
+    match filter_tree_bin_case(Some([a, b])) {
+        Err(HcError::Internal(m)) => assert_eq!(
+            m,
+            "Java HashMap tree bin with equal hash codes in allele filtering at chrT:25-60 \
+             (the order depends on identity hash codes)"
+        ),
         other => panic!(
-            "expected the tree-bin error, got {:?}",
+            "expected the equal-hash tree-bin error, got {:?}",
             other.map(|o| o.likelihoods.alleles)
         ),
     }

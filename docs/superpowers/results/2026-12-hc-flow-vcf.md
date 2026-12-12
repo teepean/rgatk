@@ -228,6 +228,36 @@ rgatk now reads a flow read without `tp` as GATK does, through FlowBasedRead's v
 - GATK logs `Vestigial read format detected: <read>` once per run on such reads. rgatk does not
   log this.
 
+### Java `HashMap` tree bins in allele filtering (Task 11): modelled, region PASS
+
+- **What happened.** On Linux the `ug.chr20` flow gate stopped with rgatk's internal error
+  `Java HashMap tree bin in allele filtering` in 1 region. An error ends the run, so later
+  regions were not reached. Allele filtering keeps haplotypes in Java `HashSet`s and a
+  `HashMap`, and their iteration order decides the haplotype order genotyping sees. A bin of
+  9 or more haplotypes in a table of 64 or more bins becomes a red-black *tree bin*, whose order
+  rgatk did not model.
+- **The fix.** `rgatk_java::hash_order::JavaHashOrder` now models tree bins from the clean-room
+  spec `hashmap-tree-bins.md` (black-box JVM experiments; no OpenJDK source). It covers
+  treeify, insertion, the growth split, `remove` and iterator removal, `removeAll`'s choice
+  between them, and the copy constructors.
+  - It matches the JVM on all 3,224 rows of `hash_order_tree.tsv`: 2,238 rows with tree bins,
+    and the 164 `NONDET` rows as errors.
+  - Allele filtering now takes GATK's `removeAll` path (`AbstractSet.removeAll`): `remove` per
+    element when the set is larger than the list, and iterator removal otherwise.
+- **What stays an error.** Two different haplotypes with equal hash codes meeting in a tree
+  bin. `Haplotype` is not self-comparable, so Java orders them by identity hash codes, which
+  no run reproduces. The error text now says so.
+- **Count.** With `RGATK_HC_STATS=1`, rgatk names each region whose allele filtering built a
+  tree bin (`RGATK_HC_STATS flow allele filter tree bin at …`).
+- **Mac check of the failing region** (GATK 4.6.2.0, `GATK_XMX=16g`; rgatk at 1 and 8
+  threads):
+  - The run completes. Header (without `##GATKCommandLine`) and records are `cmp`-identical to
+    GATK's, at both thread counts: 7 records, all with `FILTERED_HAPS>0`.
+  - The region's allele filtering builds a tree bin, but never takes the `removeAll` iterator
+    path: per-element `remove` gives the same records there.
+  - The binary before the fix still stops there with the old error.
+  - The full `ug.chr20` gate is to be rerun on Linux.
+
 ## Oracle answers that contradicted the recon
 
 - A read whose read group the header lacks fails at the downsampler's sample partitioner, in
