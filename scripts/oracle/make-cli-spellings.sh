@@ -44,6 +44,8 @@
 #                built by scripts/oracle/make-hc-gvcf-cases.sh)   {GVCF_BED} tests/fixtures/hc/gvcf_allref.bed
 #   {IN_LIST}    <dir>/in.list, a Barclay collection list file holding {BAM}
 #   {ARGS_FILE}  <dir>/args1.txt, made from tests/fixtures/cli/argfiles/hc/<case>.txt
+#   {FLOW_REF}   tests/fixtures/hc/flow/ref_flow.fa   {FLOW_BAM}  tests/golden/hc/inputs/flow_basic.bam
+#                (the synthetic Ultima fixture of the --flow-mode ADVANCED goldens)
 # Oracle logs go to data/cli-spellings-logs/hc.<case>.log (git-ignored).
 #
 # ggvcf: tests/golden/cli/ggvcf-spellings.exit.tsv: run every command line of
@@ -151,6 +153,8 @@ HC_WGSE="$ROOT/tests/golden/cli/hc-wgse.vcf"
 
 hc_expand() { # text dir -> text with the HaplotypeCaller placeholders expanded
   local t="$1" d="$2"
+  t="${t//\{FLOW_REF\}/$ROOT/tests/fixtures/hc/flow/ref_flow.fa}"
+  t="${t//\{FLOW_BAM\}/$HC_IN/flow_basic.bam}"
   t="${t//\{REF\}/$HC_REF}"
   t="${t//\{BAM\}/$HC_IN/synthetic.bam}"
   t="${t//\{CRAM\}/$HC_IN/synthetic.cram}"

@@ -311,7 +311,8 @@ fn flow_region_goldens_need_the_mode() {
 
 /// `rgatk-hc-regions --flow-mode ADVANCED` writes GATK's `--assembly-region-out` (the cases whose
 /// regions need the mode's MQ minimum and `-mbq`), its front end alone on threads gives the same
-/// summary, and it refuses any other `--flow-mode` value and flow-mode `-O`.
+/// summary, it refuses any other `--flow-mode` value, and with `-O` it writes GATK's flow-mode
+/// VCF, on one thread and on three.
 #[test]
 fn regions_binary_runs_flow_mode() {
     use std::process::Command;
@@ -352,13 +353,26 @@ fn regions_binary_runs_flow_mode() {
         let (code, err) = run(&case, &["--flow-mode", bad]);
         assert_eq!(code, Some(2), "--flow-mode {bad}: {err}");
     }
-    let vcf = dir.path().join("out.vcf");
-    let (code, err) = run(
-        &case,
-        &["--flow-mode", "ADVANCED", "-O", vcf.to_str().unwrap()],
-    );
-    assert_eq!(code, Some(2), "-O: {err}");
-    assert!(!vcf.exists());
+    assert_eq!(case.name, "flow_basic");
+    for threads in ["1", "3"] {
+        let vcf = dir.path().join(format!("out.{threads}.vcf"));
+        let (code, err) = run(
+            &case,
+            &[
+                "--flow-mode",
+                "ADVANCED",
+                "-O",
+                vcf.to_str().unwrap(),
+                "--threads",
+                threads,
+            ],
+        );
+        assert_eq!(code, Some(0), "-O: {err}");
+        assert!(
+            std::fs::read(&vcf).unwrap() == flow_golden("flow_basic", "vcf"),
+            "-O ({threads} threads): the VCF differs from GATK's"
+        );
+    }
 }
 
 /// A HaplotypeCaller run's front end follows `HcRunConfig::flow` on one thread and on several:

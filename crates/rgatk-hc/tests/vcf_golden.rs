@@ -29,8 +29,8 @@ fn without_qd(record: &str) -> String {
 #[test]
 fn vcf_matches_gatk_goldens() {
     let cases = cases();
-    // 40 `ok` cases, 2 `fail:` cases (no output file is left behind)
-    assert_eq!(cases.len(), 42, "vcf_cases.tsv");
+    // 40 `ok` cases, 3 `fail:` cases (no output file is left behind)
+    assert_eq!(cases.len(), 43, "vcf_cases.tsv");
     let dir = tempfile::tempdir().unwrap();
     for threads in [1, 4] {
         let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {

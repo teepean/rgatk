@@ -45,10 +45,12 @@
 //! factor 0, the collapse size read from the header). GATK's flow-mode state also has the
 //! blocks its allele filtering writes after the likelihoods ("found after subsetting by
 //! alleles"), which this tool does not write; and its bamout holds the haplotypes left after
-//! that filtering, which `--haplotypes-out` (the assembled ones) does not. Flow-mode calling is
-//! not ported yet, so with `-O` it is an error.
+//! that filtering, which `--haplotypes-out` (the assembled ones) does not. With `-O` the VCF is
+//! flow mode's, as `rgatk HaplotypeCaller --flow-mode ADVANCED` writes it (with the mode's flow
+//! INFO lines; at `--sample-ploidy 1` rgatk's ploidy-1 note).
 //!
-//! With `RGATK_HC_STATS=1` and `--flow-mode ADVANCED`, an assembling run prints on stderr
+//! With `RGATK_HC_STATS=1` and `--flow-mode ADVANCED`, an assembling run (and an `-O` run, from
+//! its region stage) prints on stderr
 //! `RGATK_HC_STATS flow pruner tie cut-off regions <n>`, then `RGATK_HC_STATS flow pruner tie
 //! cut-off at <contig>:<start>-<end>` for each such region: where the adaptive pruner stopped at
 //! its variant cap with tied chains queued, the only place GATK's assembly may differ (its order
@@ -156,11 +158,6 @@ fn parse_args() -> Result<Args, String> {
     }
     if args.reference.is_none() || args.input.is_none() {
         return Err(USAGE.to_string());
-    }
-    if args.flow.is_some() && args.vcf_out.is_some() {
-        return Err(
-            "--flow-mode ADVANCED with -O: flow-mode calling is not ported yet".to_string(),
-        );
     }
     let debug_outputs = args.igv_out.is_some()
         || args.reads_out.is_some()
@@ -360,7 +357,11 @@ past k=25), {} without variation, {} trimmed, {} reach genotyping ({} haplotype 
             asm.genotyped,
             asm.haplotype_records
         );
-        if mode.flow().is_some() && std::env::var("RGATK_HC_STATS").is_ok_and(|v| v == "1") {
+        // (an -O run prints them from its region stage)
+        if mode.flow().is_some()
+            && records.is_none()
+            && std::env::var("RGATK_HC_STATS").is_ok_and(|v| v == "1")
+        {
             eprintln!(
                 "RGATK_HC_STATS flow pruner tie cut-off regions {}",
                 asm.pruner_tied_at_cut_off

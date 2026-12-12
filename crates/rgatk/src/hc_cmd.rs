@@ -84,7 +84,8 @@ fn quality(s: &str) -> Result<u8, String> {
 }
 
 /// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.6.2.0
-/// HaplotypeCaller in normal mode: one sample, VCF or GVCF output).
+/// HaplotypeCaller in normal mode: one sample, VCF or GVCF output; with --flow-mode ADVANCED, for
+/// Ultima flow-based reads, VCF output).
 ///
 /// Every GATK HaplotypeCaller option is accepted with its GATK spelling (`--name value`, short
 /// names such as `-I`, `-ploidy`, `-AX`, `-OVI`, `-VS`) or from `--arguments_file`; options
@@ -382,11 +383,6 @@ pub fn main(
             return ExitCode::from(2);
         }
     };
-    // Plan 3c-1a: the flow-mode calling path is not complete yet (plan 3c-1b).
-    if config.flow.is_some() {
-        eprintln!("{PREFIX}: error: --flow-mode ADVANCED is not available in this build");
-        return ExitCode::from(2);
-    }
     install_cancel_handler(PREFIX, &config.cancel);
     match run_haplotype_caller(&config) {
         Ok(s) => {

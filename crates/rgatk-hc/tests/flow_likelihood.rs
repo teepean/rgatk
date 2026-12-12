@@ -446,11 +446,11 @@ fn first_region_error(case: &FlowCase, input: &Path) -> Result<usize, HcError> {
 /// Each `err_` row of `flow_cases.tsv`: the region stage (or the traversal and assembly before
 /// it) fails with GATK's text, which GATK's `.error` contains.
 ///
-/// `err_rg_missing` (a read whose `RG` is not in the header) is covered by plan 3c-1b Task 6:
-/// GATK fails in the front end (its downsampler's `SamplePartitioner`), before any region, and
-/// rgatk's front end leaves such a read out of the pileups, so no region becomes active and the
-/// region stage never sees it (ruling R1: Task 6 adds the front-end check in both modes). Here
-/// the engine itself is checked to raise GATK's text for that read.
+/// `err_rg_missing` (a read whose `RG` is not in the header): GATK fails in the front end, when
+/// `LocusIteratorByState`'s `SamplePartitioner` is offered the read (sample name null), before
+/// any region; rgatk's front end raises GATK's text at that point in both modes (ruling R1;
+/// `vcf_cases.tsv`'s `rg_missing.fail` is the normal-mode case). The flow engine itself is also
+/// checked to raise GATK's text for that read, should one reach it.
 #[test]
 fn flow_errors_match_gatk() {
     let cases: Vec<FlowCase> = flow_cases()
@@ -462,8 +462,16 @@ fn flow_errors_match_gatk() {
         let text = case.failure_text().unwrap();
         let gatk = String::from_utf8(flow_golden(&case.name, "error")).unwrap();
         if case.name == "err_rg_missing" {
-            // Task 6: the run reaches no active region (see above).
-            assert_eq!(first_region_error(case, &flow_input(case)).unwrap(), 0);
+            match first_region_error(case, &flow_input(case)) {
+                Err(e @ HcError::UnknownReadSample { .. }) => {
+                    let m = e.to_string();
+                    assert!(
+                        m.contains(text) && gatk.contains(m.as_str()),
+                        "err_rg_missing (front end): {m:?}, GATK {gatk:?}"
+                    );
+                }
+                other => panic!("err_rg_missing (front end): {other:?}"),
+            }
             match engine_error_of(&case.fixture) {
                 HcError::Flow(m) => assert!(
                     m.contains(text) && gatk.contains(m.as_str()),

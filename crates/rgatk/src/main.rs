@@ -1,5 +1,5 @@
 //! rgatk: pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode), HaplotypeCaller (normal
-//! mode) and GenotypeGVCFs (single-sample gVCFs).
+//! mode, and `--flow-mode ADVANCED` for Ultima reads) and GenotypeGVCFs (single-sample gVCFs).
 //!
 //! Run as `rgatk <Tool> …`, or under the name `gatk` or `picard` (a symlink or copy) with that
 //! tool's command line unchanged (`cli_compat`). Picard has no HaplotypeCaller or GenotypeGVCFs.
@@ -21,7 +21,7 @@ use rgatk::{ggvcf_options, hc_options, markdup_options};
     name = "rgatk",
     version,
     about = "Pure Rust port of GATK 4.6.2.0 MarkDuplicates (flow mode), HaplotypeCaller \
-             (normal mode) and GenotypeGVCFs (single-sample gVCFs)",
+             (normal mode and --flow-mode ADVANCED) and GenotypeGVCFs (single-sample gVCFs)",
     after_help = "Also runs as `gatk` or `picard` (symlink or copy), accepting GATK's \
                   `--NAME value` / `-SHORT value` syntax, Picard's `NAME=value` syntax and \
                   `--arguments_file`."

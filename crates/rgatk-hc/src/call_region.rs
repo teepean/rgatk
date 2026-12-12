@@ -103,6 +103,11 @@ pub enum PendingRecord {
 #[derive(Debug, Default)]
 pub struct RegionCalls {
     pub records: Vec<PendingRecord>,
+    /// Flow mode: the region's contig, start and end (its active span) when the adaptive pruner
+    /// stopped at its variant cap with tied chains queued on one of its graphs
+    /// (`FlowAssembly::pruner_tied_at_cut_off`), the only place GATK's assembly may differ; `None`
+    /// otherwise and in normal mode.
+    pub pruner_tied_at_cut_off: Option<(usize, i32, i32)>,
 }
 
 /// Its own size, its records' storage and what each record owns: a finished call's size and its
@@ -224,8 +229,9 @@ pub fn call_region_with(
 /// [`call_region_with`] in `mode`. `Normal` is [`call_region_with`]. Under `Flow` the region is
 /// assembled and trimmed as flow mode does ([`assemble_region_in`]: its read-group errors are
 /// raised there), and genotyped with the flow likelihoods ([`genotype_trimmed_region_in`]);
-/// nothing falls back to normal mode's likelihoods. (Plan 3c-1b ports the flow steps after the
-/// likelihoods in later tasks; `rgatk HaplotypeCaller` refuses the mode until then.)
+/// nothing falls back to normal mode's likelihoods. A region where the adaptive pruner stopped
+/// at its cap with tied chains is named in [`RegionCalls::pruner_tied_at_cut_off`], whatever
+/// its calls.
 pub fn call_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -243,15 +249,25 @@ pub fn call_region_in(
     let Some(ra) = assemble_region_in(region, header, mode)? else {
         return Ok(RegionCalls::default());
     };
+    let tied = ra
+        .flow
+        .is_some_and(|f| f.pruner_tied_at_cut_off)
+        .then_some((region.span.contig, region.span.start, region.span.end));
+    let no_calls = || RegionCalls {
+        records: Vec::new(),
+        pruner_tied_at_cut_off: tied,
+    };
     let Some(t) = ra.trimmed.as_ref() else {
-        return Ok(RegionCalls::default());
+        return Ok(no_calls());
     };
     if !t.reaches_genotyping {
-        return Ok(RegionCalls::default());
+        return Ok(no_calls());
     }
     let GenotypedRegion { events, failed, .. } =
         genotype_trimmed_region_in(region, header, &ra, t, ploidy, mode, ctx)?;
-    finish_genotyped_events(events, failed, ploidy, options)
+    let mut calls = finish_genotyped_events(events, failed, ploidy, options)?;
+    calls.pruner_tied_at_cut_off = tied;
+    Ok(calls)
 }
 
 /// [`finish_events`] for the events of [`genotype_trimmed_region`], then the error of the event
@@ -524,7 +540,10 @@ pub fn finish_events_with(
             }
         }
     }
-    Ok(RegionCalls { records })
+    Ok(RegionCalls {
+        records,
+        pruner_tied_at_cut_off: None,
+    })
 }
 
 /// One event through `calculateGenotypes` (reading `deletions` for a `*` allele only), and a call
@@ -600,6 +619,33 @@ impl VcfCaller {
         create_index: bool,
         writer_threads: usize,
     ) -> Result<VcfCaller, HcError> {
+        VcfCaller::create_in(
+            path,
+            reads_header,
+            reference_names,
+            ploidy,
+            options,
+            command_line,
+            create_index,
+            writer_threads,
+            &EngineMode::Normal,
+        )
+    }
+
+    /// [`VcfCaller::create`] for a run in `mode`: under `Flow` the header has flow mode's lines
+    /// ([`VcfHeader::with_flow_lines`] at `ploidy`). `Normal` is [`VcfCaller::create`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_in(
+        path: &Path,
+        reads_header: &sam::Header,
+        reference_names: &[String],
+        ploidy: usize,
+        options: AnnotationOptions,
+        command_line: Option<&str>,
+        create_index: bool,
+        writer_threads: usize,
+        mode: &EngineMode,
+    ) -> Result<VcfCaller, HcError> {
         let out = RecordOutput::create(
             path,
             reads_header,
@@ -608,11 +654,13 @@ impl VcfCaller {
             create_index,
             writer_threads,
             |dict, sample, command_line_line| {
-                let header = VcfHeader::haplotype_caller(dict, sample, "", command_line_line);
+                let mut header = VcfHeader::haplotype_caller(dict, sample, "", command_line_line);
                 if options.exclude_qual_by_depth {
-                    header.without_info(annotate::qual_by_depth::QUAL_BY_DEPTH_KEY)
-                } else {
-                    header
+                    header = header.without_info(annotate::qual_by_depth::QUAL_BY_DEPTH_KEY);
+                }
+                match mode.flow() {
+                    Some(cfg) => header.with_flow_lines(cfg, ploidy),
+                    None => header,
                 }
             },
         )?;

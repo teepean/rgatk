@@ -16,7 +16,7 @@ use common::readergen::{bam_for, bam_from_sam_text, hc_fixture, reader_case, rea
 use common::vcfcases::{self, root};
 use common::{XorShift64, SEED};
 use rgatk_common::reference::{self, Reference};
-use rgatk_hc::pileup::{context_span, first_step_error, is_base_inside_adaptor};
+use rgatk_hc::pileup::{context_span, first_step_error, is_base_inside_adaptor, ReadSamples};
 use rgatk_hc::read_front::{Phase, Point, ReadFront};
 use rgatk_hc::regions::RunRandom;
 use rgatk_hc::{
@@ -300,7 +300,7 @@ fn predicted(input: &Input) -> Option<(Seen, Vec<(Point, String)>)> {
                 break;
             }
         };
-        let mut front = ReadFront::new(&merged);
+        let mut front = ReadFront::new(&merged).with_samples(ReadSamples::from_header(&header));
         let mut drawn = None;
         for item in query {
             let at = front.next_submit();
@@ -350,6 +350,10 @@ fn take_malformed(front: &mut ReadFront, out: &mut Vec<(Point, String)>) {
 fn inputs(dir: &Path) -> Vec<Input> {
     let mut set = BTreeSet::new();
     for case in vcfcases::cases().iter().chain(&vcfcases::gvcf_cases()) {
+        // its unknown-sample read fails where LIBS collects it (`unknown_sample_collect_point`)
+        if case.fixture == "rg_missing" {
+            continue;
+        }
         set.insert(Input {
             bam: vcfcases::input(case),
             reference: hc_fixture(&case.reference),
@@ -454,6 +458,60 @@ fn malformed_collect_point() {
             assert_eq!(*message, result.unwrap_err().to_string(), "{name}");
             assert!(message.contains("read starts with deletion"), "{message}");
         }
+    }
+}
+
+/// A read whose read group is not in the header (`rg_missing`, the normal-mode golden of
+/// GATK's `SamplePartitioner` error) fails where LIBS collects it, as a malformed read does: the
+/// front names the sequential reader's error point and text. With a malformed read put before it
+/// in its start group, the sample error still comes first (`collectPendingReads` submits the
+/// whole group before stepping any read), in both readers.
+#[test]
+fn unknown_sample_collect_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let sam = fs::read_to_string(hc_fixture("rg_missing.sam")).unwrap();
+    let bad = sam
+        .lines()
+        .find(|l| l.starts_with("hp0250\t"))
+        .unwrap()
+        .split('\t')
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    // a malformed read (it passes the filters; LIBS fails on it) at the same start, first
+    let mut malformed = bad.clone();
+    malformed[0] = "bad".to_owned();
+    malformed[5] = "1P2D100M".to_owned();
+    malformed[11] = "RG:Z:rg1".to_owned();
+    let both: String = sam
+        .lines()
+        .flat_map(|l| {
+            if l.starts_with("hp0250\t") {
+                vec![malformed.join("\t"), l.to_owned()]
+            } else {
+                vec![l.to_owned()]
+            }
+        })
+        .map(|l| l + "\n")
+        .collect();
+    for (name, text) in [("rg_missing", sam), ("rg_missing_malformed", both)] {
+        let input = Input {
+            bam: bam_from_sam_text(dir.path(), name, &text),
+            reference: hc_fixture("ref_asm.fa"),
+            intervals: Vec::new(),
+        };
+        let (trace, result) = traced(&input).unwrap();
+        let (front, malformed) = predicted(&input).unwrap();
+        let n = trace.submits.len();
+        assert_eq!(trace.submits, front.submits[..n], "{name}");
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, HcError::UnknownReadSample { sample: None }),
+            "{name}: {error:?}"
+        );
+        let (point, message) = malformed.first().expect("a collect point");
+        assert_eq!(Some((point.at, point.phase)), trace.error, "{name}");
+        assert_eq!(*message, error.to_string(), "{name}");
+        assert_eq!(malformed.len(), 1, "{name}: {malformed:?}");
     }
 }
 

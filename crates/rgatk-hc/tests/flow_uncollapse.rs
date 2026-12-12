@@ -384,7 +384,6 @@ fn xc_sites(vcf: &[u8]) -> BTreeMap<(String, u64), ()> {
 
 /// The `flow_collapse` golden: the records GATK writes with `XC=1` are rgatk's `XC=1` records.
 #[test]
-#[ignore = "until Task 6 wiring (allele filtering and the flow INFO lines are later tasks)"]
 fn flow_collapse_golden_xc_sites() {
     let case = flow_case("flow_collapse");
     let dir = tempfile::tempdir().unwrap();

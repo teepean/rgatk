@@ -9,13 +9,24 @@
 //! `flow_goldens_answer_recon` reads GATK's files only. It checks what the flow-mode recon
 //! (`docs/superpowers/research/2026-12-11-flow-mode/`, R1-R3) predicted, and records where GATK
 //! answered differently.
+//!
+//! `flow_matches_gatk_goldens` runs every row through `run_haplotype_caller` at 1, 2, 3 and 8
+//! threads, with the default likelihood split and with every region's likelihoods split into one
+//! read per unit: an `ok` row's VCF is GATK's byte for byte, a `fail:` row fails with GATK's text
+//! and leaves no output, and the `gatk-crash:` row (ploidy 1 with allele filtering, where GATK
+//! stops) runs, the same at every thread count, with the ploidy-1 note in its header.
 
 mod common;
 
+use std::fs;
+
 use common::flowcases::{
-    first_difference, flow_case, flow_cases, flow_config_of, flow_exit, flow_golden, records,
+    first_difference, flow_case, flow_cases, flow_config_of, flow_exit, flow_golden,
+    flow_run_config, records,
 };
 use rgatk_hc::flow::FlowConfig;
+use rgatk_hc::read_likelihood_engine::LikelihoodSplit;
+use rgatk_hc::run_haplotype_caller;
 
 const XC_LINE: &str = "##INFO=<ID=XC,Number=1,Type=Integer,Description=\"Indicates longer hmer collapsing took place (this is a flow-based specific tag)\">";
 /// The header lines GATK adds when `flow-filter-alleles` is effective (R3 §6.3; the flag is
@@ -83,7 +94,8 @@ fn flow_goldens_answer_recon() {
                 );
             }
             Some(text) => {
-                assert_ne!(exit, 0, "{}: GATK exit", case.name);
+                // every failure is a Java exception other than a UserException: exit 3
+                assert_eq!(exit, 3, "{}: GATK exit", case.name);
                 let error = String::from_utf8(flow_golden(&case.name, "error")).unwrap();
                 assert!(
                     error.contains(text),
@@ -159,6 +171,83 @@ fn flow_goldens_answer_recon() {
         records(&collapse).iter().any(|r| info(r).contains(&"XC=1")),
         "flow_collapse: no XC=1 record"
     );
+}
+
+/// rgatk's ploidy-1 note (the flow-mode design, "Ploidy 1").
+const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
+
+/// The records of GATK's 28 `ok` goldens, in all.
+const GOLDEN_RECORDS: usize = 124;
+
+#[test]
+fn flow_matches_gatk_goldens() {
+    let cases = flow_cases();
+    let dir = tempfile::tempdir().unwrap();
+    let every_read = LikelihoodSplit {
+        min_work: 0,
+        unit_work: 1,
+    };
+    let mut failures = Vec::new();
+    // the gatk-crash row's output of the first run, which every other run must equal
+    let mut crash_first: Option<Vec<u8>> = None;
+    for threads in [1, 2, 3, 8] {
+        for split in [LikelihoodSplit::default(), every_read] {
+            let mut total_records = 0;
+            let mut crash_outputs = Vec::new();
+            for case in &cases {
+                let mut config = flow_run_config(case, dir.path(), "vcf", threads);
+                config.tuning.split = split;
+                let name = format!("{} ({threads} threads, split {split:?})", case.name);
+                if case.expect == "ok" {
+                    total_records += records(&flow_golden(&case.name, "vcf")).len();
+                }
+                let ran = run_haplotype_caller(&config);
+                match (case.expect.as_str(), ran) {
+                    ("ok", Ok(_)) => {
+                        let ours = fs::read(&config.output).unwrap();
+                        let gatk = flow_golden(&case.name, "vcf");
+                        if ours != gatk {
+                            failures.push(format!(
+                                "{name}: VCF differs at {}",
+                                first_difference(&gatk, &ours)
+                            ));
+                        }
+                    }
+                    (expect, Err(e)) if expect.starts_with("fail:") => {
+                        let text = case.failure_text().unwrap();
+                        if !e.to_string().contains(text) {
+                            failures.push(format!("{name}: error {e} does not contain {text:?}"));
+                        }
+                        if config.output.exists() {
+                            failures.push(format!("{name}: a failed run left its output"));
+                        }
+                    }
+                    (expect, Ok(_)) if expect.starts_with("gatk-crash:") => {
+                        let ours = fs::read(&config.output).unwrap();
+                        let text = String::from_utf8(ours.clone()).unwrap();
+                        if !text.lines().any(|l| l == PLOIDY1_NOTE) {
+                            failures.push(format!("{name}: no ploidy-1 note"));
+                        }
+                        crash_outputs.push(ours);
+                    }
+                    (expect, ran) => failures.push(format!("{name} ({expect}): {ran:?}")),
+                }
+                let _ = fs::remove_file(&config.output);
+            }
+            assert_eq!(total_records, GOLDEN_RECORDS, "golden records");
+            for out in crash_outputs {
+                let first = crash_first.get_or_insert_with(|| out.clone());
+                if out != *first {
+                    failures.push(format!(
+                        "flow_basic.p1 ({threads} threads, split {split:?}): output differs at {}",
+                        first_difference(first, &out)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(crash_first.is_some(), "no gatk-crash row ran");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// `flow_config_of` reads the rows' mode options as `rgatk HaplotypeCaller` resolves them.

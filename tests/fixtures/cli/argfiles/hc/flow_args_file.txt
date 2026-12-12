@@ -1,0 +1,5 @@
+# HaplotypeCaller --flow-mode ADVANCED from an arguments file, with a mode option at its default
+-R {FLOW_REF}
+-I {FLOW_BAM}   -O {OUT}
+--flow-mode	ADVANCED
+--min-base-quality-score 10

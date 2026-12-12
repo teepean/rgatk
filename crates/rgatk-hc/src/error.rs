@@ -55,6 +55,15 @@ pub enum HcError {
     /// starts or ends with a deletion).
     #[error("Read {read} is malformed: {message}")]
     MalformedRead { read: String, message: String },
+    /// `SamplePartitioner.submitRead`'s `IllegalStateException`: `LocusIteratorByState` took in
+    /// a read whose sample (its read group's `SM`; `None`, Java's `null`, when the read group is
+    /// not in the header or has no `SM`) is not one of the header's samples.
+    #[error(
+        "Offered read with sample name {} to SamplePartitioner but this sample wasn't provided as \
+         one of possible samples at construction",
+        sample.as_deref().unwrap_or("null")
+    )]
+    UnknownReadSample { sample: Option<String> },
     /// The reads header names more than one sample (`@RG SM`); only GATK's single-sample
     /// `isActive` path is ported.
     #[error(
