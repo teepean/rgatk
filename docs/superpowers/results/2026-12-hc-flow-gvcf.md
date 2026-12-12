@@ -229,10 +229,67 @@ checks this indirectly on ug10mb with the wgsextract-cli bands (`-GQB 10 -GQB 20
 - **Reported, not gated:**
   - 6,353 of the 6,353 ploidy-2 hom-alt sites (100.00%) are alt at ploidy 1.
   - In its 500 kb slice, 496 of the 1,246 variant records of GATK's `ploidy1-nofilter.gvcf`
-    have no record with the same position and alleles in the ploidy-1 gVCF. Of those 496, 384
-    are hom-ref (GT `0`) and 3 are no-calls: candidate alleles that filtering removes. 160 are
-    at a position where the ploidy-1 gVCF has a record with other alleles. Of the 642 alt-called
+    have no record with the same position and alleles in the ploidy-1 gVCF. The groups overlap
+    (384 + 3 + 160 = 547, so 51 records are in two of them): 384 are hom-ref (GT `0`) and 3 are
+    no-calls, candidate alleles that filtering removes; 160 are at a position where the
+    ploidy-1 gVCF has a record with other alleles. Of the 642 alt-called
     `ploidy1-nofilter.gvcf` records, 23 are at a position with no ploidy-1 variant record.
 - **The haploid no-call.** GATK's own ploidy-1 gVCF (`ploidy1-nofilter.gvcf`) has variant
   records with GT `.`: two PLs tie at 0, and GQ is 0. The checks accept that form, and only that
   form, as "one allele". The ploidy-1 gVCF with filtering has 19 of them.
+
+## Linux gates: ug.chr20 BAM and CRAM, GVCF and GenotypeGVCFs (Task 9, part 1): GATE PASS at 1 thread
+
+Date: 2026-12-12. Linux, Ryzen 9 9950X (32 threads), otherwise idle; rgatk on commit `14c6d1f`
+(the flow GVCF source is unchanged since). GATK ran with `GATK_JAVA_OPTS='-XX:+UnlockDiagnosticVMOptions
+-XX:-UseLibmIntrinsic'` and `GATK_XMX=16g`. Aggregate numbers only.
+
+- `scripts/oracle/jmath-math-check.sh` printed `JMATH MATH == STRICTMATH`.
+- `ug.chr20.spot.gvcf` on that JVM has the Mac pin's md5 (`60868e58...`; 40,182 records; 62.24 s,
+  1,457 MiB), so the JVM is truth. Both ug.chr20 md5s are now pinned in `scripts/gate/hc-flow.sh`.
+- **Part 2 is pending.** The 32-thread rgatk runs (`hc-flow.sh` and `ggvcf.sh`) and their `cmp`
+  against the 1-thread runs are not in yet: 32-thread results pending (Linux run).
+
+### HaplotypeCaller GVCF (`scripts/gate/hc-flow.sh ug.chr20.gvcf ug.chr20.cram.gvcf`)
+
+`SKIP_GATK=1 RGATK_HC_STATS=1`, 1 thread: `GATE PASS` on both, the header (3,400 lines) and the
+records identical to GATK's. 0 record differences, 0 tree-bin errors.
+
+| Case | GATK records | Blocks | SUSP | `XC=1` | `FILTERED_HAPS>0` | Tree-bin regions | Tie cut-off regions |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `ug.chr20.gvcf` (BAM) | 1,408,835 | 1,225,921 | 65,496 | 2,711 | 121,652 | 1 | 168 |
+| `ug.chr20.cram.gvcf` | 1,408,782 | 1,225,894 | 65,476 | 2,711 | 121,624 | 1 | 170 |
+
+The counts equal GATK's (the CRAM's GATK gVCF has 53 fewer records than the BAM's, as does rgatk's).
+Stats note: the tie counts differ between BAM and CRAM (168 and 170) although the outputs are
+identical to GATK's. Not investigated further; it is not a divergence. **No pruner
+divergence was accepted anywhere: 0 differing records in every gate, Mac and Linux.**
+
+### GenotypeGVCFs on the flow gVCFs (`scripts/gate/ggvcf.sh flow.ug.chr20.gvcf flow.ug.chr20.cram.gvcf`)
+
+GATK GenotypeGVCFs on GATK's gVCFs gives 127,031 records (BAM) and 127,024 (CRAM); rgatk at 1
+thread: `GATE PASS` on both.
+
+### Timings and memory (idle Linux)
+
+| Run | GATK | rgatk, 1 thread | rgatk, 32 threads |
+|---|---:|---:|---|
+| `ug.chr20.gvcf` | 1,877.65 s, 3,011 MiB | 1,631.43 s (1.15x), 326 MiB | pending |
+| `ug.chr20.cram.gvcf` | 2,043.65 s, 3,855 MiB | 1,684.18 s (1.21x), 386 MiB | pending |
+| GenotypeGVCFs, BAM gVCF | 9.24 s, 1,393 MiB | 2.24 s (4.1x), about 10 MiB | pending |
+| GenotypeGVCFs, CRAM gVCF | 9.39 s, 1,332 MiB | 2.21 s (4.2x), about 10 MiB | pending |
+
+Max RSS. The 10 MiB for GenotypeGVCFs was checked twice on Linux: GNU `time` on rgatk directly,
+and `/proc` `VmHWM`.
+
+## Design gate table: plan 3c-2
+
+| Design gate | Result |
+|---|---|
+| 3c-2: ug10mb `-ERC GVCF`, wgsextract bands and default bands (Mac) | `GATE PASS` at 1 and 10 threads for `ug10mb.gvcf`, `ug10mb.gvcf.default` and the CRAM pair; 199,645 and 1,118,454 records; then `ALL GATES PASS` |
+| ug10mb ploidy 1, `--flow-filter-alleles false` GVCF (Mac) | `GATE PASS ploidy1-nofilter.gvcf` at 1 and 10 threads; 2,651 records |
+| ug10mb ploidy 1 with filtering, GVCF (no truth) | Task 8 indirect gate: PASS (50,359 records, identical at 1, 2, 3, 8, 10 threads) |
+| GenotypeGVCFs on the flow gVCFs (Mac) | `ALL GATES PASS`, 10 runs; 18,081 records on the four 10 Mb cases, 200 on `flow.ploidy1-nofilter.gvcf` |
+| ug.chr20 BAM GVCF, ploidy 2 (Linux) | `GATE PASS` at 1 thread; 1,408,835 records. 32 threads: pending |
+| ug.chr20 CRAM GVCF, ploidy 2 (Linux) | `GATE PASS` at 1 thread; 1,408,782 records. 32 threads: pending |
+| GenotypeGVCFs on the ug.chr20 gVCFs (Linux) | `GATE PASS` at 1 thread; 127,031 and 127,024 records. 32 threads: pending |
