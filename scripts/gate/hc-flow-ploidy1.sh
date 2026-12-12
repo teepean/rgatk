@@ -13,8 +13,8 @@
 #   1. target/release/rgatk HaplotypeCaller --sample-ploidy 1 --flow-mode ADVANCED at
 #      --RGATK_THREADS 1, 2, 3, 8 and 10 (THREADS), -O OUTDIR/rgatk.t<N>.vcf.gz, log
 #      rgatk.t<N>.log: the record lines (and the header lines without ##GATKCommandLine) are
-#      cmp-identical across thread counts, each header has exactly one ##rgatkNote line (the note,
-#      verbatim), and each log has the note's warning once.
+#      cmp-identical across thread counts, each VCF has at least one record, each header has
+#      exactly one ##rgatkNote line (the note, verbatim), and each log has the note's warning once.
 #   2. target/release/rgatk-hc-regions -O OUTDIR/digest.p<P>.vcf --flow-filter-digest-out
 #      OUTDIR/digest.p<P>.tsv --threads 1 at --sample-ploidy 1 and 2 (the digest is computed in the
 #      run's observer, before each region's stage; the tool needs one thread for it). The p1 run's
@@ -25,7 +25,8 @@
 #      compared.
 #   4. cargo test --release -p rgatk-hc --test flow_ploidy1 -- --ignored with FLOW_P1_VCF,
 #      FLOW_P2_VCF (the step 2 VCFs) and FLOW_P1_DIGEST, FLOW_P2_DIGEST: the haploid record checks
-#      (`haploid_record_checks`). Its output goes to OUTDIR/checks.log; its summary line is printed.
+#      (`haploid_record_checks`). Its output goes to OUTDIR/checks.log; its summary line is printed,
+#      and a missing summary line is a failure.
 #   5. Reported, not gated: the share of the ploidy-2 hom-alt sites that are alt at ploidy 1, and
 #      the records (CHROM, POS, REF, ALT) GATK's ploidy1-nofilter run
 #      (data/hc/flow/ploidy1-nofilter/gatk.vcf.gz, chr20:5000000-5500000, pinned record md5
@@ -99,7 +100,9 @@ for t in $THREADS; do
   notes=$(grep -c '^##rgatkNote=' "$OUTDIR/$tag.header")
   verbatim=$(grep -cxF -- "$NOTE" "$OUTDIR/$tag.header")
   warnings=$(grep -cF -- "$WARNING" "$OUTDIR/$tag.log")
-  echo "t$t: $(wc -l <"$OUTDIR/$tag.records" | tr -d ' ') records, $notes note line(s) ($verbatim verbatim), $warnings warning(s); $(timing "$OUTDIR/$tag.log")"
+  nrec=$(wc -l <"$OUTDIR/$tag.records" | tr -d ' ')
+  echo "t$t: $nrec records, $notes note line(s) ($verbatim verbatim), $warnings warning(s); $(timing "$OUTDIR/$tag.log")"
+  [ "$nrec" -gt 0 ] || fail "t$t: the ploidy-1 VCF has no records"
   [ "$notes" = 1 ] && [ "$verbatim" = 1 ] || fail "t$t: not exactly one note line, verbatim"
   [ "$warnings" = 1 ] || fail "t$t: not exactly one warning on stderr"
   if [ -n "$first" ]; then
@@ -163,7 +166,7 @@ FLOW_P1_VCF="$ROOT/$OUTDIR/digest.p1.vcf" FLOW_P2_VCF="$ROOT/$OUTDIR/digest.p2.v
   cargo test --release -q -p rgatk-hc --test flow_ploidy1 -- --ignored --nocapture \
   flow_ploidy1_real_data_checks >"$OUTDIR/checks.log" 2>&1
 rc=$?
-grep '^flow_ploidy1: ' "$OUTDIR/checks.log" || echo "(no summary line)"
+grep '^flow_ploidy1: ' "$OUTDIR/checks.log" || fail "no summary line from the haploid record checks, see $OUTDIR/checks.log"
 [ "$rc" = 0 ] || fail "haploid record checks failed (exit $rc), see $OUTDIR/checks.log"
 
 echo "== 5. reported, not gated"

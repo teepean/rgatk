@@ -213,12 +213,24 @@ fn region_of<'d>(rows: &'d [DigestRow], r: &Record<'_>) -> Option<&'d DigestRow>
 /// equal to AC, QUAL at least 30); every POS is an event start of its region in `p1_digest`; and
 /// in each region whose digest rows are equal at ploidy 1 and 2, `ASSEMBLED_HAPS`,
 /// `FILTERED_HAPS` and `SUSP_NOISY_ADJACENT_TP_VARIANT` equal `p2_vcf`'s at the positions both
-/// have. Empty means pass.
-fn haploid_record_checks(vcf: &str, p2_vcf: &str, p1_digest: &str, p2_digest: &str) -> Vec<String> {
+/// have. No failures means pass; `info_compared` counts the ploidy-1 records whose three INFO
+/// values were compared.
+fn haploid_record_checks(
+    vcf: &str,
+    p2_vcf: &str,
+    p1_digest: &str,
+    p2_digest: &str,
+) -> HaploidChecks {
     let mut out = Vec::new();
+    let mut info_compared = 0;
     let (p1_rows, p2_rows) = match (parse_digest(p1_digest), parse_digest(p2_digest)) {
         (Ok(a), Ok(b)) => (a, b),
-        (a, b) => return vec![format!("digests: {:?} {:?}", a.err(), b.err())],
+        (a, b) => {
+            return HaploidChecks {
+                failures: vec![format!("digests: {:?} {:?}", a.err(), b.err())],
+                info_compared,
+            }
+        }
     };
     let p2_by_key: HashMap<_, _> = p2_rows.iter().map(|d| (d.key(), d)).collect();
     let mut p2_records = HashMap::new();
@@ -254,6 +266,7 @@ fn haploid_record_checks(vcf: &str, p2_vcf: &str, p1_digest: &str, p2_digest: &s
         let Some(p2) = p2_records.get(&(r.chrom, r.pos)) else {
             continue;
         };
+        info_compared += 1;
         for key in [
             "ASSEMBLED_HAPS",
             "FILTERED_HAPS",
@@ -268,7 +281,19 @@ fn haploid_record_checks(vcf: &str, p2_vcf: &str, p1_digest: &str, p2_digest: &s
             }
         }
     }
-    out
+    HaploidChecks {
+        failures: out,
+        info_compared,
+    }
+}
+
+/// What [`haploid_record_checks`] found.
+struct HaploidChecks {
+    /// Empty means pass.
+    failures: Vec<String>,
+    /// The ploidy-1 records whose `ASSEMBLED_HAPS`, `FILTERED_HAPS` and
+    /// `SUSP_NOISY_ADJACENT_TP_VARIANT` were compared with the ploidy-2 run's.
+    info_compared: usize,
 }
 
 /// The filter equivalence of two digests: the ploidy-1 rows that have a ploidy-2 row of the same
@@ -306,14 +331,16 @@ fn filter_equivalence(p1_digest: &str, p2_digest: &str) -> (usize, usize, Vec<St
 fn digest_run(config: &HcRunConfig) -> (Vec<u8>, String) {
     let cfg = config.flow.expect("a flow run");
     let ploidy = config.ploidy;
+    let names: Vec<String> = rgatk_common::reference::open(&config.reference)
+        .expect("the reference")
+        .dictionary()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     let mut rows = String::new();
     run_with_observer(config, &mut |region, header| {
-        if let Some(d) = flow_filter_digest(region, header, ploidy, &cfg)? {
-            let (name, _) = header
-                .reference_sequences()
-                .get_index(d.contig)
-                .expect("the region's contig");
-            rows.push_str(&d.row(&String::from_utf8_lossy(name.as_ref())));
+        if let Some(d) = flow_filter_digest(region, header, &names, ploidy, &cfg)? {
+            rows.push_str(&d.row(&names[d.contig]));
             rows.push('\n');
         }
         Ok(())
@@ -355,22 +382,23 @@ fn note_failures(name: &str, vcf: &[u8], with_source: bool) -> Vec<String> {
     out
 }
 
-/// A synthetic case at ploidy 1 with allele filtering, and its ploidy-2 counterpart (an `ok` row
-/// with a GATK golden).
-fn p1_cases() -> Vec<(FlowCase, &'static str)> {
+/// A synthetic case at ploidy 1 with allele filtering, its ploidy-2 counterpart (an `ok` row
+/// with a GATK golden), and how many of its ploidy-1 records [`haploid_record_checks`] compares
+/// the INFO values of (each case has one record at ploidy 1, at a site of the ploidy-2 golden).
+fn p1_cases() -> Vec<(FlowCase, &'static str, usize)> {
     let basic = flow_case("flow_basic.p1");
     assert_eq!(basic.ploidy, 1);
     let mut weak = flow_case("flow_weak");
     weak.name = "flow_weak.p1".to_owned();
     weak.ploidy = 1;
-    vec![(basic, "flow_basic"), (weak, "flow_weak")]
+    vec![(basic, "flow_basic", 1), (weak, "flow_weak", 1)]
 }
 
 #[test]
 fn flow_ploidy1_runs_with_note() {
     let dir = tempfile::tempdir().unwrap();
     let mut failures = Vec::new();
-    for (case, p2_name) in p1_cases() {
+    for (case, p2_name, info_compared) in p1_cases() {
         // the real region stage (call_region_in): a run that genotyped the filtering at ploidy 1
         // fails here, as GATK does ("Index 2 out of bounds for length 2")
         let mut first: Option<Vec<u8>> = None;
@@ -429,11 +457,19 @@ fn flow_ploidy1_runs_with_note() {
         if vcf_records(&p1_text).is_empty() {
             failures.push(format!("{}: no records", case.name));
         }
+        let checks = haploid_record_checks(&p1_text, &p2_text, &p1_digest, &p2_digest);
         failures.extend(
-            haploid_record_checks(&p1_text, &p2_text, &p1_digest, &p2_digest)
+            checks
+                .failures
                 .into_iter()
                 .map(|f| format!("{}: {f}", case.name)),
         );
+        if checks.info_compared != info_compared {
+            failures.push(format!(
+                "{}: INFO values compared on {} records, not {info_compared}",
+                case.name, checks.info_compared
+            ));
+        }
         // no downsampling in the synthetic data: every region is compared
         let (compared, total, differ) = filter_equivalence(&p1_digest, &p2_digest);
         failures.extend(differ.into_iter().map(|f| format!("{}: {f}", case.name)));
@@ -485,15 +521,20 @@ fn env_text(var: &str) -> String {
 fn flow_ploidy1_real_data_checks() {
     let (p1_vcf, p2_vcf) = (env_text("FLOW_P1_VCF"), env_text("FLOW_P2_VCF"));
     let (p1_digest, p2_digest) = (env_text("FLOW_P1_DIGEST"), env_text("FLOW_P2_DIGEST"));
-    let failures = haploid_record_checks(&p1_vcf, &p2_vcf, &p1_digest, &p2_digest);
+    let HaploidChecks {
+        failures,
+        info_compared,
+    } = haploid_record_checks(&p1_vcf, &p2_vcf, &p1_digest, &p2_digest);
     let (compared, total, differ) = filter_equivalence(&p1_digest, &p2_digest);
+    let records = vcf_records(&p1_vcf).len();
     println!(
-        "flow_ploidy1: {} ploidy-1 records checked, {} failures; digest regions compared {compared} \
-of {total}, {} filter outcomes differ",
-        vcf_records(&p1_vcf).len(),
+        "flow_ploidy1: {records} ploidy-1 records checked, {} failures; INFO values compared on \
+{info_compared} records; digest regions compared {compared} of {total}, {} filter outcomes differ",
         failures.len(),
         differ.len()
     );
+    assert!(records > 0, "no ploidy-1 records");
+    assert!(info_compared > 0, "no record's INFO values compared");
     assert!(total > 0, "an empty ploidy-1 digest");
     assert!(
         failures.is_empty() && differ.is_empty(),
@@ -594,6 +635,23 @@ fn digest_out_is_the_observers() {
     }
 }
 
+/// `filter_equivalence` on hand-made digests: a row whose `reads` differ between the ploidies is
+/// skipped (whatever its outcome), a compared row with a different outcome is reported, and a
+/// compared row with the same outcome is not.
+#[test]
+fn filter_equivalence_skips_other_reads_and_reports_outcomes() {
+    let p1 = "chrT\t10\t20\taaaa\th1\t\t0\t12\n\
+              chrT\t30\t40\tbbbb\th1\t\t0\t\n\
+              chrT\t50\t60\tdddd\th4\t55\t1\t55\n";
+    let p2 = "chrT\t10\t20\taaaa\th2\t\t0\t12\n\
+              chrT\t30\t40\tcccc\th9\t33\t2\t\n\
+              chrT\t50\t60\tdddd\th4\t55\t1\t55\n";
+    let (compared, total, differ) = filter_equivalence(p1, p2);
+    assert_eq!((compared, total), (2, 3));
+    assert_eq!(differ.len(), 1, "{differ:?}");
+    assert!(differ[0].starts_with("chrT:10-20: "), "{differ:?}");
+}
+
 /// Each check of `haploid_record_checks` fails on a record broken for it.
 #[test]
 fn haploid_checks_catch_broken_records() {
@@ -608,10 +666,9 @@ fn haploid_checks_catch_broken_records() {
         String::from_utf8(p1).unwrap(),
         String::from_utf8(p2).unwrap(),
     );
-    assert_eq!(
-        haploid_record_checks(&p1, &p2, &p1_digest, &p2_digest),
-        Vec::<String>::new()
-    );
+    let checks = haploid_record_checks(&p1, &p2, &p1_digest, &p2_digest);
+    assert_eq!(checks.failures, Vec::<String>::new());
+    assert_eq!(checks.info_compared, 1);
     let record = vcf_records(&p1)[0].to_owned();
     let f: Vec<&str> = record.split('\t').collect();
     let with = |i: usize, v: &str| {
@@ -649,7 +706,9 @@ fn haploid_checks_catch_broken_records() {
     for (what, vcf) in broken {
         assert_ne!(vcf, p1, "{what}: the record was not changed");
         assert!(
-            !haploid_record_checks(&vcf, &p2, &p1_digest, &p2_digest).is_empty(),
+            !haploid_record_checks(&vcf, &p2, &p1_digest, &p2_digest)
+                .failures
+                .is_empty(),
             "{what}: not caught"
         );
     }

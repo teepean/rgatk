@@ -242,7 +242,9 @@ fn run(args: Args) -> Result<(), HcError> {
             assembler.region(region, header, name)?;
         }
         if let (Some(w), Some(cfg)) = (digest_out.as_mut(), args.flow.as_ref()) {
-            if let Some(digest) = flow_filter_digest(region, header, args.sample_ploidy, cfg)? {
+            if let Some(digest) =
+                flow_filter_digest(region, header, &names, args.sample_ploidy, cfg)?
+            {
                 writeln!(w, "{}", digest.row(name)).map_err(io_err(&args.digest_out))?;
             }
         }

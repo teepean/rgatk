@@ -40,7 +40,7 @@ use crate::flow::allele_filter::{
     filter_alleles, rpl_ploidy, AlleleFilterOutcome, AlleleFilterSummary,
 };
 use crate::flow::collapse::uncollapse_haplotypes;
-use crate::flow::likelihood::{compute_flow_read_likelihoods, contig_name};
+use crate::flow::likelihood::compute_flow_read_likelihoods;
 use crate::flow::{EngineMode, FlowConfig};
 use crate::genotyping::{
     genotype_region_events_in, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
@@ -177,6 +177,9 @@ pub fn region_stage_is_empty(region: &AssemblyRegion) -> bool {
 pub struct RegionContext<'a> {
     pub helpers: Helpers<'a>,
     pub split: LikelihoodSplit,
+    /// The reference dictionary's contig names, in order (a region's contig indexes them):
+    /// flow mode names a region in an error with them.
+    pub reference_names: &'a [String],
 }
 
 impl RegionContext<'static> {
@@ -186,6 +189,7 @@ impl RegionContext<'static> {
         RegionContext {
             helpers: Helpers::none(),
             split: LikelihoodSplit::default(),
+            reference_names: &[],
         }
     }
 }
@@ -470,7 +474,7 @@ fn flow_likelihoods(
         ra.padded_reference_loc(),
         rpl_ploidy(ploidy),
         &region.span,
-        &contig_name(header, region.span.contig),
+        &region_contig_name(ctx.reference_names, region.span.contig),
     )?;
     Ok(FlowLikelihoods {
         uncollapsed,
@@ -481,6 +485,17 @@ fn flow_likelihoods(
             filtered_haps,
         }),
     })
+}
+
+/// The name of a region's contig `contig`, a reference-dictionary index: from
+/// `reference_names`, the dictionary, never from the reads header, which may order its contigs
+/// differently ([`crate::reads::ReadSource::reads_contig`]). A context without the dictionary
+/// ([`RegionContext::serial`]) gives the index.
+fn region_contig_name(reference_names: &[String], contig: usize) -> String {
+    reference_names
+        .get(contig)
+        .cloned()
+        .unwrap_or_else(|| format!("contig index {contig}"))
 }
 
 /// FNV-1a 64 ([`FilterDigest`]'s hashes).
@@ -549,9 +564,12 @@ impl FilterDigest {
 /// `cfg.filter_alleles`, an inactive region or one without reads, or one whose trimmed set does
 /// not reach genotyping. An error is the region stage's own. It changes no output: the
 /// developer tool calls it from the run's observer, before each region's stage.
+/// `reference_names` are the reference dictionary's contig names, in order (they name the
+/// region in an error).
 pub fn flow_filter_digest(
     region: &AssemblyRegion,
     header: &sam::Header,
+    reference_names: &[String],
     ploidy: usize,
     cfg: &FlowConfig,
 ) -> Result<Option<FilterDigest>, HcError> {
@@ -577,7 +595,10 @@ pub fn flow_filter_digest(
         t,
         ploidy,
         cfg,
-        &RegionContext::serial(),
+        &RegionContext {
+            reference_names,
+            ..RegionContext::serial()
+        },
     )?;
     let summary =
         allele_filter.ok_or_else(|| HcError::Internal("allele filtering did not run".into()))?;
@@ -875,6 +896,17 @@ impl VcfCaller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A region's contig indexes the reference dictionary, which may order the contigs
+    /// differently from the reads header: its name comes from the dictionary alone (it was the
+    /// reads header's name at the same index, wrong for a reads header ordered `chrB, chrA`).
+    #[test]
+    fn a_region_contig_is_named_from_the_reference_dictionary() {
+        let names = ["chrA".to_owned(), "chrB".to_owned()];
+        assert_eq!(region_contig_name(&names, 0), "chrA");
+        assert_eq!(region_contig_name(&names, 1), "chrB");
+        assert_eq!(region_contig_name(&[], 1), "contig index 1");
+    }
 
     /// An empty result (most regions') is estimated at little more than its own size.
     #[test]

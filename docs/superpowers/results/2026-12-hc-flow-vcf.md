@@ -187,6 +187,11 @@ line. `scripts/gate/hc-flow-ploidy1.sh` checks this indirectly on ug10mb (Mac, 1
   of them differs in its kept haplotypes, suspicious locations or filtered count.
 - **Haploid record checks** (`flow_ploidy1_real_data_checks`): all 7,205 ploidy-1 records pass,
   with 0 failures.
+  - **Known gap: the plan made spec check 5 weaker.** The spec says QUAL follows from the PLs;
+    the check is only that QUAL is at least 30. The spec says every ALT comes from a surviving
+    haplotype; the check is only that each POS is an event start of its region's ploidy-1
+    digest (the surviving haplotypes' event starts), not that the ALT allele is one of their
+    events. Both are documented here as a known gap, not closed.
 - **Reported, not gated:**
   - 6,195 of the 6,197 ploidy-2 hom-alt sites (99.97%) are alt at ploidy 1.
   - In its 500 kb slice, 1 of the 200 records of GATK's `ploidy1-nofilter` run is missing from

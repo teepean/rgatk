@@ -400,26 +400,28 @@ fn flow_fill_is_split_invariant() {
     }
 }
 
-/// The case's reference, reads and traversal intervals under `mode`.
-fn open_case(
-    case: &FlowCase,
-    input: &Path,
-    mode: &EngineMode,
-) -> Result<(reference::Reference, ReadSource, Vec<rgatk_hc::Interval>), HcError> {
-    let reference = reference::open(&root().join("tests/fixtures/hc").join(&case.reference))?;
-    let mut source = ReadSource::open(input, None, &reference)?;
-    let intervals = whole_contigs_in_reads_order_in(&mut source, &reference, mode)?;
-    Ok((reference, source, intervals))
-}
-
 /// The traversal of `input` with every region through `call_region_in`, sequentially: the first
 /// error (the traversal's or a region's).
 fn first_region_error(case: &FlowCase, input: &Path) -> Result<usize, HcError> {
+    let reference = root().join("tests/fixtures/hc").join(&case.reference);
+    first_region_error_after(case, &reference, input, &mut 0)
+}
+
+/// [`first_region_error`] on the reference `reference`, counting in `records` the records of
+/// the regions before the error.
+fn first_region_error_after(
+    case: &FlowCase,
+    reference: &Path,
+    input: &Path,
+    records: &mut usize,
+) -> Result<usize, HcError> {
     let mode = EngineMode::Flow(flow_config_of(&case.args));
-    let (reference, mut source, intervals) = open_case(case, input, &mode)?;
+    let reference = reference::open(reference)?;
+    let mut source = ReadSource::open(input, None, &reference)?;
+    let intervals = whole_contigs_in_reads_order_in(&mut source, &reference, &mode)?;
     let header = source.header().clone();
     let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
-    let mut records = 0;
+    *records = 0;
     find_regions_in(
         &mut source,
         &reference,
@@ -436,11 +438,11 @@ fn first_region_error(case: &FlowCase, input: &Path) -> Result<usize, HcError> {
                 &mode,
                 &RegionContext::serial(),
             )?;
-            records += calls.records.len();
+            *records += calls.records.len();
             Ok(())
         },
     )?;
-    Ok(records)
+    Ok(*records)
 }
 
 /// Each `err_` row of `flow_cases.tsv`: the region stage (or the traversal and assembly before
@@ -533,25 +535,112 @@ fn sam_reads(fixture: &str) -> String {
         .collect()
 }
 
-/// `first`'s fixture with `later`'s reads (all further on the contig) added, as BAM in `dir`.
-fn merged_input(dir: &Path, first: &str, later: &str) -> PathBuf {
-    let path = root().join(format!("tests/fixtures/hc/flow/{first}.sam"));
-    let text = std::fs::read_to_string(&path).unwrap();
-    let header: String = text
+/// The passing contig of [`merged_input`]: a copy of `flowB`, first in the dictionary.
+const PASSING_CONTIG: &str = "flowP";
+
+/// `ref_flow.fa` with [`PASSING_CONTIG`] (a copy of `flowB`) before its contigs, written to
+/// `dir` with its `.fai` and `.dict`: the reference of [`merged_input`].
+fn passing_first_reference(dir: &Path) -> PathBuf {
+    let fixtures = root().join("tests/fixtures/hc/flow");
+    let fasta = std::fs::read_to_string(fixtures.join("ref_flow.fa")).unwrap();
+    let mut contigs: Vec<(String, String)> = Vec::new();
+    for line in fasta.lines() {
+        match line.strip_prefix('>') {
+            Some(name) => contigs.push((name.to_owned(), String::new())),
+            None => contigs.last_mut().unwrap().1.push_str(line),
+        }
+    }
+    let flow_b = contigs
+        .iter()
+        .find(|(n, _)| n == "flowB")
+        .unwrap()
+        .1
+        .clone();
+    contigs.insert(0, (PASSING_CONTIG.to_owned(), flow_b));
+    let dict = std::fs::read_to_string(fixtures.join("ref_flow.dict")).unwrap();
+    let flow_b_sq = dict
         .lines()
-        .filter(|l| l.starts_with('@'))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let later_header: String =
-        std::fs::read_to_string(root().join(format!("tests/fixtures/hc/flow/{later}.sam")))
+        .find(|l| l.starts_with("@SQ\tSN:flowB\t"))
+        .unwrap();
+    let mut dict_text = String::new();
+    for (i, line) in dict.lines().enumerate() {
+        dict_text.push_str(line);
+        dict_text.push('\n');
+        if i == 0 {
+            // after @HD
+            dict_text.push_str(&flow_b_sq.replace("SN:flowB", &format!("SN:{PASSING_CONTIG}")));
+            dict_text.push('\n');
+        }
+    }
+    let (mut fa, mut fai) = (String::new(), String::new());
+    for (name, seq) in &contigs {
+        fa.push_str(&format!(">{name}\n"));
+        fai.push_str(&format!("{name}\t{}\t{}\t60\t61\n", seq.len(), fa.len()));
+        for chunk in seq.as_bytes().chunks(60) {
+            fa.push_str(std::str::from_utf8(chunk).unwrap());
+            fa.push('\n');
+        }
+    }
+    let path = dir.join("ref_pass.fa");
+    std::fs::write(&path, fa).unwrap();
+    std::fs::write(dir.join("ref_pass.fa.fai"), fai).unwrap();
+    std::fs::write(dir.join("ref_pass.dict"), dict_text).unwrap();
+    path
+}
+
+/// `first`'s fixture with `later`'s reads (all further on the contig) added, after a passing
+/// region, as BAM in `dir` on [`passing_first_reference`]: `flow_basic`'s `flowB` reads moved
+/// to [`PASSING_CONTIG`] (a region with a record, before every `flowA` region).
+fn merged_input(dir: &Path, first: &str, later: &str) -> PathBuf {
+    let header_of = |fixture: &str| -> Vec<String> {
+        std::fs::read_to_string(root().join(format!("tests/fixtures/hc/flow/{fixture}.sam")))
             .unwrap()
             .lines()
             .filter(|l| l.starts_with('@'))
-            .map(|l| format!("{l}\n"))
-            .collect();
-    assert_eq!(header, later_header, "{first} and {later} share a header");
-    let text = format!("{header}{}{}", sam_reads(first), sam_reads(later));
-    bam_from_sam_text(dir, &format!("{first}+{later}"), &text)
+            .map(str::to_owned)
+            .collect()
+    };
+    let header = header_of(first);
+    for other in [later, "flow_basic"] {
+        assert_eq!(
+            header,
+            header_of(other),
+            "{first} and {other} share a header"
+        );
+    }
+    // the passing contig's @SQ first, as in the reference
+    let mut text = String::new();
+    for l in &header {
+        if l.starts_with("@SQ\tSN:flowA\t") {
+            let flow_b = header
+                .iter()
+                .find(|l| l.starts_with("@SQ\tSN:flowB\t"))
+                .unwrap();
+            text.push_str(&flow_b.replace("SN:flowB", &format!("SN:{PASSING_CONTIG}")));
+            text.push('\n');
+        }
+        text.push_str(l);
+        text.push('\n');
+    }
+    let passing: Vec<String> = sam_reads("flow_basic")
+        .lines()
+        .filter_map(|l| {
+            let mut f: Vec<&str> = l.split('\t').collect();
+            (f[2] == "flowB").then(|| {
+                f[2] = PASSING_CONTIG;
+                // a mate on flowB is on the passing contig too
+                if f[6] == "flowB" {
+                    f[6] = PASSING_CONTIG;
+                }
+                format!("{}\n", f.join("\t"))
+            })
+        })
+        .collect();
+    assert!(!passing.is_empty(), "flow_basic has flowB reads");
+    text.push_str(&passing.concat());
+    text.push_str(&sam_reads(first));
+    text.push_str(&sam_reads(later));
+    bam_from_sam_text(dir, &format!("flow_basic.flowB+{first}+{later}"), &text)
 }
 
 fn run_config(
@@ -582,12 +671,14 @@ fn run_config(
     }
 }
 
-/// Two failing regions in one input: `err_no_tp_first`'s (the first read of its region has no
-/// flow tags: the engine's read-group step) with `err_tp_unsigned`'s further on (a read the
+/// Two failing regions in one input, after a passing one ([`merged_input`]: `flow_basic`'s
+/// `flowB` region, which has a record): `err_no_tp_first`'s (the first read of its region has
+/// no flow tags: the engine's read-group step) with `err_tp_unsigned`'s further on (a read the
 /// engine builds in its fill units), and `err_no_tp_later`'s (a later read of its region has no
 /// flow tags: a fill unit, which helpers compute when every read is a unit) with
-/// `err_tp_unsigned`'s. The first region's error wins at 1, 2, 3 and 8 threads, with the early
-/// regions delayed on the workers, and with every region's matrix split into one-read units the
+/// `err_tp_unsigned`'s. The first failing region's error wins, after the passing region's
+/// success, sequentially and at 1, 2, 3 and 8 threads, with the passing and the first failing
+/// region delayed on the workers, and with every region's matrix split into one-read units the
 /// run's idle workers help with; no output file is left.
 #[test]
 fn flow_errors_first_in_genomic_order() {
@@ -599,6 +690,7 @@ fn flow_errors_first_in_genomic_order() {
     for first in ["err_no_tp_first", "err_no_tp_later"] {
         let case = flow_case(first);
         let input = merged_input(dir.path(), first, "err_tp_unsigned");
+        let reference_path = passing_first_reference(dir.path());
         let gatk = String::from_utf8(flow_golden(first, "error")).unwrap();
         let text = case.failure_text().unwrap();
         let expected = |r: Result<rgatk_hc::run::HcRunSummary, HcError>, what: &str| match r {
@@ -610,15 +702,17 @@ fn flow_errors_first_in_genomic_order() {
             }
             other => panic!("{what}: {other:?}"),
         };
-        // Sequentially: the same error.
+        // Sequentially: the same error, after the passing region's record.
+        let mut before = 0;
         expected(
-            first_region_error(&case, &input).map(|_| Default::default()),
+            first_region_error_after(&case, &reference_path, &input, &mut before)
+                .map(|_| Default::default()),
             &format!("{first} sequential"),
         );
+        assert_eq!(before, 1, "{first} sequential: records before the error");
         let mode = EngineMode::Flow(FlowConfig::ADVANCED);
         let header = {
-            let reference =
-                reference::open(&root().join("tests/fixtures/hc/flow/ref_flow.fa")).unwrap();
+            let reference = reference::open(&reference_path).unwrap();
             ReadSource::open(&input, None, &reference)
                 .unwrap()
                 .header()
@@ -626,30 +720,50 @@ fn flow_errors_first_in_genomic_order() {
         };
         for threads in [1, 2, 3, 8] {
             let output = dir.path().join(format!("{first}.{threads}.vcf"));
-            // The early regions (the first failing one among them) wait on the workers.
+            // The passing region's records (on the passing contig, reference contig 0).
+            let passed = std::sync::Mutex::new(0usize);
+            // The early regions (the passing one, and the first failing one, on flowA,
+            // reference contig 1) wait on the workers.
             let stage = |region: &AssemblyRegion| -> Result<RegionCalls, HcError> {
-                if region.span.contig == 0 && region.span.start < 1000 {
+                let early = region.span.contig == 0
+                    || (region.span.contig == 1 && region.span.start < 1000);
+                if early {
                     std::thread::sleep(Duration::from_millis(40));
                 }
-                call_region_in(
+                let calls = call_region_in(
                     region,
                     &header,
                     2,
                     AnnotationOptions::default(),
                     &mode,
                     &RegionContext::serial(),
-                )
+                )?;
+                if region.span.contig == 0 {
+                    *passed.lock().unwrap() += calls.records.len();
+                }
+                Ok(calls)
             };
-            let config = run_config(&input, output.clone(), threads, LikelihoodSplit::default());
+            let config = HcRunConfig {
+                reference: reference_path.clone(),
+                ..run_config(&input, output.clone(), threads, LikelihoodSplit::default())
+            };
             expected(
                 run_with_region_stage(&config, stage),
                 &format!("{first} delayed, {threads} threads"),
+            );
+            assert_eq!(
+                *passed.lock().unwrap(),
+                1,
+                "{first} delayed, {threads} threads: the passing region's records"
             );
             assert!(
                 !output.exists(),
                 "{first} delayed, {threads} threads: output left"
             );
-            let config = run_config(&input, output.clone(), threads, every_read);
+            let config = HcRunConfig {
+                reference: reference_path.clone(),
+                ..run_config(&input, output.clone(), threads, every_read)
+            };
             expected(
                 run_haplotype_caller(&config),
                 &format!("{first} split, {threads} threads"),

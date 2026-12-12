@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 PushToPullIterator.java, LocusIteratorByState.java, IntervalAlignmentContextIterator.java and ReadsDownsamplingIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 PushToPullIterator.java, LocusIteratorByState.java, ReadStateManager.java, SamplePartitioner.java, IntervalAlignmentContextIterator.java and ReadsDownsamplingIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The read front: for one shard, the point of the sequential reader's loop (`run_shard` in
 //! `regions.rs`) at which each input read is submitted to the positional downsampler, and at
 //! which a malformed read is collected, computed from the reads alone.

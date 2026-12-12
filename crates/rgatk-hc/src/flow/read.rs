@@ -143,20 +143,19 @@ fn signed_tp(read: &HcRead) -> Result<Vec<i8>, HcError> {
 }
 
 /// `SAMUtils.fastqToPhred(samRecord.getStringAttribute("t0"))`: parsed for its errors only (a
-/// `t0` that is not a `Z` string, or a character outside 33..=126); GATK does not use the values
-/// without `--flow-use-t0-tag`.
+/// `t0` that is not a `Z` string, or a character outside 33..=126, one character per byte); GATK
+/// does not use the values without `--flow-use-t0-tag`.
 fn check_t0(read: &HcRead) -> Result<(), HcError> {
     match read.data.get(&T0) {
         None => Ok(()),
-        Some(Value::String(s)) => {
-            match String::from_utf8_lossy(s)
-                .chars()
-                .find(|&c| (c as u32) < 33 || (c as u32) > 126)
-            {
-                Some(c) => Err(HcError::Flow(format!("Invalid fastq character: {c}"))),
-                None => Ok(()),
-            }
-        }
+        // one character per byte, as htsjdk reads a Z value
+        Some(Value::String(s)) => match s.iter().find(|&&b| !(33..=126).contains(&b)) {
+            Some(&b) => Err(HcError::Flow(format!(
+                "Invalid fastq character: {}",
+                b as char
+            ))),
+            None => Ok(()),
+        },
         Some(other) => Err(HcError::Flow(format!(
             "Value for tag t0 is not a String: class {}",
             java_class(other)
@@ -888,5 +887,46 @@ impl FlowBasedRead {
     /// `getLength()`: the read's base count, never reduced by flow clipping.
     pub fn length(&self) -> i32 {
         self.length
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_with_t0(t0: &[u8]) -> HcRead {
+        let mut data = noodles::sam::alignment::record_buf::Data::default();
+        data.insert(T0, Value::String(t0.to_vec().into()));
+        HcRead {
+            name: b"r".to_vec(),
+            flags: 0,
+            contig: 0,
+            start: 1,
+            end: 1,
+            cigar: vec![(CigarOp::Match, 1)],
+            bases: b"A".to_vec(),
+            quals: vec![30],
+            mapq: 60,
+            mate_contig: None,
+            mate_start: None,
+            template_len: 0,
+            data,
+        }
+    }
+
+    /// htsjdk reads a `Z` value one character per byte (as `clipping`'s attributes do), so a
+    /// byte outside 33..=126 is named as that byte's character, never a UTF-8 decoding of it.
+    #[test]
+    fn t0_is_one_character_per_byte() {
+        assert!(check_t0(&read_with_t0(b"!~I")).is_ok());
+        let message = |t0: &[u8]| match check_t0(&read_with_t0(t0)) {
+            Err(HcError::Flow(m)) => m,
+            other => panic!("{t0:?}: {other:?}"),
+        };
+        // "é" in UTF-8: its first byte, 0xC3, is the first bad character
+        assert_eq!(message("Ié".as_bytes()), "Invalid fastq character: \u{c3}");
+        // not UTF-8 at all
+        assert_eq!(message(b"I\xff"), "Invalid fastq character: \u{ff}");
+        assert_eq!(message(b"I I"), "Invalid fastq character:  ");
     }
 }

@@ -304,6 +304,7 @@ fn run(
                 let ctx = RegionContext {
                     helpers: *helpers,
                     split,
+                    reference_names: &names,
                 };
                 call_region_in(region, &header, ploidy, options, &mode, &ctx)
             }
@@ -559,6 +560,7 @@ fn run_gvcf(
                 let ctx = RegionContext {
                     helpers: *helpers,
                     split,
+                    reference_names: &names,
                 };
                 call_region_gvcf_with(region, &header, ploidy, options, &ctx)
             }

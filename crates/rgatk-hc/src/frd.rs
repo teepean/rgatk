@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 DRAGENGenotypesModel.java, GenotypeLikelihoodCalculatorDRAGEN.java, DRAGENMappingQualityReadTransformer.java and ReadUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 DRAGENGenotypesModel.java, GenotypeLikelihoodCalculatorDRAGEN.java and DRAGENMappingQualityReadTransformer.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Flow mode's genotype likelihoods: `DRAGENGenotypesModel(applyBQD = false, applyFRD = true,
 //! allelePadding = 2, maxEffectiveDepthAdjustment = 0, dragstrParams = null)`, the model
 //! `HaplotypeCallerGenotypingEngine` picks under `--apply-frd` (HCGE:76-78), for one sample.

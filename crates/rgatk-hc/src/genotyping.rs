@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerGenotypingEngine.java, ReferenceConfidenceUtils.java, AssemblyBasedCallerUtils.java, GATKVariantContextUtils.java, EventMap.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerGenotypingEngine.java, ReferenceConfidenceUtils.java, AssemblyBasedCallerUtils.java, GATKVariantContextUtils.java, EventMap.java, SimpleInterval.java, DRAGENGenotypesModel.java, HaplotypeFilteringAnnotation.java and GATKVCFConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The overlap predicates follow htsjdk 4.2.0 (MIT) Locatable.java and CoordMath.java.
 //! The region stage of genotyping: `HaplotypeCallerGenotypingEngine.assignGenotypeLikelihoods`
 //! (HaplotypeCallerGenotypingEngine.java:120-292) in normal mode up to, not including,
