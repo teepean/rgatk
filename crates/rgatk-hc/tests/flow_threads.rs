@@ -74,5 +74,5 @@ fn flow_small_window_same_output() {
             compared += records(&gatk).len();
         }
     }
-    assert_eq!(compared, 2 * 124, "golden records");
+    assert_eq!(compared, 2 * 130, "golden records");
 }

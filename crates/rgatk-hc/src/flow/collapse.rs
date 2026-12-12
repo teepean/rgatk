@@ -78,7 +78,7 @@ fn complement(b: u8) -> u8 {
 }
 
 /// htsjdk `SequenceUtil.reverseComplement(byte[])`.
-fn reverse_complement(bases: &[u8]) -> Vec<u8> {
+pub(crate) fn reverse_complement(bases: &[u8]) -> Vec<u8> {
     bases.iter().rev().map(|&b| complement(b)).collect()
 }
 

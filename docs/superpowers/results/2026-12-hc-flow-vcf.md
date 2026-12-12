@@ -192,6 +192,37 @@ line. `scripts/gate/hc-flow-ploidy1.sh` checks this indirectly on ug10mb (Mac, 1
   - In its 500 kb slice, 1 of the 200 records of GATK's `ploidy1-nofilter` run is missing from
     the ploidy-1 run with filtering.
 
+### Legacy `kr`/`ti` reads (Task 10): PASS
+
+rgatk now reads a flow read without `tp` as GATK does, through FlowBasedRead's vestigial paths:
+`kr` (with the sparse `kh`/`kf`/`kd`) first, then `ti`. Before, such a read stopped the run.
+- **What GATK does with them** (FlowBasedRead.java:214-223, 454-476, 999-1106):
+  - Neither vestigial path sets `perHmerMinErrorProb`, so an empty cell is 0, not 0.001. A
+    haplotype hmer that the matrix does not cover scores `log10(0)`.
+  - A `kr` key is in the synthesis direction. `applyAlignment` flips the key and matrix of a
+    reverse-strand read. Unless the read also has `ti`, it then clips the flows of the CIGAR's
+    leading and trailing hard clips, so `kr` covers the read before its hard clips.
+  - A `ti` read is keyed from its bases in the reference direction (`setDirection(REFERENCE)`)
+    and is never flipped. The plan's "these reads keep the SYNTHESIS direction" holds for `kr`
+    only.
+  - `kd` phreds are quantized with a `float` bin size before `10^(-kd/10)`.
+- **Matrices** (`flow_legacy_matrix_matches_gatk`, `tests/data/flow_legacy_reads.tsv`, section
+  `legacy` of `hc-flow-fixtures.jsh`): 469 rows from 70 reads, all bit-identical to GATK.
+  - There are 58 hand-made reads: both strands; hard, soft and mixed clips; every array type of
+    `kr`/`kh`/`kf`/`kd` and `ti`; `kr` with `ti` or `tp`; and edge values.
+  - The other 12 reads are sampled from the VCF fixtures.
+  - The rows include 50 GATK errors, at GATK's trigger points: wrong tag types, short or
+    out-of-range arrays, a missing `kd`, no qualities, hard clips beyond the key, and mc −1 and
+    −2 (mc 0 builds).
+- **VCF goldens** (`flow_matches_gatk_goldens`, at 1, 2, 3 and 8 threads and both splits):
+  `flow_legacy_kr`, `flow_legacy_ti` and `flow_legacy_mixed` match byte for byte. The mixed
+  fixture puts `tp`, `kr`, `ti` and `tp`+`kr` reads in the same regions. GATK exits 0 on each
+  and writes 2 records (a het SNP and a het 2-base insertion). Their `.igv` and `.state`
+  goldens match too (`flow_regions`, `flow_assembly_golden`). The flow goldens now hold 41
+  rows, 31 of them `ok`, with 130 records in all.
+- GATK logs `Vestigial read format detected: <read>` once per run on such reads. rgatk does not
+  log this.
+
 ## Oracle answers that contradicted the recon
 
 - A read whose read group the header lacks fails at the downsampler's sample partitioner, in

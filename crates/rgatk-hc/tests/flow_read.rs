@@ -9,11 +9,16 @@
 //! and `FlowBasedHaplotype`'s key and flow clipping are compared too. A GATK exception is
 //! `ERR <class>: <message>`; rgatk returns `HcError::Flow` with the message (prefixed by the
 //! class for the JDK's array exceptions, whose messages alone say nothing).
+//!
+//! The legacy formats (`kr`/`kh`/`kf`/`kd`, `ti`; reads without `tp`) are compared the same way
+//! against `tests/data/flow_legacy_reads.tsv` (section "legacy"), where `applyAlignment` may
+//! throw too.
 
 mod common;
 
 use common::{fixture, java_bits};
 use noodles::sam;
+use noodles::sam::alignment::record::data::field::Tag;
 use rgatk_hc::cigar::{cigar_string, parse_cigar, reference_length};
 use rgatk_hc::flow::haplotype::FlowBasedHaplotype;
 use rgatk_hc::flow::key::{base_array_to_key, find_left_clipping, flow_to_base, key_to_base};
@@ -97,7 +102,8 @@ fn run(v: &[f64]) -> String {
 
 /// The read's state as the script's `rdState` prints it (each matrix row as [`run`]).
 fn state(r: &FlowBasedRead) -> String {
-    let rows: Vec<String> = (0..=r.max_hmer() as usize)
+    // rows 0..=mc (none at mc -1, where a legacy read builds a matrix of no rows)
+    let rows: Vec<String> = (0..(r.max_hmer() + 1).max(0) as usize)
         .map(|row| run(&(0..r.n_flows()).map(|f| r.cell(row, f)).collect::<Vec<_>>()))
         .collect();
     format!(
@@ -155,7 +161,11 @@ struct Fixture {
 }
 
 fn load() -> Fixture {
-    let text = fixture("flow_reads.tsv");
+    load_file("flow_reads.tsv")
+}
+
+fn load_file(name: &str) -> Fixture {
+    let text = fixture(name);
     let mut f = Fixture {
         header: Vec::new(),
         reads: Vec::new(),
@@ -359,4 +369,86 @@ fn flow_read_errors_match_gatk() {
     }
     // Every err_ case at both mc, and tp_big at mc -1 and -2.
     assert!(errors >= 44, "{errors}");
+}
+
+/// The script's `<state|ERR>`: the state as is, an error as rgatk's text must have it.
+fn want(cell: &str) -> String {
+    if cell.starts_with("ERR ") {
+        expected_error(cell)
+    } else {
+        cell.to_owned()
+    }
+}
+
+#[test]
+fn flow_legacy_matrix_matches_gatk() {
+    let f = load_file("flow_legacy_reads.tsv");
+    let reads = reads(&f);
+    let (mut compared, mut errors, mut flipped) = (0, 0, 0);
+    let tag = |read: &HcRead, t: [u8; 2]| read.data.get(&Tag::new(t[0], t[1])).is_some();
+    for row in &f.rows {
+        let (kind, case) = (row[0].as_str(), row[1].as_str());
+        let mc: i32 = row[2].parse().unwrap();
+        let (_, read, contig) = reads.iter().find(|(c, _, _)| c == case).unwrap();
+        let built = FlowBasedRead::new(read, contig, ORDER, mc);
+        let (got, expected) = match kind {
+            "new" => (
+                match built {
+                    Ok(r) => state(&r),
+                    Err(e) => error_text::<()>(Err(e)),
+                },
+                want(&row[3]),
+            ),
+            "align" => {
+                let mut r = built.unwrap();
+                let before = r.key().to_vec();
+                let got = match r.apply_alignment() {
+                    Ok(()) => {
+                        // a reverse-strand kr read (SYNTHESIS direction): its key is flipped
+                        if read.flags & 0x10 != 0 && tag(read, *b"kr") && !tag(read, *b"tp") {
+                            assert_ne!(r.key(), before.as_slice(), "{case}: not flipped");
+                            flipped += 1;
+                        }
+                        format!("{}|{}", state(&r), probs(&r))
+                    }
+                    Err(e) => error_text::<()>(Err(e)),
+                };
+                (got, want(&row[3]))
+            }
+            "clip" => {
+                let (l, rr): (i32, i32) = (row[3].parse().unwrap(), row[4].parse().unwrap());
+                let mut r = built.unwrap();
+                let got = match r
+                    .apply_alignment()
+                    .and_then(|()| r.apply_base_clipping(l, rr, true))
+                {
+                    Ok(()) => state(&r),
+                    Err(e) => error_text::<()>(Err(e)),
+                };
+                (got, want(&row[5]))
+            }
+            other => panic!("unknown row {other}"),
+        };
+        let cell = if kind == "clip" { &row[5] } else { &row[3] };
+        if cell.starts_with("ERR ") {
+            errors += 1;
+        } else {
+            assert!(
+                !(kind == "new" && case.starts_with("err_")),
+                "{case} is not an error in GATK"
+            );
+        }
+        assert_eq!(
+            got,
+            expected,
+            "{kind} {case} mc {mc} {:?}",
+            &row[3..row.len() - 1]
+        );
+        compared += 1;
+    }
+    // 469 rows (50 of them GATK errors); the aligned reverse-strand kr reads, flipped
+    assert!(
+        compared >= 469 && errors >= 50 && flipped >= 28,
+        "{compared} {errors} {flipped}"
+    );
 }

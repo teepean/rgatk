@@ -62,7 +62,7 @@ fn same_records(a: &str, b: &str) {
 #[test]
 fn flow_goldens_answer_recon() {
     let cases = flow_cases();
-    assert_eq!(cases.len(), 38, "flow_cases.tsv");
+    assert_eq!(cases.len(), 41, "flow_cases.tsv");
     for case in &cases {
         let exit = flow_exit(&case.name);
         match case.failure_text() {
@@ -176,8 +176,9 @@ fn flow_goldens_answer_recon() {
 /// rgatk's ploidy-1 note (the flow-mode design, "Ploidy 1").
 const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
 
-/// The records of GATK's 28 `ok` goldens, in all.
-const GOLDEN_RECORDS: usize = 124;
+/// The records of GATK's 31 `ok` goldens, in all (124, and 2 for each of the three legacy
+/// `kr`/`ti` rows).
+const GOLDEN_RECORDS: usize = 130;
 
 #[test]
 fn flow_matches_gatk_goldens() {

@@ -61,6 +61,11 @@
 // crates/rgatk-hc/tests/flow_frd.rs): DRAGENGenotypesModel with FRD, the DRAGEN MQ transform and
 // the soft-unclipped retain predicate; the format is described at the section.
 //
+// Section "legacy" (plan 3c-1b Task 10) -> crates/rgatk-hc/tests/data/flow_legacy_reads.tsv (Rust
+// side: crates/rgatk-hc/tests/flow_read.rs): FlowBasedRead's vestigial kr and ti paths, on hand-made
+// reads and on reads of tests/fixtures/hc/flow/flow_legacy_*.sam; the format is described at the
+// section.
+//
 // FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
@@ -2682,9 +2687,238 @@ void writeFrd() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// legacy: FlowBasedRead's vestigial kr and ti paths (plan 3c-1b Task 10)
+// ---------------------------------------------------------------------------------------------
+// Reads without tp, built as section "reads" builds its reads: SAM lines parsed against
+// FLOW_HEADER, then new FlowBasedRead(record, "TGCA", mc, new FlowBasedArgumentCollection()) at
+// each mc of RD_MCS (kr_fwd and ti_fwd also at mc 0, -1 and -2). kr reads follow
+// readVestigialFlowMatrixFromKR (the key in the synthesis direction, flipped for a reverse read
+// and clipped by the CIGAR's hard clips in applyAlignment), ti reads readVestigialFlowMatrixFromTI.
+// The cases: hand-made reads (lgCases: both strands, hard and soft clips, every array type of
+// kr/kh/kf/kd and ti, kr with ti or tp, edge values, errors), then every LG_FIXTURE_STEP-th read of
+// tests/fixtures/hc/flow/flow_legacy_{kr,ti,mixed}.sam (scripts/oracle/make-hc-flow-fixtures.py)
+// at mc 12 (without clip rows), its RNAME made 1 and its name prefixed by the fixture's.
+//
+// -> crates/rgatk-hc/tests/data/flow_legacy_reads.tsv (Rust side: crates/rgatk-hc/tests/flow_read.rs):
+//   the rows of flow_reads.tsv (header, read, new, align, clip; <state>, <probs> and ERR as
+//   there), except that an align row may be ERR too (then the clip rows repeat that error), and
+//   that the clip rows are written at a read's first mc only.
+import htsjdk.samtools.util.SequenceUtil;
+
+// 37: not a multiple of flow_legacy_mixed's 4-format cycle, so every format is sampled.
+int LG_FIXTURE_STEP = 37;
+
+int[] lgKey(String bases) { return FlowBasedKeyCodec.baseArrayToKey(bases.getBytes(), "TGCA"); }
+String lgRc(String bases) { return SequenceUtil.reverseComplement(bases); }
+String lgArr(String tag, String type, int[] v) {
+    if (type.equals("H")) {
+        StringBuilder h = new StringBuilder(tag + ":H:");
+        for (int x : v) h.append(String.format("%02X", x & 0xff));
+        return h.toString();
+    }
+    return tag + ":B:" + type + "," + rdInts(v);
+}
+
+// The sparse kh/kf/kd of a key: density% of the flows get an hmer other than the call (one
+// more, or one less when the call is not 0) at a phred of 8..30.
+int[][] lgSparse(FlowGen g, int[] key, int density) {
+    var kh = new ArrayList<Integer>(); var kf = new ArrayList<Integer>(); var kd = new ArrayList<Integer>();
+    for (int f = 0; f < key.length; f++) {
+        if (g.nextInt(100) >= density) continue;
+        int k = key[f];
+        kh.add(k > 0 && g.nextInt(2) == 0 ? k - 1 : k + 1); kf.add(f); kd.add(8 + g.nextInt(23));
+    }
+    int[][] r = new int[3][kh.size()];
+    for (int i = 0; i < kh.size(); i++) { r[0][i] = kh.get(i); r[1][i] = kf.get(i); r[2][i] = kd.get(i); }
+    return r;
+}
+
+// kr of `full` (the read's bases before its hard clips, reference direction; reverse-complemented
+// for a reverse read) with its sparse matrix, in the types given (null type: the tag left out).
+String[] lgKr(FlowGen g, String full, boolean rev, String krT, String khT, String kfT, String kdT) {
+    int[] key = lgKey(rev ? lgRc(full) : full);
+    int[][] s = lgSparse(g, key, 25);
+    var t = new ArrayList<String>();
+    t.add(lgArr("kr", krT, key));
+    if (khT != null) t.add(lgArr("kh", khT, s[0]));
+    if (kfT != null) t.add(lgArr("kf", kfT, s[1]));
+    if (kdT != null) t.add(lgArr("kd", kdT, s[2]));
+    return t.toArray(new String[0]);
+}
+
+// Qualities for ti reads: half 40 (no error reported), the rest 2..39.
+int[] lgQuals(FlowGen g, int n) {
+    int[] q = new int[n];
+    for (int i = 0; i < n; i++) q[i] = g.nextInt(2) == 0 ? 40 : 2 + g.nextInt(38);
+    return q;
+}
+int[] lgTi(FlowGen g, int n) { int[] t = new int[n]; for (int i = 0; i < n; i++) t[i] = g.nextInt(2); return t; }
+String[] lgCat(String[] a, String... b) {
+    String[] r = Arrays.copyOf(a, a.length + b.length);
+    System.arraycopy(b, 0, r, a.length, b.length);
+    return r;
+}
+
+String[][] lgCases() {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0x1E6A);
+    var cs = new ArrayList<String[]>();
+    java.util.function.BiConsumer<String, String> add = (n, l) -> cs.add(new String[] {n, l});
+    // kr: both strands; hard clips (kr covers the clipped bases); soft clips
+    { String b = rdBases(g, 60, 'T'); add.accept("kr_fwd", rdLine("kr_fwd", 0, 1000, "60M", b, rdQuals(g, 60, "hi"), lgKr(g, b, false, "c", "c", "C", "c"))); }
+    { String b = rdBases(g, 60, 'G'); add.accept("kr_rev", rdLine("kr_rev", 16, 1000, "60M", b, rdQuals(g, 60, "hi"), lgKr(g, b, true, "c", "c", "C", "c"))); }
+    { String f = rdBases(g, 55, 'T'); add.accept("kr_hclip_left", rdLine("kr_hclip_left", 0, 1200, "5H50M", f.substring(5), rdQuals(g, 50, "hi"), lgKr(g, f, false, "c", "c", "C", "c"))); }
+    { String f = rdBases(g, 54, 'C'); add.accept("kr_hclip_right_rev", rdLine("kr_hclip_right_rev", 16, 1200, "50M4H", f.substring(0, 50), rdQuals(g, 50, "hi"), lgKr(g, f, true, "c", "c", "C", "c"))); }
+    { String f = rdBases(g, 50, 'A'); add.accept("kr_hclip_both", rdLine("kr_hclip_both", 0, 1200, "3H45M2H", f.substring(3, 48), rdQuals(g, 45, "hi"), lgKr(g, f, false, "c", "c", "C", "c"))); }
+    { String f = rdBases(g, 50, 'T'); add.accept("kr_hclip_both_rev", rdLine("kr_hclip_both_rev", 16, 1200, "3H45M2H", f.substring(3, 48), rdQuals(g, 45, "hi"), lgKr(g, f, true, "c", "c", "C", "c"))); }
+    { String b = rdBases(g, 47, 'G'); add.accept("kr_sclip_rev", rdLine("kr_sclip_rev", 16, 1300, "4S40M3S", b, rdQuals(g, 47, "hi"), lgKr(g, b, true, "c", "c", "C", "c"))); }
+    { String f = rdBases(g, 47, 'T'); add.accept("kr_hs_clip", rdLine("kr_hs_clip", 0, 1300, "2H3S36M5S1H", f.substring(2, 46), rdQuals(g, 44, "hi"), lgKr(g, f, false, "c", "c", "C", "c"))); }
+    { String f = rdBases(g, 47, 'A'); add.accept("kr_hs_clip_rev", rdLine("kr_hs_clip_rev", 16, 1300, "2H3S36M5S1H", f.substring(2, 46), rdQuals(g, 44, "hi"), lgKr(g, f, true, "c", "c", "C", "c"))); }
+    // the CIGAR's hard clip longer than kr's bases: applyAlignment's "Weird read clip"
+    { String f = rdBases(g, 25, 'T'); add.accept("kr_hclip_big", rdLine("kr_hclip_big", 0, 1400, "30H20M", rdBases(g, 20, 'T'), rdQuals(g, 20, "hi"), lgKr(g, f, false, "c", "c", "C", "c"))); }
+    // array types: kr/kh/kf/kd as B:C, B:s, B:S, B:i, B:I, H; values past a signed byte
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_types_a", rdLine("kr_types_a", 0, 1500, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, false, "C", "C", "c", "C"))); }
+    { String b = rdBases(g, 40, 'G'); add.accept("kr_types_b", rdLine("kr_types_b", 16, 1500, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, true, "s", "s", "s", "s"))); }
+    { String b = rdBases(g, 40, 'C'); add.accept("kr_types_c", rdLine("kr_types_c", 0, 1500, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, false, "S", "S", "S", "S"))); }
+    { String b = rdBases(g, 40, 'A'); add.accept("kr_types_d", rdLine("kr_types_d", 16, 1500, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, true, "i", "i", "i", "i"))); }
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_types_e", rdLine("kr_types_e", 0, 1500, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, false, "I", "I", "I", "I"))); }
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_types_hex", rdLine("kr_types_hex", 16, 1500, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, true, "H", "H", "H", "H"))); }
+    // kf past 127 as B:c (negative, & 0xff), kh 200 and -1 (& 0xff: above mc), kd 200 as B:C
+    // (signed: -56, not quantized, a probability above 1)
+    { String b = rdBases(g, 120, 'T'); int[] key = lgKey(b);
+      int n = key.length; int[] kh = {key[n - 1] + 1, 200, -1, 0, 13, 19, 25};
+      int[] kf = {n - 1, 5, 6, n - 2, n - 3, n - 4, 2};
+      int[] kd = {12, 200, 20, 30, 15, 17, 25};
+      add.accept("kr_wide", rdLine("kr_wide", 0, 1600, "120M", b, rdQuals(g, 120, "hi"), lgArr("kr", "c", key), lgArr("kh", "i", kh),
+          "kf:B:c," + rdInts(Arrays.stream(kf).map(x -> (byte) x).toArray()), lgArr("kd", "C", kd))); }
+    // kd edges: 0 and negative (not quantized), 1, 2, 59..61, 120, 127, -128; repeated cells
+    { String b = rdBases(g, 40, 'T'); int[] key = lgKey(b);
+      int[] kd = {0, -3, 1, 2, 59, 60, 61, 120, 127, -128, 10, 30};
+      int[] kf = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 3, 3};
+      int[] kh = new int[kd.length];
+      for (int i = 0; i < kh.length; i++) kh[i] = key[kf[i]] + 1;
+      kh[11] = key[3];
+      add.accept("kr_kd_edges", rdLine("kr_kd_edges", 0, 1700, "40M", b, rdQuals(g, 40, "hi"), lgArr("kr", "c", key), lgArr("kh", "c", kh), lgArr("kf", "c", kf), lgArr("kd", "c", kd))); }
+    // kr alone (no kh/kf/kd); kr without qualities; long hmers (calls above mc)
+    { String b = rdBases(g, 40, 'A'); add.accept("kr_only", rdLine("kr_only", 0, 1800, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, false, "c", null, null, null))); }
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_no_qual", rdLine("kr_no_qual", 16, 1800, "40M", b, null, lgKr(g, b, true, "c", "c", "C", "c"))); }
+    { String b = "TT" + "G".repeat(16) + "C".repeat(25) + "AT"; add.accept("kr_poly", rdLine("kr_poly", 0, 1800, "45M", b, rdQuals(g, 45, "hi"), lgKr(g, b, false, "c", "c", "C", "c"))); }
+    { String b = "A".repeat(14) + rdBases(g, 30, 'G'); add.accept("kr_poly_rev", rdLine("kr_poly_rev", 16, 1800, "44M", b, rdQuals(g, 44, "hi"), lgKr(g, b, true, "c", "c", "C", "c"))); }
+    // kr with ti (the base format: applyAlignment does not clip the CIGAR's hard clips), kr with
+    // tp (the tp path), unmapped (forward and reverse), paired, a kr of other bases than SEQ
+    { String f = rdBases(g, 50, 'T'); add.accept("kr_ti", rdLine("kr_ti", 16, 1900, "5H45M", f.substring(5), rdQuals(g, 45, "hi"), lgCat(lgKr(g, f, true, "c", "c", "C", "c"), lgArr("ti", "c", lgTi(g, 45))))); }
+    { String b = rdBases(g, 50, 'G'); add.accept("kr_tp", rdLine("kr_tp", 16, 1900, "50M", b, rdQuals(g, 50, "hi"), lgCat(lgKr(g, b, true, "c", "c", "C", "c"), rdBc("tp", rdTp(g, 50, 30, new int[] {-1, 1}))))); }
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_unmapped", rdLine("kr_unmapped", 4, 0, "*", b, rdQuals(g, 40, "hi"), lgKr(g, b, false, "c", "c", "C", "c"))); }
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_unmapped_rev", rdLine("kr_unmapped_rev", 20, 0, "*", b, rdQuals(g, 40, "hi"), lgKr(g, b, true, "c", "c", "C", "c"))); }
+    { String b = rdBases(g, 40, 'C'); add.accept("kr_paired", rdLine("kr_paired", 83, 2000, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, b, true, "c", "c", "C", "c"))); }
+    { String b = rdBases(g, 40, 'T'); add.accept("kr_other", rdLine("kr_other", 0, 2000, "40M", b, rdQuals(g, 40, "hi"), lgKr(g, rdBases(g, 46, 'G'), false, "c", "c", "C", "c"))); }
+    // ti: both strands, hard and soft clips, B:C (a value past a signed byte), H, q 0-1, long
+    // hmers, N bases, unmapped, with kh/kf/kd (ignored)
+    { String b = rdBases(g, 60, 'T'); add.accept("ti_fwd", rdLine("ti_fwd", 0, 3000, "60M", b, lgQuals(g, 60), lgArr("ti", "c", lgTi(g, 60)))); }
+    { String b = rdBases(g, 60, 'A'); add.accept("ti_rev", rdLine("ti_rev", 16, 3000, "60M", b, lgQuals(g, 60), lgArr("ti", "c", lgTi(g, 60)))); }
+    { String b = rdBases(g, 50, 'T'); add.accept("ti_hclip", rdLine("ti_hclip", 16, 3100, "5H50M2H", b, lgQuals(g, 50), lgArr("ti", "c", lgTi(g, 50)))); }
+    { String b = rdBases(g, 50, 'G'); add.accept("ti_hclip_fwd", rdLine("ti_hclip_fwd", 0, 3100, "3H50M", b, lgQuals(g, 50), lgArr("ti", "c", lgTi(g, 50)))); }
+    { String b = rdBases(g, 47, 'C'); add.accept("ti_sclip", rdLine("ti_sclip", 0, 3200, "4S40M3S", b, lgQuals(g, 47), lgArr("ti", "c", lgTi(g, 47)))); }
+    { String b = rdBases(g, 40, 'T'); int[] t = lgTi(g, 40); t[0] = 200; t[3] = 255; add.accept("ti_unsigned", rdLine("ti_unsigned", 0, 3300, "40M", b, lgQuals(g, 40), lgArr("ti", "C", t))); }
+    { String b = rdBases(g, 40, 'A'); add.accept("ti_hex", rdLine("ti_hex", 16, 3300, "40M", b, lgQuals(g, 40), lgArr("ti", "H", lgTi(g, 40)))); }
+    { String b = rdBases(g, 40, 'T'); int[] q = lgQuals(g, 40); for (int i = 0; i < 40; i += 3) q[i] = i % 2; add.accept("ti_q01", rdLine("ti_q01", 0, 3400, "40M", b, q, lgArr("ti", "c", lgTi(g, 40)))); }
+    { String b = "T" + "G".repeat(15) + "CC" + "A".repeat(21) + "T"; int[] q = lgQuals(g, b.length()); q[1] = 20; q[18] = 25;
+      add.accept("ti_poly", rdLine("ti_poly", 0, 3500, b.length() + "M", b, q, lgArr("ti", "c", lgTi(g, b.length())))); }
+    { StringBuilder b = new StringBuilder(rdBases(g, 40, 'T')); b.setCharAt(5, 'N'); b.setCharAt(20, 'N');
+      add.accept("ti_n_bases", rdLine("ti_n_bases", 0, 3600, "40M", b.toString(), lgQuals(g, 40), lgArr("ti", "c", lgTi(g, 40)))); }
+    { String b = rdBases(g, 40, 'G'); add.accept("ti_unmapped", rdLine("ti_unmapped", 4, 0, "*", b, lgQuals(g, 40), lgArr("ti", "c", lgTi(g, 40)))); }
+    { String b = rdBases(g, 40, 'T'); int[] key = lgKey(b); int[][] s = lgSparse(g, key, 30);
+      add.accept("ti_sparse", rdLine("ti_sparse", 0, 3700, "40M", b, lgQuals(g, 40), lgArr("ti", "c", lgTi(g, 40)), lgArr("kh", "c", s[0]), lgArr("kf", "C", s[1]), lgArr("kd", "c", s[2]))); }
+    // errors
+    { String b = rdBases(g, 30, 'T'); int[] q = rdQuals(g, 30, "hi"); int[] key = lgKey(b); int n = key.length;
+      int[][] s = lgSparse(g, key, 40); int m = s[0].length;
+      add.accept("err_kr_string", rdLine("err_kr_string", 0, 4000, "30M", b, q, "kr:Z:abc"));
+      add.accept("err_kr_int", rdLine("err_kr_int", 0, 4000, "30M", b, q, "kr:i:3"));
+      add.accept("err_kr_float", rdLine("err_kr_float", 0, 4000, "30M", b, q, "kr:B:f,1,0,2"));
+      add.accept("err_kh_string", rdLine("err_kh_string", 0, 4000, "30M", b, q, lgArr("kr", "c", key), "kh:Z:x", lgArr("kf", "C", s[1]), lgArr("kd", "c", s[2])));
+      add.accept("err_kf_float", rdLine("err_kf_float", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), "kf:B:f,1.5", lgArr("kd", "c", s[2])));
+      add.accept("err_kd_char", rdLine("err_kd_char", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), lgArr("kf", "C", s[1]), "kd:A:x"));
+      int[] kfr = s[1].clone(); kfr[m - 1] = n;
+      add.accept("err_kf_range", rdLine("err_kf_range", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), lgArr("kf", "C", kfr), lgArr("kd", "c", s[2])));
+      int[] kfn = s[1].clone(); kfn[0] = -1;
+      add.accept("err_kf_neg", rdLine("err_kf_neg", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), lgArr("kf", "s", kfn), lgArr("kd", "c", s[2])));
+      add.accept("err_kf_short", rdLine("err_kf_short", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), lgArr("kf", "C", Arrays.copyOf(s[1], m - 1)), lgArr("kd", "c", s[2])));
+      add.accept("err_kd_short", rdLine("err_kd_short", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), lgArr("kf", "C", s[1]), lgArr("kd", "c", Arrays.copyOf(s[2], m - 1))));
+      add.accept("err_kd_missing", rdLine("err_kd_missing", 0, 4000, "30M", b, q, lgArr("kr", "c", key), lgArr("kh", "c", s[0]), lgArr("kf", "C", s[1])));
+      add.accept("err_kr_all_clipped", rdLine("err_kr_all_clipped", 0, 4000, "4H30S", b, q, lgArr("kr", "c", key)));
+      int[] lq = lgQuals(g, 30); lq[29] = 20; int[] t = lgTi(g, 30);
+      String bt = b.substring(0, 29) + (b.charAt(28) == 'T' ? 'G' : 'T');
+      add.accept("err_ti_short", rdLine("err_ti_short", 0, 4000, "30M", bt, lq, lgArr("ti", "c", Arrays.copyOf(t, 29))));
+      add.accept("err_ti_short_type", rdLine("err_ti_short_type", 0, 4000, "30M", b, lq, lgArr("ti", "s", t)));
+      add.accept("err_ti_string", rdLine("err_ti_string", 0, 4000, "30M", b, lq, "ti:Z:abc"));
+      add.accept("err_ti_int", rdLine("err_ti_int", 0, 4000, "30M", b, lq, "ti:i:1"));
+      add.accept("err_ti_no_qual", rdLine("err_ti_no_qual", 0, 4000, "30M", b, null, lgArr("ti", "c", t)));
+      add.accept("err_ti_bad_base", rdLine("err_ti_bad_base", 0, 4000, "30M", b.substring(0, 7) + "R" + b.substring(8), lq, lgArr("ti", "c", t)));
+    }
+    return cs.toArray(new String[0][]);
+}
+
+// Every LG_FIXTURE_STEP-th read of the three legacy VCF fixtures, RNAME 1, named <fixture>.<read>.
+String[][] lgFixtureCases() throws Exception {
+    var cs = new ArrayList<String[]>();
+    for (String fx : new String[] {"kr", "ti", "mixed"}) {
+        int n = 0;
+        for (String l : Files.readAllLines(Paths.get("tests/fixtures/hc/flow/flow_legacy_" + fx + ".sam"))) {
+            if (l.startsWith("@")) continue;
+            if (n++ % LG_FIXTURE_STEP != 0) continue;
+            String[] f = l.split("\t");
+            f[0] = fx + "." + f[0];
+            f[2] = "1";
+            cs.add(new String[] {f[0], String.join("\t", f)});
+        }
+    }
+    return cs.toArray(new String[0][]);
+}
+
+void lgRows(List<String> out, String name, String line, int[] mcs, boolean withClips) {
+    out.add("read\t" + name + "\t" + line);
+    for (int mc : mcs) {
+        boolean clips = withClips && mc == mcs[0];
+        FlowBasedRead r;
+        try { r = rdRead(line, mc); }
+        catch (RuntimeException e) { out.add("new\t" + name + "\t" + mc + "\t" + rdErr(e)); continue; }
+        try {
+            out.add("new\t" + name + "\t" + mc + "\t" + rdState(r));
+            r.applyAlignment();
+            out.add("align\t" + name + "\t" + mc + "\t" + rdState(r) + "|" + rdProbs(r));
+        } catch (RuntimeException e) { out.add("align\t" + name + "\t" + mc + "\t" + rdErr(e)); }
+        catch (Exception e) { throw new RuntimeException(e); }
+        int n = r.getLength();
+        int[][] pairs = {{0, 0}, {1 + n / 7, 2 + n / 9}, {n / 3, Math.max(0, n - n / 3 - 10)}, {n / 3, Math.max(0, n - n / 3 - 9)}, {0, 1 + n / 5}, {3, 0}};
+        for (int[] p : clips ? pairs : new int[0][]) {
+            String s;
+            try {
+                FlowBasedRead x = rdRead(line, mc);
+                x.applyAlignment();
+                x.applyBaseClipping(p[0], p[1], true);
+                s = rdState(x);
+            } catch (RuntimeException e) { s = rdErr(e); }
+            catch (Exception e) { throw new RuntimeException(e); }
+            out.add("clip\t" + name + "\t" + mc + "\t" + p[0] + "\t" + p[1] + "\t" + s);
+        }
+    }
+}
+
+void writeLegacy() throws Exception {
+    var out = new ArrayList<String>();
+    for (String h : FLOW_HEADER) out.add("header\t" + h);
+    for (String[] c : lgCases()) {
+        int[] mcs = c[0].equals("kr_fwd") || c[0].equals("ti_fwd") ? new int[] {12, 20, 0, -1, -2} : RD_MCS;
+        lgRows(out, c[0], c[1], mcs, true);
+    }
+    for (String[] c : lgFixtureCases()) lgRows(out, c[0], c[1], new int[] {12}, false);
+    Files.write(Paths.get(OUT_DIR + "flow_legacy_reads.tsv"), out);
+    System.out.println("flow_legacy_reads.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
-// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter, frd) runs only
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter, frd, legacy) runs only
 // those sections; unset, every section runs.
 String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
 Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
@@ -2698,4 +2932,5 @@ if (runs("engine")) writeEngine();
 if (runs("uncollapse")) writeUncollapse();
 if (runs("filter")) writeFilter();
 if (runs("frd")) writeFrd();
+if (runs("legacy")) writeLegacy();
 /exit
