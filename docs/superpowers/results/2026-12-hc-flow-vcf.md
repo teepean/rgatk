@@ -256,7 +256,67 @@ rgatk now reads a flow read without `tp` as GATK does, through FlowBasedRead's v
   - The region's allele filtering builds a tree bin, but never takes the `removeAll` iterator
     path: per-element `remove` gives the same records there.
   - The binary before the fix still stops there with the old error.
-  - The full `ug.chr20` gate is to be rerun on Linux.
+  - The full `ug.chr20` gate was rerun on Linux with this fix: see the Linux section below.
+
+## Linux gates: ug.chr20 BAM and CRAM (Task 9): ALL GATES PASS
+
+Date: 2026-12-12. Linux, Ryzen 9 9950X (32 threads), otherwise idle; rgatk on branch `flow-3c1b`
+at `fd4c607`. Command: `RGATK_HC_STATS=1 SKIP_GATK=1 THREADS='1 32' scripts/gate/hc-flow.sh
+ug.chr20 ug.chr20.cram`, with GATK's truth from earlier runs on the same box
+(`GATK_JAVA_OPTS='-XX:+UnlockDiagnosticVMOptions -XX:-UseLibmIntrinsic'`, `GATK_XMX=16g`). That
+JVM printed `JMATH MATH == STRICTMATH` in the `jmath` check, and its GATK reproduced the Mac md5s
+of `ug10mb`, `ploidy1-nofilter` and `ug.chr20.spot`. Aggregate numbers only.
+
+```
+GATE PASS ug.chr20 t1
+GATE PASS ug.chr20 t32
+GATE PASS ug.chr20.cram t1
+GATE PASS ug.chr20.cram t32
+ALL GATES PASS
+```
+
+- The header (3,394 lines) and the records equal GATK's in every run, and the 32-thread run's
+  header and records are `cmp`-identical to the 1-thread run's, for both inputs.
+- The earlier run on `21b11c5` (before Task 11) was GATE FAIL on all four: the tree-bin internal
+  error in one region.
+
+| Case | GATK record md5 (pinned) | Records | SUSP | `XC=1` | `FILTERED_HAPS>0` |
+|---|---|---:|---:|---:|---:|
+| `ug.chr20` BAM | `d060eb16c8a1215ca3f4907372dd34d1` | 127,067 | 22,957 | 1,714 | 77,041 |
+| `ug.chr20.cram` | `467cabab44d59995f8cc2d6ab0f21305` | 127,022 | 22,942 | 1,714 | 77,011 |
+
+The counts are equal to GATK's.
+
+- **Tree-bin count (the design's "tree-bin count: 0, or the decision taken").** 1 region per run
+  has an allele-filtering tree bin: the region that stopped the run on `21b11c5`. The decision is
+  Task 11's clean-room model of Java's tree bins, which emulates it. Tree-bin errors: 0, and
+  equal-hash ("Nondeterministic") errors: 0.
+- **Pruner tie regions.** 170 per run (`RGATK_HC_STATS flow pruner tie cut-off`). No record
+  differs from GATK's, so no divergence is accepted under the pruner rule.
+
+### Timings and memory (idle Linux, 32 threads)
+
+| Run | Time | Max RSS | Speed-up over GATK |
+|---|---:|---:|---:|
+| GATK BAM | 1,523.75 s | 2,952 MiB | |
+| rgatk BAM, 1 thread | 1,313.38 s | 314 MiB | 1.16x |
+| rgatk BAM, 32 threads | 111.12 s | 1,996 MiB | 13.7x |
+| GATK CRAM | 1,591.97 s | 2,816 MiB | |
+| rgatk CRAM, 1 thread | 1,339.10 s | 380 MiB | 1.19x |
+| rgatk CRAM, 32 threads | 128.30 s | 2,139 MiB | 12.4x |
+
+## Design gate table: every gate's result
+
+| Design gate | Result |
+|---|---|
+| ug10mb BAM, ploidy 2 (Mac) | `GATE PASS ug10mb t1`, `GATE PASS ug10mb t10`; 18,081 records |
+| ug10mb as CRAM, ploidy 2 (Mac) | `GATE PASS ug10mb.cram t1`, `GATE PASS ug10mb.cram t10`; 18,081 records |
+| ug10mb, ploidy 1, `--flow-filter-alleles false` (Mac) | `GATE PASS ploidy1-nofilter t1`, `GATE PASS ploidy1-nofilter t10`; 200 records |
+| ug10mb, ploidy 1 (no truth) | Task 8 indirect gate: PASS (7,205 records, identical at 1, 2, 3, 8, 10 threads) |
+| ug.chr20 BAM, ploidy 2 (Linux) | `GATE PASS ug.chr20 t1`, `GATE PASS ug.chr20 t32`; 127,067 records |
+| ug.chr20 CRAM, ploidy 2 (Linux) | `GATE PASS ug.chr20.cram t1`, `GATE PASS ug.chr20.cram t32`; 127,022 records |
+
+Plan 3c-2 (`-ERC GVCF`) is not part of this plan.
 
 ## Oracle answers that contradicted the recon
 
