@@ -32,7 +32,7 @@ use rgatk_java::random::JavaRandom;
 
 use crate::downsample::MAX_READS_PER_ALIGNMENT_START;
 use crate::flow::EngineMode;
-use crate::pileup::{LocusIterator, LocusPoll};
+use crate::pileup::{LocusIterator, LocusPoll, ReadSamples};
 use crate::profile::{BandPassActivityProfile, RegionSpan};
 use crate::read_front::Phase;
 use crate::{
@@ -761,7 +761,8 @@ fn run_shard(
     let mut pipeline = ReadPipeline::new(filtered, point, rng)?;
     // The first locus's pull (the only next_locus that pulls).
     pipeline.point.phase = Phase::Pre;
-    let mut libs: LocusIterator<Arc<HcRead>> = LocusIterator::new(&intervals);
+    let mut libs: LocusIterator<Arc<HcRead>> =
+        LocusIterator::new(&intervals).with_samples(ReadSamples::from_header(&header));
     let mut cutter = Cutter::new(
         contig,
         contig_len,

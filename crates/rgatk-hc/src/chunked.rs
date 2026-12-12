@@ -72,6 +72,7 @@ use crate::activity_chunk::{
 };
 use crate::flow::EngineMode;
 use crate::par::{RngMode, SideJobs};
+use crate::pileup::ReadSamples;
 use crate::read_front::{Phase, Point, ReadFront};
 use crate::regions::{
     ref_base_at, samples_from_header, Cutter, ReaderHooks, RegionRunStats, RegionSink, RunRandom,
@@ -259,6 +260,7 @@ fn run_shard_chunked(
     let (min_mq, mbq) = (engine.read_filter_min_mq(), engine.min_base_quality());
     let contig = shard[0].contig;
     let header = source.header().clone();
+    let samples = ReadSamples::from_header(&header);
     let reads_id = source
         .reads_contig(contig)
         .ok_or_else(|| HcError::ContigNotInReads {
@@ -285,7 +287,7 @@ fn run_shard_chunked(
     });
     let first = intervals[0].start;
     let reader = ShardReader {
-        front: ReadFront::new(&intervals),
+        front: ReadFront::new(&intervals).with_samples(samples),
         cutter: Cutter::new(
             contig,
             contig_len,

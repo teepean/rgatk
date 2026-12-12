@@ -1,6 +1,7 @@
 // Ported from GATK 4.6.2.0 StrandBiasBySample.java, StrandBiasTest.java, FisherStrand.java, StrandOddsRatio.java, FisherExactTest.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Strand bias: FORMAT SB (`StrandBiasBySample`, `-ERC GVCF`), INFO FS (`FisherStrand`) and SOR (`StrandOddsRatio`) from the 2x2 table of
-//! reference/alternate reads by strand (`StrandBiasTest.getContingencyTable`).
+//! reference/alternate reads by strand (`StrandBiasTest.getContingencyTable`), and the
+//! whole-coverage table of flow mode's allele filtering (`getContingencyTableWrtAll`).
 
 use rgatk_java::commons_math::distribution::HypergeometricDistribution;
 use rgatk_java::jformat::format_fixed;
@@ -9,7 +10,7 @@ use rgatk_java::jmath;
 use super::{err, is_called, is_variant};
 use crate::af_calculator::log10_sum_log10;
 use crate::error::HcError;
-use crate::likelihoods::AlleleLikelihoods;
+use crate::likelihoods::{AlleleLikelihoods, ReferenceFlag};
 use crate::read_order::is_reverse;
 use crate::variant::{Allele, Genotype, InfoValue, VariantContext};
 
@@ -62,6 +63,52 @@ pub fn contingency_table(
         table[0][1] += sample[1];
         table[1][0] += sample[2];
         table[1][1] += sample[3];
+    }
+    table
+}
+
+/// `getContingencyTableWrtAll(likelihoods, notAllele, [alt], minCount)` (StrandBiasTest.java:151-233)
+/// for the one sample, as flow mode's allele filtering calls it: every read whose best allele
+/// (ties towards the reference-flagged alleles, `bestAllelesBreakingTies`) is informative and is
+/// `not_allele` (row 0) or `alt` (row 1) adds one to its strand's cell; the sample's table counts
+/// only when its total exceeds `min_count`; then row 1 is added into row 0, so row 0 holds every
+/// counted read.
+pub fn contingency_table_wrt_all<A: ReferenceFlag>(
+    likelihoods: &AlleleLikelihoods<A>,
+    not_allele: usize,
+    alt: usize,
+    min_count: i32,
+) -> Table {
+    let mut sample = [0i32; 4];
+    let best =
+        likelihoods.best_alleles_breaking_ties(|_, a| if a.is_reference() { 1.0 } else { 0.0 });
+    for ba in best {
+        if !ba.is_informative() {
+            continue;
+        }
+        let Some(a) = ba.allele else { continue };
+        let matches_ref = a == not_allele;
+        if matches_ref || a == alt {
+            let offset = if matches_ref { 0 } else { 2 };
+            let forward = !is_reverse(&likelihoods.evidence[ba.evidence]);
+            let cell = &mut sample[offset + if forward { 0 } else { 1 }];
+            *cell = cell.wrapping_add(1);
+        }
+    }
+    let mut table = [[0i32; 2]; 2];
+    let total = sample[0]
+        .wrapping_add(sample[1])
+        .wrapping_add(sample[2])
+        .wrapping_add(sample[3]);
+    if total > min_count {
+        table[0][0] = sample[0];
+        table[0][1] = sample[1];
+        table[1][0] = sample[2];
+        table[1][1] = sample[3];
+    }
+    let [ref_row, alt_row] = &mut table;
+    for (r, a) in ref_row.iter_mut().zip(alt_row.iter()) {
+        *r = r.wrapping_add(*a);
     }
     table
 }

@@ -85,6 +85,20 @@ gvcf_indel_size	usage	-R	{GVCF_REF}	-I	{GVCF_BAM}	-O	{OUTG}	-ERC	GVCF	--indel-si
 gvcf_wgse	ok	-R	{GVCF_REF}	-I	{GVCF_CRAM}	--read-index	{GVCF_CRAI}	-O	{OUTGGZ}	--tmp-dir	{TMP}	--sample-ploidy	2	-L	{GVCF_BED}	-ERC	GVCF	-GQB	10	-GQB	20	-GQB	30	-GQB	60
 erc_long	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--emit-ref-confidence	BP_RESOLUTION
 flow_mode	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-mode	STANDARD
+flow_base	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED
+flow_mbq_default	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	-mbq	10
+flow_mbq_alias	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--min-base-quality-score	10
+flow_mq_default	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--minimum-mapping-quality	20
+flow_frd_false	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--apply-frd	false
+flow_filter_false	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--flow-filter-alleles	false
+flow_hidden_values	ok	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUTGZ}	--flow-mode	ADVANCED	--dynamic-read-disqualification-threshold	10.0	--flow-assembly-collapse-hmer-size	-1	--override-fragment-softclip-check	true	--flow-likelihood-parallel-threads	2	--flow-likelihood-optimized-comp	true	--likelihood-calculation-engine	FlowBased	--flow-filter-alleles-sor-threshold	3.0
+flow_args_file	ok	--arguments_file	{ARGS_FILE}
+hidden_default_without_flow	ok	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-likelihood-optimized-comp	false	--flow-likelihood-parallel-threads	0	--dynamic-read-disqualification-threshold	1.0
+flow_hidden_other	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--flow-likelihood-parallel-threads	4
+flow_pairhmm	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	ADVANCED	--likelihood-calculation-engine	PairHMM
+flow_gvcf	usage	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUTG}	-ERC	GVCF	--flow-mode	ADVANCED
+hidden_without_flow	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--flow-likelihood-parallel-threads	2
+flow_lowercase	fail	-R	{FLOW_REF}	-I	{FLOW_BAM}	-O	{OUT}	--flow-mode	advanced
 bamout	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	-bamout	{DIR}/haps.bam
 dbsnp	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--dbsnp	{DIR}/missing.vcf
 max_reads_per_start	usage	-R	{REF}	-I	{BAM}	-O	{OUT}	--max-reads-per-alignment-start	0

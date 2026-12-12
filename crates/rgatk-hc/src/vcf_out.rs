@@ -35,6 +35,7 @@ use tempfile::NamedTempFile;
 
 use crate::bgzf_pipeline::Pipeline;
 use crate::error::HcError;
+use crate::flow::FlowConfig;
 use crate::regions::samples_from_header;
 use crate::variant::{InfoValue, VariantContext};
 
@@ -65,6 +66,38 @@ const INFO_LINES: &[&str] = &[
     r#"##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">"#,
     r#"##INFO=<ID=SOR,Number=1,Type=Float,Description="Symmetric Odds Ratio of 2x2 contingency table to detect strand bias">"#,
 ];
+
+/// The INFO lines `--flow-mode ADVANCED` adds (`HaplotypeCallerEngine.makeVCFHeader`): `XC` always
+/// (the collapse size is always -1 under the mode); the allele-filtering three only with
+/// `--flow-filter-alleles`. Flagged true for the latter.
+const FLOW_INFO_LINES: &[(&str, bool)] = &[
+    (
+        r#"##INFO=<ID=ASSEMBLED_HAPS,Number=1,Type=Integer,Description="Haplotypes detected by the assembly region before haplotype filtering is applied">"#,
+        true,
+    ),
+    (
+        r#"##INFO=<ID=FILTERED_HAPS,Number=1,Type=Integer,Description="Haplotypes filtered out by the haplotype filtering code">"#,
+        true,
+    ),
+    (
+        r#"##INFO=<ID=SUSP_NOISY_ADJACENT_TP_VARIANT,Number=0,Type=Flag,Description="Indicates a locus where false positive allele might be affecting a true positive allele">"#,
+        true,
+    ),
+    (
+        r#"##INFO=<ID=XC,Number=1,Type=Integer,Description="Indicates longer hmer collapsing took place (this is a flow-based specific tag)">"#,
+        false,
+    ),
+];
+
+/// What rgatk says about `--flow-mode ADVANCED` at `--sample-ploidy 1` with allele filtering,
+/// where GATK 4.6.2.0 has no answer: the header note's description and the run's warning.
+pub const FLOW_PLOIDY1_NOTE_TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.";
+
+/// Whether a flow-mode run at `ploidy` with `cfg` gets the ploidy-1 note and warning: ploidy 1
+/// with allele filtering.
+pub fn flow_ploidy1_note_applies(cfg: &FlowConfig, ploidy: usize) -> bool {
+    cfg.filter_alleles && ploidy == 1
+}
 
 /// `##ALT=<ID=NON_REF,...>` (`GATKVCFHeaderLines`, added by the reference-confidence model).
 const GVCF_ALT_LINE: &str = r#"##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">"#;
@@ -250,6 +283,57 @@ impl VcfHeader {
         self.lines
             .retain(|l| declared_id(l, "INFO").as_deref() != Some(id));
         self.info_ids.remove(id);
+        self
+    }
+
+    /// The header of a `--flow-mode ADVANCED` run with `cfg` at `ploidy`: the flow INFO lines
+    /// ([`FLOW_INFO_LINES`]: `XC`, and with `cfg.filter_alleles` `ASSEMBLED_HAPS`, `FILTERED_HAPS`
+    /// and `SUSP_NOISY_ADJACENT_TP_VARIANT`) put into the INFO block in htsjdk's sorted order
+    /// (by ID, `String.compareTo`), and at ploidy 1 with filtering rgatk's
+    /// `##rgatkNote=<ID=FlowModePloidy1,...>` ([`FLOW_PLOIDY1_NOTE_TEXT`]) where the sort puts it:
+    /// after the contigs, before `##source` (or the `#CHROM` line).
+    pub fn with_flow_lines(mut self, cfg: &FlowConfig, ploidy: usize) -> VcfHeader {
+        let info_id = |l: &String| declared_id(l, "INFO");
+        let first = self.lines.iter().position(|l| info_id(l).is_some());
+        let end = self.lines.iter().rposition(|l| info_id(l).is_some());
+        let (first, end) = match (first, end) {
+            (Some(a), Some(b)) => (a, b + 1),
+            // no INFO block: the lines go where it would be, before the contigs
+            _ => {
+                let at = self
+                    .lines
+                    .iter()
+                    .position(|l| l.starts_with("##contig=") || l.starts_with("##source="))
+                    .unwrap_or(self.lines.len() - 1);
+                (at, at)
+            }
+        };
+        let mut block: Vec<String> = self.lines.drain(first..end).collect();
+        for (line, filtering) in FLOW_INFO_LINES {
+            if !filtering || cfg.filter_alleles {
+                block.push((*line).to_owned());
+            }
+        }
+        block.sort_by_key(|l| info_id(l).unwrap_or_default());
+        for l in &block {
+            if let Some(id) = info_id(l) {
+                self.info_ids.insert(id);
+            }
+        }
+        self.lines.splice(first..first, block);
+        if flow_ploidy1_note_applies(cfg, ploidy) {
+            let at = self
+                .lines
+                .iter()
+                .position(|l| l.starts_with("##source=") || l.starts_with("#CHROM"))
+                .unwrap_or(self.lines.len());
+            self.lines.insert(
+                at,
+                format!(
+                    "##rgatkNote=<ID=FlowModePloidy1,Description=\"{FLOW_PLOIDY1_NOTE_TEXT}\">"
+                ),
+            );
+        }
         self
     }
 

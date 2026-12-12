@@ -20,6 +20,7 @@ pub mod events;
 pub mod filters;
 pub mod finalize;
 pub mod flow;
+pub mod frd;
 pub mod gatk_math;
 pub mod genotype_counts;
 pub mod genotype_likelihoods;

@@ -530,6 +530,7 @@ fn finished_qd(qual: f64) -> (QdValue, String, bool) {
             qd,
             called_haplotypes: Vec::new(),
         })],
+        ..Default::default()
     };
     let mut stage = OutputStage::new();
     let mut rng = JavaRandom::new(GATK_RANDOM_SEED);
@@ -575,6 +576,7 @@ fn excluded_qd_neither_writes_nor_draws() {
             qd: QdValue::None,
             called_haplotypes: Vec::new(),
         })],
+        ..Default::default()
     };
     let mut stage = OutputStage::new();
     let mut rng = JavaRandom::new(GATK_RANDOM_SEED);

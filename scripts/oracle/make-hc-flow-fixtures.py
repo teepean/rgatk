@@ -36,6 +36,12 @@ Writes:
   length). One read stored with tp:B:C crosses the active region's padded edge.
 - flow_noisy.sam: flow_basic's reads with low-quality mismatches and noise alleles (see
   noisy_reads), for the mode options that flow_basic cannot tell apart.
+- flow_legacy_kr.sam, flow_legacy_ti.sam, flow_legacy_mixed.sam (plan 3c-1b Task 10): flowA
+  reads in the legacy formats GATK still reads (FlowBasedRead.java:999-1106) over a het SNP
+  (flowA:900) and a het 2-base insertion (flowA:1150); reads near them carry input hard clips
+  (10H140M / 140M10H), as in flow_hardclip. See LegacyRead. kr: every read has kr/kh/kf/kd and
+  no tp/t0; ti: every read has ti and no tp/t0; mixed: by read, tp, kr, ti, or tp and kr
+  together, in the same regions.
 - err_<x>.sam: a few of flow_basic's reads (see ERR_*_READS), with one change each:
   no_tp_first, no_tp_later, pl_illumina, no_fo, fo_short, tp_unsigned, t0_type, rg_missing,
   mc_text.
@@ -500,6 +506,100 @@ def noisy_reads(ref):
     return reads
 
 
+# ----------------------------------------------------------------------------------------------
+# Legacy formats (plan 3c-1b Task 10)
+
+FLOW_ORDER = "TGCA"
+
+
+def flow_key(seq):
+    """FlowBasedKeyCodec.baseArrayToKey(seq, "TGCA") for A/C/G/T: per flow, the length of the run
+    of the flow's base (0 when the next base is another)."""
+    key, i, f = [], 0, 0
+    while i < len(seq):
+        b, n = FLOW_ORDER[f % 4], 0
+        while i < len(seq) and seq[i] == b:
+            i, n = i + 1, n + 1
+        key.append(n)
+        f += 1
+    return key
+
+
+def revcomp(seq):
+    return seq[::-1].translate(str.maketrans("ACGT", "TGCA"))
+
+
+class LegacyRead(Read):
+    """A read in a legacy Ultima format, as FlowBasedRead reads it when tp is absent:
+    - "kr": kr:B:c, the flow key in the SYNTHESIS direction (of the reverse complement for a
+      reverse-strand read) of the read before its input hard clips; with the sparse matrix kh:B:c
+      (an hmer length other than the call), kf:B:S (its flow) and kd:B:c (its phred, probability
+      10^(-kd/10)), for 15% of the flows. GATK flips a reverse read's key and matrix and then
+      clips the flows of the CIGAR's hard clips (applyAlignment).
+    - "ti": ti:B:c per base of SEQ, read at the first base of each hmer whose quality is not 40:
+      0 for a one-shorter hmer, 1 for a one-longer one (from the tp sign Read.tags draws).
+    - "tp": a production read (tp, t0), as Read writes it;
+    - "tp+kr": a production read that also carries kr/kh/kf/kd (GATK reads tp).
+    Base qualities are Read.tags' (40, lower at the hmers with an error)."""
+
+    def __init__(self, r, fmt, full):
+        super().__init__(r.name, r.flag, r.contig, r.pos, r.cigar, r.seq, r.mapq)
+        self.fmt = fmt
+        self.full = full  # the read's bases before its input hard clips (reference direction)
+        self.qual, self.tp, self.t0 = r.qual, r.tp, r.t0
+
+    def line(self):
+        f = [self.name, self.flag, self.contig, self.pos, self.mapq, self.cigar, "*", 0, 0,
+             self.seq, self.qual, f"RG:Z:{self.rg}"]
+        if self.fmt in ("tp", "tp+kr"):
+            f.append("tp:B:c," + ",".join(str(v) for v in self.tp))
+            f.append(f"t0:Z:{self.t0}")
+        if self.fmt in ("kr", "tp+kr"):
+            rng = random.Random(f"legacy-tags:{self.name}")
+            key = flow_key(revcomp(self.full) if self.flag & 16 else self.full)
+            kh, kf, kd = [], [], []
+            for fl, k in enumerate(key):
+                if rng.random() < 0.15:
+                    kh.append(rng.choice([k + 1] + ([k - 1] if k > 0 else [])))
+                    kf.append(fl)
+                    kd.append(rng.randint(8, 30))
+            for tag, typ, vals in (("kr", "c", key), ("kh", "c", kh), ("kf", "S", kf),
+                                   ("kd", "c", kd)):
+                f.append(f"{tag}:B:{typ}," + ",".join(str(v) for v in vals))
+        if self.fmt == "ti":
+            f.append("ti:B:c," + ",".join("1" if v > 0 else "0" for v in self.tp))
+        return "\t".join(str(x) for x in f)
+
+
+def legacy_reads(ref, prefix, formats):
+    """flowA reads over flowA:650-1450 with a het SNP at 900 and a het 2-base insertion at 1150;
+    read n has formats[n % len(formats)]. Every third read starting within 860-1150 has an input
+    hard clip of 10 bases, alternately left (10H140M) and right (140M10H); its tags are those of
+    SEQ (tp, t0, ti and the qualities clipped with it), but kr covers the bases before the
+    clip."""
+    a = ref["flowA"]
+    ins = "".join(c for c in "TGCA" if c not in (a[1148], a[1149]))[:2]
+    edits = {900: ("X", alt_of(a[899])), 1150: ("I", ins)}
+    reads = tiled("flowA", (Hap(a, {}), Hap(a, edits)), prefix, lo=650, hi=1450, clips=False)
+    out = []
+    k = 0
+    for n, r in enumerate(reads):
+        r.tags()
+        full = r.seq
+        if 860 <= r.pos <= 1150 and n % 3 == 0 and r.cigar == f"{READ_LEN}M":
+            if k % 2 == 0:
+                r.cigar = f"10H{READ_LEN - 10}M"
+                r.pos += 10
+                cut = slice(10, None)
+            else:
+                r.cigar = f"{READ_LEN - 10}M10H"
+                cut = slice(None, -10)
+            r.seq, r.qual, r.t0, r.tp = r.seq[cut], r.qual[cut], r.t0[cut], r.tp[cut]
+            k += 1
+        out.append(LegacyRead(r, formats[n % len(formats)], full))
+    return out
+
+
 def main():
     os.makedirs(FIX, exist_ok=True)
     ref, m5 = reference()
@@ -511,6 +611,10 @@ def main():
     write_sam("flow_weak.sam", header(m5), weak_reads(ref))
     write_sam("flow_hardclip.sam", header(m5), hardclip_reads(ref))
     write_sam("flow_noisy.sam", header(m5), noisy_reads(ref))
+    write_sam("flow_legacy_kr.sam", header(m5), legacy_reads(ref, "k", ("kr",)))
+    write_sam("flow_legacy_ti.sam", header(m5), legacy_reads(ref, "t", ("ti",)))
+    write_sam("flow_legacy_mixed.sam", header(m5),
+              legacy_reads(ref, "m", ("tp", "kr", "ti", "tp+kr")))
 
     # The error fixtures hold only the reads GATK needs to give the same error as on the whole of
     # flow_basic: a few reads over the SNP at flowA:300 (the first region with likelihoods), over

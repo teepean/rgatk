@@ -42,6 +42,9 @@ flow_noisy.lod_default	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
 flow_noisy.nodyn	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --enable-dynamic-read-disqualification-for-genotyping false
 flow_basic.p1nf	flow_basic	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false
 flow_weak.p1nf	flow_weak	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false
+flow_legacy_kr	flow_legacy_kr	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_legacy_ti	flow_legacy_ti	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_legacy_mixed	flow_legacy_mixed	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
 flow_basic.p1	flow_basic	flow/ref_flow.fa	bam	1	gatk-crash:Index 2 out of bounds for length 2	--flow-mode ADVANCED
 err_no_tp_first	err_no_tp_first	flow/ref_flow.fa	bam	2	fail:read must be flow based	--flow-mode ADVANCED
 err_no_tp_later	err_no_tp_later	flow/ref_flow.fa	bam	2	fail:FlowBasedRead can only be used on flow reads	--flow-mode ADVANCED

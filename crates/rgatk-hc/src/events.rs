@@ -67,6 +67,10 @@ pub struct Event {
     pub end: i32,
     pub ref_allele: Vec<u8>,
     pub alt_allele: Vec<u8>,
+    /// The `XC` variant attribute (`AssemblyBasedCallerUtils.EXT_COLLAPSED_TAG`, value `"1"`):
+    /// set on the SNP and MNP events of a collapsed haplotype ([`Haplotype::collapsed`],
+    /// EventMap.java:131-133). Not part of equality, as GATK's `Event.equals` ignores attributes.
+    pub xc: bool,
 }
 
 impl Event {
@@ -88,6 +92,7 @@ impl Event {
             end: start + r.len() as i32 - 1,
             ref_allele: r,
             alt_allele: a,
+            xc: false,
         })
     }
 
@@ -117,7 +122,7 @@ impl Event {
     }
 }
 
-/// `Event.equals`: the start and both alleles (not the contig).
+/// `Event.equals`: the start and both alleles (not the contig, not the attributes).
 impl PartialEq for Event {
     fn eq(&self, other: &Self) -> bool {
         self.start == other.start
@@ -431,7 +436,11 @@ fn haplotype_events(
                     let a = (alignment_pos + start..=alignment_pos + end)
                         .map(alt_at)
                         .collect::<Result<Vec<u8>, _>>()?;
-                    proposed.push(Event::new(contig, ref_loc_start + ref_pos + start, &r, &a)?);
+                    let mut event = Event::new(contig, ref_loc_start + ref_pos + start, &r, &a)?;
+                    if h.collapsed {
+                        event.xc = true;
+                    }
+                    proposed.push(event);
                 }
                 ref_pos += element_length;
                 alignment_pos += element_length;

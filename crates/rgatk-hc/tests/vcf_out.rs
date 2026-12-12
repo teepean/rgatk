@@ -399,3 +399,66 @@ fn sb_is_written_after_pl() {
         "c\t10\t.\tA\tC\t30\t.\t.\tGT:AD:DP:GQ:PL:SB\t0/1:3,4:7:30:30,0,40:2,1,3,0"
     );
 }
+
+/// A flow golden's header (`tests/golden/hc/flow/<case>.vcf`, no `##GATKCommandLine`).
+fn flow_header(case: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../tests/golden/hc/flow/{case}.vcf"));
+    fs::read_to_string(p)
+        .unwrap()
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+const FLOW_PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
+
+/// `--flow-mode ADVANCED`'s header lines: GATK's headers with and without allele filtering (the
+/// four INFO lines in their sorted places, three of them only with filtering), and the ploidy-1
+/// note between the contigs and `##source` only at ploidy 1 with filtering, kept without the
+/// tool lines.
+#[test]
+fn flow_header_lines_match_gatk() {
+    use rgatk_hc::flow::FlowConfig;
+    let adv = FlowConfig::ADVANCED;
+    let nofilter = FlowConfig {
+        filter_alleles: false,
+        ..adv
+    };
+    for (case, cfg, ploidy) in [
+        ("flow_basic", adv, 2),
+        ("flow_basic.p3", adv, 3),
+        ("flow_nofilter", nofilter, 2),
+        ("flow_basic.p1nf", nofilter, 1),
+    ] {
+        let gatk = flow_header(case);
+        let dict = dict_of(&gatk);
+        let sample = gatk.lines().last().unwrap().rsplit('\t').next().unwrap();
+        let h = VcfHeader::haplotype_caller(&dict, sample, "", "").with_flow_lines(&cfg, ploidy);
+        assert_eq!(h.text(), gatk, "{case}");
+    }
+    // ploidy 1 with filtering: GATK has no answer; its ploidy-2 header plus the note
+    let gatk = flow_header("flow_basic");
+    let dict = dict_of(&gatk);
+    let sample = gatk.lines().last().unwrap().rsplit('\t').next().unwrap();
+    let mut want: Vec<String> = gatk.lines().map(str::to_owned).collect();
+    let source = want
+        .iter()
+        .position(|l| l == "##source=HaplotypeCaller")
+        .unwrap();
+    assert!(want[source - 1].starts_with("##contig="));
+    want.insert(source, FLOW_PLOIDY1_NOTE.to_owned());
+    let h = VcfHeader::haplotype_caller(&dict, sample, "", CMD).with_flow_lines(&adv, 1);
+    let lines: Vec<String> = h.text().lines().map(str::to_owned).collect();
+    assert_eq!(without_command_line(&h.text()), want);
+    let cmd = lines.iter().position(|l| l == CMD).unwrap();
+    assert!(lines[cmd - 1].starts_with("##FORMAT=") && lines[cmd + 1].starts_with("##INFO="));
+    // --add-output-vcf-command-line false: no ##source, the note stays after the contigs
+    let h = h.without_tool_lines();
+    want.retain(|l| l != "##source=HaplotypeCaller");
+    assert_eq!(
+        h.text().lines().map(str::to_owned).collect::<Vec<_>>(),
+        want
+    );
+}

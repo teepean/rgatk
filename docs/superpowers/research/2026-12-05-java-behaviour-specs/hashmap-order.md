@@ -110,8 +110,12 @@ When an insertion appends a new key to a bin that already held 8 or more keys (s
   still be long afterwards, and every later append of a new key to a bin holding ≥ 8 keys applies
   the rule again;
 - if the capacity is 64 or more, JDK 17 converts that bin into a **tree bin**, whose iteration order
-  is not modelled. rgatk reports this case as unsupported (`TreeBin` / `TREE` in the fixtures) at
-  the moment it happens, regardless of what later operations would do.
+  this spec does not cover. `hash_order.tsv` marks such cases `TREE` at the moment it happens,
+  regardless of what later operations would do. (rgatk first reported them as unsupported; it now
+  models them from the spec below, except for unequal keys with equal hash codes meeting in a tree
+  bin.)
+
+Tree-bin iteration order is specified separately in [hashmap-tree-bins.md](hashmap-tree-bins.md).
 
 Re-inserting an existing key never triggers the rule (no append happens). Removals never trigger
 it.

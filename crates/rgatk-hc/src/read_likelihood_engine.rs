@@ -297,7 +297,7 @@ impl LikelihoodSplit {
 /// The units the matrix of [`compute_read_likelihoods_with`] is computed in: `split`'s, or with
 /// no helpers (one thread, or [`compute_read_likelihoods`]) one unit of every read, as there is
 /// nobody to share it with (the PairHMM gets the whole region in one call).
-fn matrix_units(
+pub(crate) fn matrix_units(
     helpers: &Helpers<'_>,
     split: LikelihoodSplit,
     read_lengths: impl IntoIterator<Item = usize>,

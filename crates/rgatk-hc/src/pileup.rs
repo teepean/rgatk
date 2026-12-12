@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 LocusIteratorByState.java, ReadStateManager.java, PerSampleReadStateManager.java, AlignmentStateMachine.java, IntervalAlignmentContextIterator.java, PileupElement.java, ReadUtils.java, SAMRecordToGATKReadAdapter.java, AssemblyRegionIterator.java and AssemblyBasedCallerUtils.java (getPileupsOverReference) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 LocusIteratorByState.java, ReadStateManager.java, SamplePartitioner.java, PerSampleReadStateManager.java, AlignmentStateMachine.java, IntervalAlignmentContextIterator.java, PileupElement.java, ReadUtils.java, SAMRecordToGATKReadAdapter.java, AssemblyRegionIterator.java and AssemblyBasedCallerUtils.java (getPileupsOverReference) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Locus pileups as HaplotypeCaller's `AssemblyRegionIterator` builds them
 //! (AssemblyRegionIterator.java:93-97): `LocusIteratorByState(reads, DownsamplingMethod.NONE,
 //! samples, header, includeReadsWithDeletionAtLoci = true)` wrapped in an
@@ -13,7 +13,10 @@
 //!   appends and removes in place), i.e. the positional downsampler's output order.
 //!
 //! One sample is assumed: GATK keeps one read-state list per sample and concatenates them in
-//! sample order, which for a single sample is plain arrival order.
+//! sample order, which for a single sample is plain arrival order. A read whose sample is not the
+//! header's (its read group is not in the header, or has no `SM`) fails where `LocusIteratorByState`
+//! takes it in, as `SamplePartitioner.submitRead` fails ([`ReadSamples`]; the traversal's iterator
+//! checks, [`LocusIterator::with_samples`]).
 //!
 //! The iterator is fed incrementally (one contig, reads in coordinate order): `push` reads, poll
 //! `next_locus` until it answers `NeedReads`, push more, and `finish` after the last read. A locus
@@ -31,8 +34,52 @@
 
 use std::borrow::Borrow;
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+use noodles::sam;
+use noodles::sam::alignment::record_buf::data::field::Value;
+use noodles::sam::header::record::value::map::read_group::tag as rg_tag;
 
 use crate::{CigarOp, HcError, HcRead, Interval};
+
+/// The read groups whose reads `LocusIteratorByState`'s `SamplePartitioner` takes: those of the
+/// header naming a sample (`SM`). The partitioner is built with the header's samples, and
+/// `submitRead` fails (`IllegalStateException`) for a read whose sample, `ReadUtils.getSampleName`
+/// (its read group's `SM`), is not one of them: a read group absent from the header or without
+/// `SM` gives Java's `null`. (The `HasReadGroup` filter has already dropped reads without `RG`.)
+#[derive(Debug, Clone, Default)]
+pub struct ReadSamples {
+    /// The IDs, in header order.
+    ids: Arc<[Vec<u8>]>,
+}
+
+impl ReadSamples {
+    pub fn from_header(header: &sam::Header) -> Self {
+        ReadSamples {
+            ids: header
+                .read_groups()
+                .iter()
+                .filter(|(_, rg)| rg.other_fields().get(&rg_tag::SAMPLE).is_some())
+                .map(|(id, _)| id.to_vec())
+                .collect(),
+        }
+    }
+
+    /// `SamplePartitioner.submitRead`'s check of `read`: its `RG` (a String) names a read group
+    /// with a sample, else GATK's error (sample `null`: with one sample, a read group of the
+    /// header with `SM` always names it).
+    pub fn check(&self, read: &HcRead) -> Result<(), HcError> {
+        let known = match read.data.get(b"RG") {
+            Some(Value::String(id)) => self.ids.iter().any(|k| k.as_slice() == id.as_slice()),
+            _ => false,
+        };
+        if known {
+            Ok(())
+        } else {
+            Err(HcError::UnknownReadSample { sample: None })
+        }
+    }
+}
 
 const PAIRED: u16 = 0x1;
 const MATE_UNMAPPED: u16 = 0x8;
@@ -459,6 +506,9 @@ pub struct LocusIterator<R: Borrow<HcRead> = HcRead> {
     held: Option<i64>,
     last_pushed_start: Option<i32>,
     finished: bool,
+    /// The sample check of the reads taken in ([`LocusIterator::with_samples`]); none: every
+    /// read is taken.
+    samples: Option<ReadSamples>,
 }
 
 impl<R: Borrow<HcRead>> LocusIterator<R> {
@@ -482,7 +532,16 @@ impl<R: Borrow<HcRead>> LocusIterator<R> {
             held: None,
             last_pushed_start: None,
             finished: false,
+            samples: None,
         }
+    }
+
+    /// The iterator with `SamplePartitioner`'s check: taking in a read whose sample is not the
+    /// header's fails ([`ReadSamples::check`]), before any read taken in at that locus is stepped
+    /// (`ReadStateManager.collectPendingReads` submits them all first).
+    pub fn with_samples(mut self, samples: ReadSamples) -> Self {
+        self.samples = Some(samples);
+        self
     }
 
     /// Adds the next read of the contig (coordinate order, after filters and downsampling).
@@ -532,9 +591,20 @@ impl<R: Borrow<HcRead>> LocusIterator<R> {
         }
     }
 
-    /// `ReadStateManager.collectPendingReads` at `pos`: take in the pending reads starting there,
+    /// `ReadStateManager.collectPendingReads` at `pos`: take in the pending reads starting there
+    /// (with [`LocusIterator::with_samples`], each checked first: `SamplePartitioner.submitRead`),
     /// each stepped onto its first reference base (reads that never reach one are dropped).
     fn collect_pending(&mut self, pos: i64) -> Result<(), HcError> {
+        if let Some(samples) = &self.samples {
+            // submitRead, for each read of the locus, before any state is made
+            for read in &self.pending {
+                let read: &HcRead = read.borrow();
+                if i64::from(read.start) != pos {
+                    break;
+                }
+                samples.check(read)?;
+            }
+        }
         while self
             .pending
             .front()

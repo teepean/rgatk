@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerGenotypingEngine.java, ReferenceConfidenceUtils.java, AssemblyBasedCallerUtils.java, GATKVariantContextUtils.java, EventMap.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerGenotypingEngine.java, ReferenceConfidenceUtils.java, AssemblyBasedCallerUtils.java, GATKVariantContextUtils.java, EventMap.java, SimpleInterval.java, DRAGENGenotypesModel.java, HaplotypeFilteringAnnotation.java and GATKVCFConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The overlap predicates follow htsjdk 4.2.0 (MIT) Locatable.java and CoordMath.java.
 //! The region stage of genotyping: `HaplotypeCallerGenotypingEngine.assignGenotypeLikelihoods`
 //! (HaplotypeCallerGenotypingEngine.java:120-292) in normal mode up to, not including,
@@ -39,6 +39,11 @@
 //! the annotation likelihoods recompute the `<NON_REF>` row over the call's alleles first
 //! (`updateNonRefAlleleLikelihoods(call alleles)`, :618-620).
 //!
+//! Under `--flow-mode ADVANCED` with `--apply-frd` ([`genotype_region_events_in`]) step 5 keeps
+//! the reads whose soft-unclipped span overlaps the widened site and step 6 is
+//! `DRAGENGenotypesModel` with FRD ([`crate::frd`]); flow mode's allele-filtering INFO keys ride
+//! on the merged site.
+//!
 //! The reads are shared (`Arc<HcRead>`) throughout: an event's likelihoods hold pointers to the
 //! realigned reads, never copies.
 //!
@@ -62,19 +67,30 @@ use rgatk_java::priority_queue::JavaPriorityQueue;
 use crate::calling::CallingMode;
 use crate::error::HcError;
 use crate::events::{event_map_from_haplotype, Event, EventMap};
+use crate::flow::allele_filter::AlleleFilterSummary;
+use crate::flow::collapse::EXT_COLLAPSED_TAG;
+use crate::flow::EngineMode;
+use crate::frd::dragen_log10_genotype_likelihoods;
 use crate::gatk_math::pls_from_log10;
 use crate::genotype_counts::compute_max_acceptable_allele_count;
 use crate::genotype_likelihoods::compute_log10_genotype_likelihoods;
 use crate::haplotype::Haplotype;
 use crate::likelihoods::AlleleLikelihoods;
+use crate::read_order;
 use crate::reads::{coord_overlaps, HcRead};
 use crate::region_assembly::TrimmedAssembly;
-use crate::variant::{Allele, Genotype, VariantContext};
+use crate::variant::{Allele, Genotype, InfoValue, VariantContext};
 
 /// `--informative-read-overlap-margin` default.
 pub const INFORMATIVE_READ_OVERLAP_MARGIN: i32 = 2;
 /// `--max-genotype-count` default.
 pub const MAX_GENOTYPE_COUNT: i32 = 1024;
+/// `GATKVCFConstants.HAPLOTYPES_BEFORE_FILTERING_KEY`.
+pub const HAPLOTYPES_BEFORE_FILTERING_KEY: &str = "ASSEMBLED_HAPS";
+/// `GATKVCFConstants.HAPLOTYPES_FILTERED_KEY`.
+pub const HAPLOTYPES_FILTERED_KEY: &str = "FILTERED_HAPS";
+/// `GATKVCFConstants.POSSIBLE_FP_ADJACENT_TP_KEY`.
+pub const POSSIBLE_FP_ADJACENT_TP_KEY: &str = "SUSP_NOISY_ADJACENT_TP_VARIANT";
 
 fn err(msg: impl Into<String>) -> HcError {
     HcError::Genotyping(msg.into())
@@ -89,8 +105,9 @@ fn verr(msg: impl Into<String>) -> HcError {
 pub struct EventCall {
     /// The event position (`loc`): the merged site's start.
     pub loc: i32,
-    /// `mergedVC` after `removeAltAllelesIfTooManyGenotypes`: contig, start, end and alleles
-    /// only (no genotype, INFO, QUAL or filters).
+    /// `mergedVC` after `removeAltAllelesIfTooManyGenotypes`: contig, start, end and alleles;
+    /// no genotype, QUAL or filters, and in INFO only flow mode's `XC=1` (when a merged event
+    /// carries [`Event::xc`]).
     pub merged: VariantContext,
     /// `mergedAllelesListSizeBeforePossibleTrimming`: the merged allele count before the
     /// genotype-count cut (`makeAnnotatedCall` reverse-trims a call with fewer alleles).
@@ -252,7 +269,8 @@ pub struct GenotypedEvents {
     pub event_maps: Vec<EventMap>,
 }
 
-/// [`genotype_region_events_in_order`], also returning the haplotypes' event maps.
+/// [`genotype_region_events_in_order`], also returning the haplotypes' event maps: normal mode's
+/// [`genotype_region_events_in`].
 #[allow(clippy::too_many_arguments)]
 pub fn genotype_region_events_with_maps(
     trimmed: &TrimmedAssembly,
@@ -264,6 +282,48 @@ pub fn genotype_region_events_with_maps(
     max_genotype_count: i32,
     mode: CallingMode,
 ) -> Result<GenotypedEvents, HcError> {
+    genotype_region_events_in(
+        trimmed,
+        likelihoods,
+        realigned,
+        full_ref,
+        ref_loc,
+        ploidy,
+        max_genotype_count,
+        mode,
+        &EngineMode::Normal,
+        None,
+    )
+}
+
+/// [`genotype_region_events_with_maps`] in the engine mode `engine`. In normal mode, and in
+/// flow mode without `--apply-frd`, it is exactly that. Under flow mode with `--apply-frd`
+/// (HaplotypeCallerGenotypingEngine.java:164, 194-197, 342-364; DGM):
+///
+/// - each event keeps the reads whose soft-unclipped span overlaps the widened site
+///   ([`soft_unclipped_overlaps`]), the genotyping reads and the shared filtered list alike;
+/// - the genotype likelihoods are `DRAGENGenotypesModel`'s with FRD
+///   ([`dragen_log10_genotype_likelihoods`] at the widened site's start plus the padding).
+///
+/// The annotation's filtered-read overlap stays `Locatable.overlaps`. Where flow mode's allele
+/// filtering ran (`allele_filter`), every event's `merged.info` carries `ASSEMBLED_HAPS` and
+/// `FILTERED_HAPS` (`HaplotypeFilteringAnnotation`, Integer) and, at a suspicious location,
+/// `SUSP_NOISY_ADJACENT_TP_VARIANT` (a Flag; GATK sets it on the annotated call, HCGE:271-273),
+/// for `make_annotated_call` to copy.
+#[allow(clippy::too_many_arguments)]
+pub fn genotype_region_events_in(
+    trimmed: &TrimmedAssembly,
+    likelihoods: &AlleleLikelihoods<usize>,
+    realigned: &[Arc<HcRead>],
+    full_ref: &[u8],
+    ref_loc: (i32, i32),
+    ploidy: usize,
+    max_genotype_count: i32,
+    mode: CallingMode,
+    engine: &EngineMode,
+    allele_filter: Option<&AlleleFilterSummary>,
+) -> Result<GenotypedEvents, HcError> {
+    let apply_frd = engine.flow().is_some_and(|c| c.apply_frd);
     // sanity check input arguments
     if likelihoods.alleles.is_empty() {
         return Err(err("haplotypes input should be non-empty and non-null"));
@@ -322,9 +382,15 @@ pub fn genotype_region_events_with_maps(
             max_genotype_count,
             &mut practical_allele_count,
             mode,
+            apply_frd,
         );
         match event {
-            Ok(Some(call)) => calls.push(call),
+            Ok(Some(mut call)) => {
+                if let Some(summary) = allele_filter {
+                    add_allele_filter_info(&mut call, summary);
+                }
+                calls.push(call)
+            }
             Ok(None) => {}
             Err(e) => {
                 return Ok(GenotypedEvents {
@@ -357,6 +423,7 @@ fn genotype_event(
     max_genotype_count: i32,
     practical_allele_count: &mut Option<usize>,
     mode: CallingMode,
+    apply_frd: bool,
 ) -> Result<Option<EventCall>, HcError> {
     let events_at_loc = variants_from_active_haplotypes(loc, maps);
     let ref_allele = Allele::create(&[full_ref[(loc - ref_loc.0) as usize]], true)?;
@@ -385,8 +452,13 @@ fn genotype_event(
         (merged.start - INFORMATIVE_READ_OVERLAP_MARGIN).max(1),
         (merged.end + INFORMATIVE_READ_OVERLAP_MARGIN).min(ref_loc.1),
     );
-    // the comparison is made in target -> read order (SimpleInterval.overlaps)
-    read_likelihoods.retain_evidence(|r| interval_overlaps_read(overlap, r));
+    if apply_frd {
+        // the soft-unclipped span (composeReadQualifiesForGenotypingPredicate)
+        read_likelihoods.retain_evidence(|r| soft_unclipped_overlaps(overlap, r));
+    } else {
+        // the comparison is made in target -> read order (SimpleInterval.overlaps)
+        read_likelihoods.retain_evidence(|r| interval_overlaps_read(overlap, r));
+    }
 
     if mode == CallingMode::Gvcf {
         // ReferenceConfidenceUtils.addNonRefSymbolicAllele: <NON_REF> last
@@ -395,7 +467,16 @@ fn genotype_event(
         merged_allele_count_before_trimming += 1;
     }
 
-    let gls = compute_log10_genotype_likelihoods(ploidy, &read_likelihoods)?;
+    let gls = if apply_frd {
+        // variantOffset = getVariantCallingSubsetApplied().getStart() + allelePadding
+        dragen_log10_genotype_likelihoods(
+            ploidy,
+            &read_likelihoods,
+            overlap.0 + INFORMATIVE_READ_OVERLAP_MARGIN,
+        )?
+    } else {
+        compute_log10_genotype_likelihoods(ploidy, &read_likelihoods)?
+    };
     let pls = pls_from_log10(&gls);
 
     // for prepareReadAlleleLikelihoodsForAnnotation: the overlapping filtered reads
@@ -421,6 +502,36 @@ fn genotype_event(
     }))
 }
 
+/// `HaplotypeCallerGenotypingEngine.softUnclippedReadOverlapsInterval(read, target)`
+/// (HCGE:359-364), the retain predicate under FRD: the read is on the target's contig (every
+/// read of a region is on the region's contig, so: mapped), `softStart <= end`, `softEnd >=
+/// start` and `softStart <= softEnd`.
+pub fn soft_unclipped_overlaps(interval: (i32, i32), read: &HcRead) -> bool {
+    let soft_start = read_order::soft_start(read);
+    let soft_end = read_order::soft_end(read);
+    !read.is_unmapped()
+        && soft_start <= interval.1
+        && soft_end >= interval.0
+        && soft_start <= soft_end
+}
+
+/// Flow mode's allele-filtering INFO keys on an event's merged site (see
+/// [`genotype_region_events_in`]).
+fn add_allele_filter_info(call: &mut EventCall, summary: &AlleleFilterSummary) {
+    let info = &mut call.merged.info;
+    info.insert(
+        HAPLOTYPES_BEFORE_FILTERING_KEY.to_string(),
+        InfoValue::Int(summary.assembled_haps as i32),
+    );
+    info.insert(
+        HAPLOTYPES_FILTERED_KEY.to_string(),
+        InfoValue::Int(summary.filtered_haps as i32),
+    );
+    if summary.suspicious.contains(&call.loc) {
+        info.insert(POSSIBLE_FP_ADJACENT_TP_KEY.to_string(), InfoValue::Flag);
+    }
+}
+
 /// `SimpleInterval.overlaps(read)`: the read is mapped (has a contig; every read of a region is
 /// on the region's contig) and `start <= read.end && read.start <= end`.
 fn interval_overlaps_read(interval: (i32, i32), read: &HcRead) -> bool {
@@ -428,8 +539,9 @@ fn interval_overlaps_read(interval: (i32, i32), read: &HcRead) -> bool {
 }
 
 /// One event's site before merging (`Event.convertToVariantContext(source)`, then possibly
-/// `replaceWithSpanDelVC`): its contig, span, reference and alternate allele, and the index of
-/// the haplotype it was first found on (its source `"HC<i>"`).
+/// `replaceWithSpanDelVC`, which keeps the attributes): its contig, span, reference and
+/// alternate allele, the index of the haplotype it was first found on (its source `"HC<i>"`),
+/// and the event's `XC` attribute ([`Event::xc`]).
 #[derive(Clone, Debug)]
 struct SiteVc {
     contig: usize,
@@ -438,6 +550,7 @@ struct SiteVc {
     ref_allele: Allele,
     alt_allele: Allele,
     source: usize,
+    xc: bool,
 }
 
 /// `getVariantsFromActiveHaplotypes(loc, haplotypes, true)`: every distinct event (`Event`
@@ -463,6 +576,7 @@ fn variants_from_active_haplotypes(loc: i32, maps: &[EventMap]) -> Vec<SiteVc> {
                         is_ref: false,
                     },
                     source: hap_number,
+                    xc: event.xc,
                 });
             }
         }
@@ -553,7 +667,8 @@ fn create_allele_mapping(
 /// `makeMergedVariantContext` = `simpleMerge(vcs, sources, KEEP_IF_ANY_UNFILTERED,
 /// PRIORITIZE, false)`: `None` without sites. The `PRIORITIZE` sort is by the first index of each
 /// site's source in the list of sources, which never decreases along the list, so the (stable)
-/// sort keeps the order.
+/// sort keeps the order. The only attribute a site can carry is `XC`, always `"1"`, so the
+/// consistent-attribute rule gives the merged site `XC=1` when any site has it.
 fn simple_merge(sites: &[SiteVc]) -> Result<Option<VariantContext>, HcError> {
     if sites.is_empty() {
         return Ok(None);
@@ -595,7 +710,14 @@ fn simple_merge(sites: &[SiteVc]) -> Result<Option<VariantContext>, HcError> {
             }
         }
     }
-    VariantContext::new(longest.contig, longest.start, longest.end, alleles).map(Some)
+    let mut merged = VariantContext::new(longest.contig, longest.start, longest.end, alleles)?;
+    if sites.iter().any(|s| s.xc) {
+        merged.info.insert(
+            EXT_COLLAPSED_TAG.to_string(),
+            InfoValue::Str("1".to_string()),
+        );
+    }
+    Ok(Some(merged))
 }
 
 /// `AssemblyBasedCallerUtils.createAlleleMapper(mergedVC, loc, haplotypes, true)`.

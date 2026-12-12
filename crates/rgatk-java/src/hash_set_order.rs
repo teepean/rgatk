@@ -11,14 +11,15 @@ use crate::hash_order::JavaHashOrder;
 /// (the first occurrence keeps its position).
 ///
 /// # Panics
-/// If a bin would become a tree bin (not modelled).
+/// If two unequal strings with equal hash codes meet in a tree bin (rgatk does not pass
+/// `String.compareTo`, so that order counts as unmodelled).
 pub fn hash_set_iteration_order(insertion_order: &[Option<String>]) -> Vec<Option<String>> {
     let mut m: JavaHashOrder<Option<String>> = JavaHashOrder::new();
     for e in insertion_order {
         let h = e.as_deref().map_or(0, string_hash_code);
         if m.insert(h, e.clone()).is_err() {
             panic!(
-                "hash_set_iteration_order: a bin would become a tree bin, which is not modelled"
+                "hash_set_iteration_order: equal hash codes in a tree bin, which is not modelled"
             );
         }
     }

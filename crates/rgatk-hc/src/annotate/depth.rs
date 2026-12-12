@@ -48,7 +48,7 @@ pub fn marginalize_to_call_alleles(
     for (i, a) in vc.alleles.iter().enumerate() {
         order
             .insert(a.java_hash_code(), i)
-            .map_err(|_| err("allele map became a tree bin"))?;
+            .map_err(|_| err("allele map order depends on identity hash codes"))?;
     }
     let mapping: Vec<(Allele, Vec<usize>)> = order
         .iter()
