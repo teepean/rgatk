@@ -88,3 +88,111 @@ VCF mode.
     regions they meet.
   - T11's 0/0 needs FRD: 6 alt reads at MQ 5, at a site deepened by 25 reference reads. Weak
     flow alleles that survive allele filtering stay 0/1, with hom-ref PL 1-3.
+
+## Real-data gates (Task 7): ALL GATES PASS
+
+Run on the Mac with this branch's release build, against Task 1's GATK outputs (`SKIP_GATK=1`:
+no GATK was run).
+
+### HaplotypeCaller flow mode (`scripts/gate/hc-flow.sh`, default cases)
+
+`SKIP_GATK=1 RGATK_HC_STATS=1 scripts/gate/hc-flow.sh`: 16 runs (8 cases at 1 and 10 threads),
+every one `GATE PASS`, then `ALL GATES PASS`.
+
+| Case | GATK record md5 (pinned) | Records | Blocks | SUSP | `XC=1` | `FILTERED_HAPS>0` | Tie cut-off regions |
+|---|---|---|---|---|---|---|---|
+| `ug10mb` | `e894f2d1ace52f2df999121e1afbf170` | 18,081 | - | 3,331 | 307 | 10,210 | 16 |
+| `ug10mb.cram` | `e894f2d1ace52f2df999121e1afbf170` | 18,081 | - | 3,331 | 307 | 10,210 | 16 |
+| `ploidy1-nofilter` | `074f820067407c111a1260b2e32c8bae` | 200 | - | 0 | 4 | 0 | 0 |
+| `ug10mb.gvcf` | `d314c96ec9089f5a43e1e9f4efc03d24` | 199,645 | 175,668 | 8,791 | 465 | 14,927 | 16 |
+| `ug10mb.gvcf.default` | `15feb3e9c45d03a1367dfd61ffa0dd4d` | 1,118,454 | 1,094,477 | 8,791 | 465 | 14,927 | 16 |
+| `ug10mb.cram.gvcf` | `d314c96ec9089f5a43e1e9f4efc03d24` | 199,645 | 175,668 | 8,791 | 465 | 14,927 | 16 |
+| `ug10mb.cram.gvcf.default` | `15feb3e9c45d03a1367dfd61ffa0dd4d` | 1,118,454 | 1,094,477 | 8,791 | 465 | 14,927 | 16 |
+| `ploidy1-nofilter.gvcf` | `ddb33319f2926ea5cde15f4cddb628fc` | 2,651 | 1,405 | 0 | 42 | 0 | 0 |
+
+- The counts are the same for GATK and for rgatk at 1 and 10 threads. The header and record
+  lines are `cmp`-identical to GATK's at both thread counts, and the 10-thread run's are
+  identical to the 1-thread run's. The `.g.vcf.gz`/`.vcf.gz` files of the two thread counts
+  differ only in their `##GATKCommandLine` line (the run's own argv).
+- **Pruner tie cut-offs.** Every ploidy-2 case reports the same 16 regions
+  (`RGATK_HC_STATS flow pruner tie cut-off`) at both thread counts, in BAM and CRAM, VCF and
+  GVCF (the same 16 lines in every log). Every record in them, blocks included, is identical to
+  GATK's: **no record difference had to be accepted** (0 differing records, 0 of them outside a
+  tie region).
+
+### GenotypeGVCFs on the flow gVCFs (`scripts/gate/ggvcf.sh`)
+
+`SKIP_GATK=1 scripts/gate/ggvcf.sh flow.ug10mb.gvcf flow.ug10mb.gvcf.default
+flow.ug10mb.cram.gvcf flow.ug10mb.cram.gvcf.default flow.ploidy1-nofilter.gvcf`: 10 runs, every
+one `GATE PASS`, `ALL GATES PASS`, with 10-thread records byte-identical to 1-thread ones.
+- The four 10 Mb cases give 18,081 records each: 219 multi-allelic, 68 with `*`.
+- `flow.ploidy1-nofilter.gvcf` gives 200 records.
+
+The flow gVCFs rgatk writes equal GATK's record for record (above), so rgatk HaplotypeCaller
+followed by rgatk GenotypeGVCFs gives GATK's genotyped VCF.
+
+### Normal mode unchanged: ALL GATES PASS on all three gate sets
+
+`myh.wg` was left out (hours on the Mac; its code paths are covered by the chromosome, X and MT
+cases).
+- `scripts/gate/hc-gate-all.sh myh.chr20 myh.xnonpar myh.xpar ug10mb ug.chr20`: 12 runs, every
+  one `GATE PASS`. Records are byte-identical across thread counts:
+  - 38,092 (myh.chr20; 1, 2, 3 and 10 threads);
+  - 25,993 (myh.xnonpar, 10);
+  - 2,784 (myh.xpar, 10);
+  - 23,586 (ug10mb, 1 and 10);
+  - 162,958 (ug.chr20; 1, 2, 3 and 10).
+- `scripts/gate/hc-gvcf-gate-all.sh myh.chr20 myh.xnonpar myh.mt ug10mb ug10mb.default`: 10
+  runs, every one `GATE PASS`. Records are byte-identical across thread counts:
+  - 1,341,415 (myh.chr20; 1, 2 and 10 threads);
+  - 9,463,757 (myh.xnonpar, 1 and 10);
+  - 28 (myh.mt, 1 and 10);
+  - 309,193 (ug10mb, 1 and 10);
+  - 1,369,873 (ug10mb.default, 10).
+- `SKIP_GATK=1 scripts/gate/ggvcf.sh myh.mt myh.xnonpar myh.chr20 ug10mb ug10mb.default`: 10
+  runs, every one `GATE PASS`. The record counts are 12, 26,010, 38,092, 23,588 and 23,588, the
+  same at 1 and 10 threads.
+
+### Mutation check of the flow section sites (review ruling R13)
+
+Three call sites in `crates/rgatk-hc/src/gvcf/region.rs` choose the flow reference model, but
+the synthetic goldens do not catch it if they are switched to the normal model. In a scratch
+worktree (never committed), each site was switched to normal mode, built, and run on the gate
+cases at 10 threads. The records were then compared with GATK's:
+- the deferred region's flanks: `NORMAL_SECTIONS`;
+- the deferred region's whole-region fallback: `EngineMode::Normal`;
+- the `containsCalls` whole-region fallback: `EngineMode::Normal`.
+
+Normal mode changes both the reference-model flags and the
+`--mapping-quality-threshold-for-genotyping`.
+
+| Mutation | `ug10mb.gvcf`: lines only in GATK's / only in the mutant's | `ploidy1-nofilter.gvcf`: the same |
+|---|---|---|
+| all three sites | 16,749 / 64,875 (FAIL) | not run |
+| deferred-region flanks | 330 / 992 (FAIL) | 60 / 43 (FAIL) |
+| deferred-region fallback | 0 / 0 (**not discriminated**) | 18 / 22 (FAIL) |
+| `containsCalls` fallback | 16,424 / 63,888 (FAIL) | 127 / 141 (FAIL) |
+
+- `ug10mb.gvcf` never reaches the deferred-region fallback. A scratch probe counted 72 deferred
+  regions (regions with a `*` event), and each of them has a called finished call, so the
+  fallback is never computed. It counted 7,052 regions using the `containsCalls` fallback.
+- `ploidy1-nofilter.gvcf`, a default gate case, reaches it: 38 deferred regions use the
+  fallback, and 318 regions use the `containsCalls` fallback.
+- So every site is discriminated by the default `hc-flow.sh` cases. The deferred fallback is
+  discriminated only by the ploidy-1 case.
+
+### Timings (idle Mac, 10 cores)
+
+GATK's figures are from Task 1's `gatk.log`. rgatk's are from a separate idle-machine run of
+`hc-flow.sh ug10mb.gvcf ug10mb.gvcf.default`, which passed again. Each cell gives the wall time
+and the peak memory footprint (BSD `time -l`).
+
+| Case | GATK | rgatk, 1 thread | rgatk, 10 threads |
+|---|---|---|---|
+| `ug10mb.gvcf` | 422.9 s, 1,663 MiB | 222.0 s, 216 MiB | 39.6 s, 385 MiB |
+| `ug10mb.gvcf.default` | 395.3 s, 1,385 MiB | 236.5 s, 214 MiB | 41.5 s, 410 MiB |
+
+- At 10 threads rgatk is 10.7x (`ug10mb.gvcf`) and 9.5x (`.default`) faster than GATK. Both are
+  below GATK ÷ 5 (84.6 s and 79.1 s), so no profile was taken.
+- At 1 thread it is 1.9x and 1.7x faster than GATK.
+- Its peak footprint is 13-30% of GATK's.
