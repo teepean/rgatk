@@ -1,8 +1,14 @@
 # Differential corpus: htslib, samtools and bcftools test files
 
-Date: 2026-12-12. Harness: `scripts/oracle/hts-corpus.sh`. GATK 4.6.2.0 (Picard 3.4.0, htsjdk 4.2.0,
-Java 17, `GATK_XMX=4g`) against rgatk built at `3a04d99` (`cargo build --release`), macOS arm64.
-`TZ=America/St_Johns` for both tools. Scratch output in `data/hc/corpus/` (git-ignored).
+Date: 2026-12-12 (first run); rerun 2026-12-13 after the B1–B8 fixes. Harness:
+`scripts/oracle/hts-corpus.sh`. GATK 4.6.2.0 (Picard 3.4.0, htsjdk 4.2.0, Java 17, `GATK_XMX=4g`)
+against rgatk built with `cargo build --release`, macOS arm64: at `3a04d99` for the first run, at
+`d3de238` (all eight fixes) for the rerun. `TZ=America/St_Johns` for both tools. Scratch output in
+`data/hc/corpus/` (git-ignored).
+
+**Status after the fixes:** all eight rgatk bugs found here (B1–B8) are fixed. Every row that was
+SAME is still SAME, and every remaining DIFF row is an accepted divergence (K1–K8). The tables
+below give the rerun's figures; the first run's are kept where they explain the change.
 
 ## Inputs
 
@@ -80,6 +86,19 @@ Comparison, in this order:
 
 ## Totals
 
+After the B1–B8 fixes (rgatk `d3de238`):
+
+| Case | SAME | DIFF_OUTPUT | DIFF_EXIT | BOTH_FAIL | SKIP | rows |
+|---|---:|---:|---:|---:|---:|---:|
+| md | 0 | 0 | 121 | 944 | 0 | 1065 |
+| mdflow | 32 | 2 | 38 | 993 | 0 | 1065 |
+| hc | 260 | 0 | 45 | 291 | 736 | 1332 |
+| hcgvcf | 257 | 0 | 37 | 302 | 736 | 1332 |
+| ggvcf | 257 | 0 | 0 | 0 | 1075 | 1332 |
+| **all** | **806** | **2** | **241** | **2530** | **2547** | 6126 |
+
+First run (rgatk `3a04d99`, before the fixes):
+
 | Case | SAME | DIFF_OUTPUT | DIFF_EXIT | BOTH_FAIL | SKIP | rows |
 |---|---:|---:|---:|---:|---:|---:|
 | md | 0 | 0 | 121 | 944 | 0 | 1065 |
@@ -89,17 +108,30 @@ Comparison, in this order:
 | ggvcf | 200 | 12 | 0 | 0 | 1120 | 1332 |
 | **all** | **616** | **57** | **324** | **2537** | **2592** | 6126 |
 
+What changed, row by row (no other verdict changed):
+
+- mdflow: the 16 B1 rows became SAME; the B8 row became BOTH_FAIL, both tools giving GATK's
+  `Unrecognized CigarOperator: 9`;
+- hc and hcgvcf: 45 DIFF_EXIT rows each became SAME (B3 38, B4 3, B5 1, B6 1, B7 1, B8 1), and
+  so did the B2 DIFF_OUTPUT rows (hc 15, hcgvcf 12). Four BOTH_FAIL rows per case became DIFF_EXIT:
+  the `[cram3.1]` variants of the files B4, B5 and B6 hit. GATK refuses CRAM 3.1, and rgatk used
+  to fail on them as well; now it reads them, so they join K4;
+- ggvcf: the 12 B2 rows became SAME, and 45 rows that were SKIP (no gVCF from rgatk) now run, all
+  SAME. Only those 45 needed new GATK runs; every other GATK result was reused.
+
 By expectation: all 29 `expect_fail` rows of md and of mdflow are BOTH_FAIL, which is the desired
 outcome. In the HaplotypeCaller cases every `expect_fail` row is a SKIP: 17 have no reference
 and 12 are SAM. So no tool accepted a bad file, but HaplotypeCaller saw none of the 15 bad files.
-The `valid` rows hold every divergence.
+The `valid` rows hold every divergence. These rows are unchanged by the fixes.
 
 What the SAME rows cover:
 
-- mdflow compared 1958 records, 1366 of them flagged duplicate;
-- hc compared 114 variant records from 25 inputs that call anything;
-- hcgvcf compared 9184 gVCF records;
-- ggvcf matched on all 200 pairs.
+- mdflow compared 1942 records, 1360 of them flagged duplicate. (The first run's 1958 and 1366
+  counted every row both tools completed, including the DIFF_OUTPUT rows; K7's 2 rows hold the
+  other 16 records.);
+- hc compared 225 variant records from 40 inputs that call anything (first run: 114 from 25);
+- hcgvcf compared 19,183 gVCF records (first run: 9,184);
+- ggvcf matched on all 257 pairs.
 
 HaplotypeCaller SKIP reasons, per case:
 
@@ -108,39 +140,50 @@ HaplotypeCaller SKIP reasons, per case:
   others have no FASTA);
 - 16 are not coordinate-sorted.
 
+ggvcf skips those 736 too, and 339 more inputs where at least one tool wrote no gVCF (first run:
+384).
+
 ## Divergences
 
 Every DIFF_OUTPUT and DIFF_EXIT row is classified below. Row counts are given as
 mdflow / hc / hcgvcf / ggvcf where they apply.
 
-### Real rgatk bugs (8)
+### Real rgatk bugs (8, all fixed)
 
-| # | Rows | Input files (examples) | Tool | Symptom | Cause |
-|---|---|---|---|---|---|
-| B1 | mdflow 16 DIFF_OUTPUT | `htslib/test/xx#rg.sam [bam]`, `samtools/test/dat/view.002.sam [bam]`, `samtools/test/reheader/hdr.sam [bam]`, ... (every input with `@HD VN:1.4`/`1.5`) | MarkDuplicates | `@HD VN:1.4` (or 1.5) kept; GATK writes `VN:1.6` | Picard `MarkDuplicates.java:287` `header.clone()` round-trips the header through `SAMTextHeaderCodec.encode(writer, header)`, which writes `CURRENT_VERSION` 1.6 (`SAMFileHeader.java:396-406`, `SAMTextHeaderCodec.java:494-505`); rgatk keeps the input's VN |
-| B2 | hc 15, hcgvcf 12, ggvcf 12 (inherited) DIFF_OUTPUT | `bcftools/test/mpileup/mpileup.{1,2,3}.{bam,cram,sam [bam]}`, `samtools/test/dat/mpileup.{1,2,3}.sam [bam]`, `samtools/test/mpileup/xx#depth{1,2,3}.sam [bam] [+rg]` (every input with `@SQ AS`) | HaplotypeCaller | `##contig=<ID=17,length=4200>` where GATK writes `...,assembly=NCBI37>` | HC's VCF contig lines come from the reads' dictionary (`HaplotypeCaller.java:269`) via `VCFHeader.setSequenceDictionary`, which adds `assembly=` from `@SQ AS` (`VCFHeader.java:296-297`, `VCFContigHeaderLine.java:64-71`); rgatk's `vcf_out.rs:257` writes ID and length only. GenotypeGVCFs is not at fault: rgatk's GenotypeGVCFs on GATK's gVCF gives GATK's output exactly |
-| B3 | hc 39, hcgvcf 38 DIFF_EXIT | `bcftools/test/mpileup/mpileup.4.cram` (CRAM 2.1), every `htslib/test/*#*.sam [cram2.1]` | HaplotypeCaller | `container header checksum mismatch`; GATK reads the file | HC's reader (`rgatk-hc/src/reads.rs:235`) passes any CRAM to noodles, which parses 3.x containers only. CRAM 2.1 containers have no CRC32, so this is not a checksum error. MarkDuplicates names it (`CRAM 2.x is not supported`, documented); HC has neither the check nor the documentation |
-| B4 | hc 3, hcgvcf 3 DIFF_EXIT; also exit 101 in 5 BOTH_FAIL rows | `bcftools/test/mpileup/indel-AD.1.cram`, `htslib/test/c1#bounds.sam [cram3.0] [+rg]`, `htslib/test/xx#repeated2.sam [cram3.0] [+rg]`; MarkDuplicates also panics on `indel-AD.1.cram` (masked by GATK's flow-mode paired-read refusal) | HaplotypeCaller, MarkDuplicates | panic, exit 101: `noodles-cram-0.104.0/src/record/sequence/iter.rs:30: range start index 687 out of range for slice of length 686` | a CRAM read whose alignment runs past the end of its contig (a read at 532 spanning 157 reference bases on a 686 bp contig; reads past `c1`'s 10 bp). noodles slices the reference past its end. htsjdk decodes it, and the BAM variants of the same files work |
-| B5 | hc 1, hcgvcf 1 DIFF_EXIT | `htslib/test/auxf#values.sam [cram3.0]` | HaplotypeCaller | `invalid hex`; GATK and the BAM variant succeed | a `H`-type tag in lower case (`H1:H:dead00beef`) decoded from CRAM. noodles' CRAM decoder rejects lower-case hex (narrowed by a 1-record test: the upper-case and empty values pass) |
-| B6 | hc 1, hcgvcf 1 DIFF_EXIT | `htslib/test/xx#minimal.sam [cram3.0] [+rg]` | HaplotypeCaller | `number would be zero for non-zero type`; GATK and the `[bam] [+rg]` variant succeed | zero-length CIGAR operations (`0M`, `5H0M5H`, `0I`, `0D`) decoded from CRAM; noodles' CRAM record decoder refuses a 0 length |
-| B7 | hc 1, hcgvcf 1 DIFF_EXIT | `bcftools/test/mpileup/mpileup-SCR.bam` | HaplotypeCaller | `number too small to fit in target type`; GATK calls it | records with PNEXT `-155264056` and RNEXT `*`; noodles rejects a mate position below -1, htsjdk accepts it |
-| B8 | mdflow 1, hc 1, hcgvcf 1 DIFF_EXIT | `samtools/test/dat/view.003.expected.sam [bam]` | MarkDuplicates, HaplotypeCaller | a BAM CIGAR op code 9 (`B`) on an unmapped read. MarkDuplicates: rgatk exits 0 where GATK fails (`Unrecognized CigarOperator: 9`, `BinaryCigarCodec.java:87`). HaplotypeCaller: rgatk fails (`invalid kind`) where GATK calls the file | rgatk's MarkDuplicates copies raw record blocks without decoding an unmapped read's CIGAR, but htsjdk decodes it when it writes the record. HaplotypeCaller's noodles decode rejects op 9 for every record; GATK's HaplotypeCaller completes (its read path evidently never decodes that unmapped read's CIGAR; not traced further) |
+Rows are the first run's. Commits are on the `hts-corpus` branch. After the fixes each row is
+SAME, or both tools fail with GATK's message (see "What changed" under Totals).
 
-### Known or accepted divergences (7 kinds, 234 rows)
+| # | Rows (first run) | Input files (examples) | Tool | Symptom | Cause | Fixed |
+|---|---|---|---|---|---|---|
+| B1 | mdflow 16 DIFF_OUTPUT | `htslib/test/xx#rg.sam [bam]`, `samtools/test/dat/view.002.sam [bam]`, `samtools/test/reheader/hdr.sam [bam]`, ... (every input with `@HD VN:1.4`/`1.5`) | MarkDuplicates | `@HD VN:1.4` (or 1.5) kept; GATK writes `VN:1.6` | Picard `MarkDuplicates.java:287` `header.clone()` round-trips the header through `SAMTextHeaderCodec.encode(writer, header)`, which writes `CURRENT_VERSION` 1.6 (`SAMFileHeader.java:396-406`, `SAMTextHeaderCodec.java:494-505`); rgatk kept the input's VN | `64026cb`: rgatk always writes `@HD VN:1.6`, then the input's other `@HD` fields in order. All 16 rows SAME |
+| B2 | hc 15, hcgvcf 12, ggvcf 12 (inherited) DIFF_OUTPUT | `bcftools/test/mpileup/mpileup.{1,2,3}.{bam,cram,sam [bam]}`, `samtools/test/dat/mpileup.{1,2,3}.sam [bam]`, `samtools/test/mpileup/xx#depth{1,2,3}.sam [bam] [+rg]` (every input with `@SQ AS`) | HaplotypeCaller | `##contig=<ID=17,length=4200>` where GATK writes `...,assembly=NCBI37>` | HC's VCF contig lines come from the reads' dictionary (`HaplotypeCaller.java:269`) via `VCFHeader.setSequenceDictionary`, which adds `assembly=` from `@SQ AS` (`VCFHeader.java:296-297`, `VCFContigHeaderLine.java:64-71`); rgatk's `vcf_out.rs` wrote ID and length only. GenotypeGVCFs is not at fault: rgatk's GenotypeGVCFs on GATK's gVCF gives GATK's output exactly | `332b212` (test counts `7363378`): `assembly=`, quoted and escaped as htsjdk does. All 39 rows SAME |
+| B3 | hc 39, hcgvcf 38 DIFF_EXIT | `bcftools/test/mpileup/mpileup.4.cram` (CRAM 2.1), every `htslib/test/*#*.sam [cram2.1]` | HaplotypeCaller | `container header checksum mismatch`; GATK reads the file | HC's reader (`rgatk-hc/src/reads.rs`) passed any CRAM to noodles, which parses 3.x containers only. CRAM 2.1 containers have no CRC32, so this is not a checksum error | `d3de238` (helpers moved in `091c2b2`): an rgatk-common adapter rewrites a CRAM 2.1 stream as 3.0 (CRC32s added, container lengths and landmarks fixed, the EOF container mapped), and noodles reads the result. Versions other than 2.1, 3.0 and 3.1 fail with GATK's `CRAM version X.Y is not supported` (the CRAM 2.0 rows below now carry that message from both tools). hc 38 and hcgvcf 38 rows SAME; `xx#rg.sam [cram2.1]` in hc is now K6 (two samples) |
+| B4 | hc 3, hcgvcf 3 DIFF_EXIT; also exit 101 in 5 BOTH_FAIL rows | `bcftools/test/mpileup/indel-AD.1.cram`, `htslib/test/c1#bounds.sam [cram3.0] [+rg]`, `htslib/test/xx#repeated2.sam [cram3.0] [+rg]`; MarkDuplicates also panicked on `indel-AD.1.cram` (masked by GATK's flow-mode paired-read refusal) | HaplotypeCaller, MarkDuplicates | panic, exit 101: `noodles-cram-0.104.0/src/record/sequence/iter.rs:30: range start index 687 out of range for slice of length 686` | a CRAM read whose alignment runs past the end of its contig (a read at 532 spanning 157 reference bases on a 686 bp contig; reads past `c1`'s 10 bp). noodles indexed the reference past its end. htsjdk reads each missing reference base as `N` (`CRAMRecordReadFeatures.restoreReadBases`) | `a6d4e63` (noodles-cram 0.104.0 vendored unmodified), `0301151` (patch), `b1cccef` (test): the vendored, patched noodles-cram under `vendor/noodles-cram/` (changes listed in its `RGATK-PATCHES.md`) reads missing bases as `N` and checks the slice MD5 over the span clipped to the contig end, as htsjdk does. All 6 rows SAME; no rgatk panic remains in the corpus |
+| B5 | hc 1, hcgvcf 1 DIFF_EXIT | `htslib/test/auxf#values.sam [cram3.0]` | HaplotypeCaller | `invalid hex`; GATK and the BAM variant succeed | a `H`-type tag in lower case (`H1:H:dead00beef`) decoded from CRAM. The CRAM decoder keeps it; noodles-bam's encoder, used to turn the CRAM record into a BAM record, accepts only upper-case hex. htsjdk decodes `H` with `Character.digit(c, 16)`, so either case works | `37dd1bf`: an rgatk-common helper upper-cases the hex and encodes again when the encoder refuses it; hex that is not hex at all is still an error. Both rows SAME |
+| B6 | hc 1, hcgvcf 1 DIFF_EXIT | `htslib/test/xx#minimal.sam [cram3.0] [+rg]` | HaplotypeCaller | `number would be zero for non-zero type`; GATK and the `[bam] [+rg]` variant succeed | **Corrected:** not zero-length CIGAR operations (the first version of this document said so). samtools writes the container and slice holding the `yy` reads with alignment start 4 and **alignment span 0**, because those reads consume no reference (slice MD5 `d41d8cd9…`, the MD5 of nothing). noodles required a non-zero span in the container and slice headers' reference context. htsjdk accepts span 0 and checks the MD5 over `min(span, refLen)` bases (`Slice.java:694-703`) | `0301151`: the vendored noodles-cram patch accepts span-0 containers and slices, and lets a slice without a `QS` block yield the 0 quality scores its zero-length reads need. Both rows SAME |
+| B7 | hc 1, hcgvcf 1 DIFF_EXIT | `bcftools/test/mpileup/mpileup-SCR.bam` | HaplotypeCaller | `number too small to fit in target type`; GATK calls it | records with PNEXT `-155264056` and RNEXT `*`; noodles rejects a mate position below -1, htsjdk keeps `PNEXT + 1` | `38d39ee`: HC reads raw BAM blocks and takes PNEXT raw, as htsjdk does. Both rows SAME |
+| B8 | mdflow 1, hc 1, hcgvcf 1 DIFF_EXIT | `samtools/test/dat/view.003.expected.sam [bam]` | MarkDuplicates, HaplotypeCaller | a BAM CIGAR op code 9 (`B`) on an unmapped read. MarkDuplicates: rgatk exited 0 where GATK fails (`Unrecognized CigarOperator: 9`, `BinaryCigarCodec.java:87`). HaplotypeCaller: rgatk failed (`invalid kind`) where GATK calls the file | htsjdk decodes a BAM CIGAR lazily. **HaplotypeCaller path (traced):** the interval filter on the reads query computes `getAlignmentEnd` only for reads without the unmapped flag (`BAMQueryMultipleIntervalsIteratorFilter.java:42-49`, `SAMRecord.java:610-619`), and `MappedReadFilter` rejects unmapped reads before any filter that reads the CIGAR. So GATK's HaplotypeCaller never decodes an unmapped read's CIGAR, but fails (`Unrecognized CigarOperator: 9`, exit 3) on a mapped one. Picard MarkDuplicates decodes the CIGAR of every record it writes (`BAMRecordCodec.encode` → `getCigar()`). rgatk HC decoded every CIGAR with noodles; rgatk MarkDuplicates copied unmapped records raw and never checked | HC `38d39ee`: CIGAR op codes decoded as htsjdk does, skipped for unmapped reads, `Unrecognized CigarOperator: N` on a mapped read (exit 1). MarkDuplicates `ad46980`, `5acfd12`: a written record with an op code above 8 fails with that message. hc and hcgvcf rows SAME; the mdflow row is BOTH_FAIL with GATK's message |
+
+### Known or accepted divergences (8 kinds, 243 rows)
 
 | # | Rows | Inputs | Tool | Divergence | Why accepted |
 |---|---|---|---|---|---|
 | K1 | md 121 DIFF_EXIT | every input GATK's non-flow MarkDuplicates completes | MarkDuplicates | rgatk: `supports only --FLOW_MODE true` | documented scope (README) |
 | K2 | mdflow 31 DIFF_EXIT | SAM inputs GATK accepts (e.g. `htslib/test/index.sam`) | MarkDuplicates | rgatk: `SAM is not supported` | documented (README, "Input must be a coordinate-sorted BAM or CRAM"); their `[bam]` variants are compared |
-| K3 | mdflow 3 DIFF_EXIT | `htslib/test/*#*.sam [cram2.1]` | MarkDuplicates | rgatk: `CRAM 2.x is not supported` | documented (`--INPUT` help: "CRAM 3.x"). It is still a gap against GATK, which reads 2.1 |
-| K4 | mdflow 3, hc 33, hcgvcf 33 DIFF_EXIT | `[cram3.1]` variants | all | GATK: `CRAM version 3.1 is not supported`; rgatk reads them | documented (README: CRAM 3.1 input accepted, GATK reads only 2.1/3.0) |
-| K5 | mdflow 1 DIFF_EXIT | `samtools/test/markdup/1_name_sort.sam [bam]` | MarkDuplicates | rgatk refuses queryname order; GATK flags duplicates in queryname mode | documented (README) |
-| K6 | hc 7 DIFF_EXIT | `htslib/test/xx#rg.sam [bam]` / `[cram3.0]` (x1, x2), `samtools/test/stat/11_target.{bam,sam [bam]}` (and `[refhdr]`), `samtools/test/mpileup/indels.sam [bam] [refhdr]` | HaplotypeCaller | rgatk refuses a header with 2 samples; GATK calls them jointly | documented (README: one sample) |
-| K7 | mdflow 2 DIFF_OUTPUT | `htslib/test/ce#tag_padded.sam [cram3.0]`, `ce#tag_depadded.sam [cram3.0]` | MarkDuplicates | CRAM reads stored with QNAME `*` come out named `5`, `6`, `7` (their record numbers); GATK keeps `*`. These rows also show B1 in the header | documented (`2026-12-markdup-cram.md`, "Missing read name") |
+| K3 | mdflow 3 DIFF_EXIT | `htslib/test/*#*.sam [cram2.1]` | MarkDuplicates | rgatk: `CRAM 2.x is not supported` | documented (`--INPUT` help: "CRAM 3.x"). Left out of the B1–B8 fixes on purpose: wgsextract-cli runs MarkDuplicates only on BAMs it has just sorted. HaplotypeCaller's CRAM 2.1 adapter (B3, in rgatk-common) could serve MarkDuplicates later. It is still a gap against GATK, which reads 2.1 |
+| K4 | mdflow 3, hc 37, hcgvcf 37 DIFF_EXIT | `[cram3.1]` variants | all | GATK: `CRAM version 3.1 is not supported`; rgatk reads them | documented (README: CRAM 3.1 input accepted, GATK reads only 2.1/3.0). hc and hcgvcf have 4 more rows than in the first run: the `[cram3.1]` variants of `auxf#values` (B5), `c1#bounds` and `xx#repeated2` (B4) and `xx#minimal` (B6) were BOTH_FAIL while rgatk also failed on them |
+| K5 | mdflow 1 DIFF_EXIT | `samtools/test/sort/name3.sort.expected.sam [bam]` | MarkDuplicates | rgatk refuses queryname order; GATK flags duplicates in queryname mode | documented (README) |
+| K6 | hc 8 DIFF_EXIT | `htslib/test/xx#rg.sam [bam]` / `[cram2.1]` / `[cram3.0]` (x1, x2), `samtools/test/stat/11_target.{bam,sam [bam]}` (and `[refhdr]`), `samtools/test/mpileup/indels.sam [bam] [refhdr]` | HaplotypeCaller | rgatk refuses a header with 2 samples; GATK calls them jointly | documented (README: one sample). The `[cram2.1]` row was hidden by B3 in the first run. In GVCF mode GATK refuses them too (`-ERC` needs a single sample), so hcgvcf has no K6 row |
+| K7 | mdflow 2 DIFF_OUTPUT | `htslib/test/ce#tag_padded.sam [cram3.0]`, `ce#tag_depadded.sam [cram3.0]` | MarkDuplicates | CRAM reads stored with QNAME `*` come out named `5`, `6`, `7` (their record numbers); GATK keeps `*`. The headers now match (B1 is fixed); the records differ | documented (`2026-12-markdup-cram.md`, "Missing read name") |
+| K8 | none (the corpus writes BAM only) | a read that runs past the end of its contig, as in `indel-AD.1.cram` | MarkDuplicates | with CRAM output (`-O x.cram`), rgatk stops with an error naming the read and suggests BAM output; GATK writes it. CRAM input of such reads, and BAM output, work since B4 | documented (README, "CRAM"; `2026-12-markdup-cram.md`, "Known differences (CRAM)") |
+
+The `expect_fail` rows are accepted as they are: all of them are BOTH_FAIL (md, mdflow) or SKIP
+(the HaplotypeCaller cases); see "By expectation" under Totals.
 
 ### GATK nondeterminism: none observed
 
-Every GATK run happened once, so run-to-run variation was not measured.
+Every GATK run happened once, so run-to-run variation was not measured. The rerun reused every
+GATK result except the 45 new GenotypeGVCFs rows, which ran once.
 
 ### Harness errors: 0 remaining
 
@@ -152,9 +195,10 @@ reused every GATK result.
 
 ## BOTH_FAIL on `valid` inputs, by GATK's first error
 
-Each row below says why GATK refuses the input. rgatk also refuses all of them, but often first
-for a different reason: its scope (SAM, non-flow MarkDuplicates, sort order, CRAM 2.x) is
-narrower than GATK's input rules. So BOTH_FAIL does not show that rgatk enforces the same rule.
+Each row below says why GATK refuses the input (rerun figures). rgatk also refuses all of them, but
+often first for a different reason: its scope (SAM, non-flow MarkDuplicates, sort order, CRAM 2.x
+in MarkDuplicates) is narrower than GATK's input rules. So BOTH_FAIL does not show that rgatk
+enforces the same rule.
 
 | GATK first error | md | mdflow | hc | hcgvcf |
 |---|---:|---:|---:|---:|
@@ -164,24 +208,31 @@ narrower than GATK's input rules. So BOTH_FAIL does not show that rgatk enforces
 | htsjdk STRICT: `@RG` without `SM` | 114 | | | |
 | Picard flow mode: paired reads | | 520 | | |
 | Picard flow mode: AIOOBE in `getFlowSumOfBaseQualities`, read with QUAL `*` | | 103 | | |
-| htsjdk: CRAM 3.1 unsupported | 42 | 39 | 39 | 39 |
+| htsjdk: CRAM 3.1 unsupported | 42 | 39 | 35 | 35 |
 | htsjdk: `@SQ LN` > 2^31-1 (`htslib/test/longrefs`, `samtools/test/large_pos`) | 40 | 40 | 7 | 7 |
 | htsjdk: records out of coordinate order | 14 | | | |
 | CRAM without a resolvable reference (`samtools/test/quickcheck/6,7.*.ok.cram`) | 2 | 2 | | |
 | htsjdk: CRAM 2.0 unsupported | 1 | 1 | 2 | 2 |
-| htsjdk: CIGAR op `B` (`samtools/test/dat/view.003*.sam`) | | 3 | 1 | 1 |
+| htsjdk: CIGAR op `B` (`samtools/test/dat/view.003*.sam`) | | 4 | 1 | 1 |
 | htsjdk: illegal `@SQ` name `chr1,chr3` (`htslib/test/colons.bam`) | 1 | 1 | | |
-| HC: no `@RG SM`, by design: each such input also runs as `[+rg]` | | | 155 | 163 |
+| HC: no `@RG SM`, by design: each such input also runs as `[+rg]` (hcgvcf: see below) | | | 155 | 163 |
 | HC: reads and reference lengths differ, by design: each such input also runs as `[refhdr]` | | | 70 | 70 |
 | HC: reads without an RG tag under an `@RG` header (SamplePartitioner) | | | 12 | 12 |
 | HC: `=` in SEQ (non-IUPAC base `61`) | | | 6 | 6 |
 | HC: `Graph must have ref source and sink vertices` (`samtools/test/mpileup/Issue2363.sam`) | | | 3 | 3 |
 | HC GVCF: contig `xp` missing from the reference (`samtools/test/mpileup/xx#depth*.sam`) | | | | 3 |
-| **valid BOTH_FAIL** | 915 | 963 | 295 | 306 |
+| **valid BOTH_FAIL** | 915 | 964 | 291 | 302 |
+
+Changes from the first run: hc and hcgvcf CRAM 3.1 lost the 4 rows each that moved to K4, and
+mdflow CIGAR op `B` gained the B8 row (`view.003.expected.sam [bam]`). In hcgvcf the 163 rows of
+the `@RG SM` line are those 155 inputs plus the 8 two-sample inputs of K6: for all of them GATK's
+first error is `-ERC` "Can only be used in single sample mode".
 
 In the HaplotypeCaller cases rgatk usually gives GATK's own message (sample partitioner,
-non-IUPAC base, assembly graph, missing contig). The exceptions are the multi-sample and CRAM
-version scope checks.
+non-IUPAC base, assembly graph, missing contig, and since the fixes CRAM version 2.0 and CIGAR op
+`B` on a mapped read). The exceptions are the sample checks (no sample, two samples) and the CRAM
+3.1 rows, which rgatk reads and then refuses for another reason, mostly a missing `@RG SM`.
+In MarkDuplicates the CRAM 2.0 row still gets rgatk's own `CRAM 2.x is not supported` (K3).
 
 None of these rows is a harness fault. The md command runs at GATK's default STRICT validation,
 as the case defines it; mdflow's `SILENT` is what removes the STRICT families.
