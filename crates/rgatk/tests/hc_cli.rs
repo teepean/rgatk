@@ -1178,6 +1178,19 @@ const DICT_CASES: &[(&str, &str, &str, &[&str])] = &[
         "extramq0/reads.bam",
         &["-ERC", "GVCF"],
     ),
+    // GATK checks the GQ bands (onTraversalStart) before traversal reaches the contig.
+    (
+        "gvcf_bam_extra_gqb",
+        "std/ref.fa",
+        "extra/reads.bam",
+        &["-ERC", "GVCF", "-GQB", "0"],
+    ),
+    (
+        "gvcf_bam_extra_reads_gqb",
+        "std/ref.fa",
+        "extrareads/reads.bam",
+        &["-ERC", "GVCF", "-GQB", "0"],
+    ),
 ];
 
 /// `msg` with the repository root removed as the oracle script removes it from GATK's output

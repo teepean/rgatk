@@ -57,9 +57,9 @@ pub struct AssemblyRegion {
     /// The same contig as an index into the reads header, the index space of the reads'
     /// `HcRead::contig` and `mate_contig`: the two differ when the reads header orders its
     /// contigs unlike the reference dictionary or lacks some of them (GATK matches contigs by
-    /// name, SequenceDictionaryUtils.java:110-112). The reader sets it from
-    /// [`crate::reads::ReadSource::reads_contig`], the one place the two are matched;
-    /// [`AssemblyRegion::new`] sets `span.contig` (a reads header ordered as the reference).
+    /// name, SequenceDictionaryUtils.java:110-112). Every constructor takes it; the reader
+    /// passes the index [`crate::reads::ReadSource::reads_contig`] gives, the one place the two
+    /// are matched.
     pub reads_contig: usize,
     /// The span padded by 100 on both sides, clipped to the contig
     /// (`IntervalUtils.trimIntervalToContig`, AssemblyRegion.java:88-95).
@@ -90,24 +90,23 @@ impl std::fmt::Debug for AssemblyRegion {
 
 impl AssemblyRegion {
     /// A region without reads or reference, padded by [`ASSEMBLY_REGION_PADDING`] within a
-    /// contig of `contig_len` bases.
-    pub fn new(span: RegionSpan, contig_len: i32) -> Self {
+    /// contig of `contig_len` bases; `reads_contig` is [`AssemblyRegion::reads_contig`] (the
+    /// span's contig in the reads header, which need not equal `span.contig`).
+    pub fn new(span: RegionSpan, reads_contig: usize, contig_len: i32) -> Self {
         AssemblyRegion {
             span,
-            reads_contig: span.contig,
-            padded_start: (span.start - ASSEMBLY_REGION_PADDING).max(1),
-            padded_end: span
-                .end
-                .saturating_add(ASSEMBLY_REGION_PADDING)
-                .min(contig_len),
+            reads_contig,
+            padded_start: padded_start(&span),
+            padded_end: padded_end(&span, contig_len),
             reads: Vec::new(),
             contig_ref: Arc::from(Vec::new()),
         }
     }
 
-    /// A region without reads on the contig `contig_ref` (its length is the contig's).
-    pub fn with_reference(span: RegionSpan, contig_ref: Arc<[u8]>) -> Self {
-        let mut region = AssemblyRegion::new(span, contig_ref.len() as i32);
+    /// A region without reads on the contig `contig_ref` (its length is the contig's);
+    /// `reads_contig` as in [`AssemblyRegion::new`].
+    pub fn with_reference(span: RegionSpan, reads_contig: usize, contig_ref: Arc<[u8]>) -> Self {
+        let mut region = AssemblyRegion::new(span, reads_contig, contig_ref.len() as i32);
         region.contig_ref = contig_ref;
         region
     }
@@ -116,6 +115,20 @@ impl AssemblyRegion {
     fn overlaps(&self, read: &HcRead) -> bool {
         read.start <= self.padded_end && read.end >= self.padded_start
     }
+}
+
+/// The start of `span` padded by [`ASSEMBLY_REGION_PADDING`], clipped to the contig
+/// (`IntervalUtils.trimIntervalToContig`).
+fn padded_start(span: &RegionSpan) -> i32 {
+    (span.start - ASSEMBLY_REGION_PADDING).max(1)
+}
+
+/// The end of `span` padded by [`ASSEMBLY_REGION_PADDING`], clipped to a contig of `contig_len`
+/// bases.
+fn padded_end(span: &RegionSpan, contig_len: i32) -> i32 {
+    span.end
+        .saturating_add(ASSEMBLY_REGION_PADDING)
+        .min(contig_len)
 }
 
 /// What a [`find_regions`] run saw.
@@ -160,59 +173,70 @@ pub fn whole_contigs_in_reads_order_in(
     reference: &Reference,
     mode: &EngineMode,
 ) -> Result<Vec<Interval>, HcError> {
-    whole_contigs_in_reads_order_for(source, reference, mode, false)
+    check_reads_only_contigs(source, reference, mode, false)?;
+    Ok(reads_order_contigs(source, reference))
 }
 
-/// [`whole_contigs_in_reads_order_in`], in GVCF mode when `gvcf`. GVCF mode processes every
-/// region, inactive ones included, and fetches each one's reference
-/// (`AssemblyRegion.getAssemblyRegionReference`), so a reads-header contig the reference lacks
-/// fails even without reads ([`HcError::MissingContigInReference`]; oracle cases
-/// tests/golden/hc/dict/gvcf_*). A read there that passes the filters fails first, as in normal
-/// mode, when its pileup fetches the contig's bases.
-pub fn whole_contigs_in_reads_order_for(
+/// The traversal intervals of [`whole_contigs_in_reads_order`] without the checks of
+/// [`check_reads_only_contigs`]: GVCF mode runs them later, after the GQ bands, where GATK's
+/// traversal would meet the contig.
+pub fn reads_order_contigs(source: &ReadSource, reference: &Reference) -> Vec<Interval> {
+    let dict = reference.dictionary();
+    source
+        .header()
+        .reference_sequences()
+        .iter()
+        .filter_map(|(name, rs)| {
+            let name = String::from_utf8_lossy(name);
+            let contig = dict.iter().position(|(n, _)| *n == name)?;
+            Some(Interval {
+                contig,
+                start: 1,
+                end: usize::from(rs.length()) as i32,
+            })
+        })
+        .collect()
+}
+
+/// The checks GATK's traversal makes on the reads-header contigs the reference lacks, in the
+/// reads header's order. Such a contig passes GATK's dictionary check (BAM); GATK fails once a
+/// read there passes its filters ([`HcError::ContigNotInReference`], when the read's pileup
+/// fetches the contig's bases; `mode` gives the filters' mapping-quality minimum). In GVCF mode
+/// (`gvcf`) GATK processes every region, inactive ones included, and fetches each one's
+/// reference (`AssemblyRegion.getAssemblyRegionReference`), so such a contig fails even without
+/// reads ([`HcError::MissingContigInReference`]). Oracle cases: tests/golden/hc/dict/.
+pub fn check_reads_only_contigs(
     source: &mut ReadSource,
     reference: &Reference,
     mode: &EngineMode,
     gvcf: bool,
-) -> Result<Vec<Interval>, HcError> {
+) -> Result<(), HcError> {
     let dict = reference.dictionary();
-    let mut out = Vec::new();
-    let contigs: Vec<(String, i32)> = source
+    let names: Vec<String> = source
         .header()
         .reference_sequences()
-        .iter()
-        .map(|(name, rs)| {
-            (
-                String::from_utf8_lossy(name).into_owned(),
-                usize::from(rs.length()) as i32,
-            )
-        })
+        .keys()
+        .map(|name| String::from_utf8_lossy(name).into_owned())
         .collect();
-    for (id, (name, length)) in contigs.into_iter().enumerate() {
-        // A reads contig the reference lacks passes GATK's dictionary check (BAM); GATK fails
-        // only once a read there passes its filters (oracle cases in tests/golden/hc/dict/).
-        let Some(contig) = dict.iter().position(|(n, _)| *n == name) else {
-            if source.has_filtered_reads_in(id, mode.read_filter_min_mq())? {
-                return Err(HcError::ContigNotInReference {
-                    contig: name,
-                    dictionary: dict.iter().map(|(n, _)| n.clone()).collect(),
-                });
-            }
-            if gvcf {
-                return Err(HcError::MissingContigInReference {
-                    contig: name,
-                    dictionary: dict.iter().map(|(n, _)| n.clone()).collect(),
-                });
-            }
+    for (id, name) in names.into_iter().enumerate() {
+        if dict.iter().any(|(n, _)| *n == name) {
             continue;
-        };
-        out.push(Interval {
-            contig,
-            start: 1,
-            end: length,
-        });
+        }
+        let dictionary = || dict.iter().map(|(n, _)| n.clone()).collect();
+        if source.has_filtered_reads_in(id, mode.read_filter_min_mq())? {
+            return Err(HcError::ContigNotInReference {
+                contig: name,
+                dictionary: dictionary(),
+            });
+        }
+        if gvcf {
+            return Err(HcError::MissingContigInReference {
+                contig: name,
+                dictionary: dictionary(),
+            });
+        }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// What the positional downsampler draws through: the run's one `java.util.Random`
@@ -428,8 +452,7 @@ struct RegionLoader<'s> {
 
 impl RegionLoader<'_> {
     fn load(&mut self, span: RegionSpan) -> Result<(), HcError> {
-        let mut region = AssemblyRegion::new(span, self.contig_len);
-        region.reads_contig = self.reads_contig;
+        let mut region = AssemblyRegion::new(span, self.reads_contig, self.contig_len);
         region.contig_ref = Arc::clone(&self.contig_ref);
         if let Some(previous) = &self.previous_reads {
             for read in previous {
@@ -569,7 +592,7 @@ impl<'s> Cutter<'s> {
         // A pending region is ready once the locus is past its padded span; one per locus.
         let mut next_region = None;
         if let Some(front) = self.pending.front() {
-            if pos > AssemblyRegion::new(*front, self.contig_len).padded_end {
+            if pos > padded_end(front, self.contig_len) {
                 next_region = self.pending.pop_front();
             }
         }

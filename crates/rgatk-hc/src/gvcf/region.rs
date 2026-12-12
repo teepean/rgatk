@@ -660,7 +660,7 @@ mod tests {
             end,
             active,
         };
-        AssemblyRegion::with_reference(span, Arc::from(contig_ref.to_vec()))
+        AssemblyRegion::with_reference(span, span.contig, Arc::from(contig_ref.to_vec()))
     }
 
     fn sites(out: &GvcfRegionOutput) -> Vec<RefSite> {

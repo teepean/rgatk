@@ -201,7 +201,7 @@ fn regions() -> Vec<AssemblyRegion> {
             end: c.e,
             active: true,
         };
-        let mut region = AssemblyRegion::with_reference(span, contig_ref);
+        let mut region = AssemblyRegion::with_reference(span, span.contig, contig_ref);
         for (j, rd) in c.reads.iter().enumerate() {
             let mut r = build_read(rd, i);
             if i % 4 == 1 && j % 5 == 2 {

@@ -90,6 +90,7 @@ fn region(start: i32, end: i32, reads: Vec<HcRead>) -> AssemblyRegion {
             end,
             active: true,
         },
+        0,
         1_000_000,
     );
     r.reads = reads.into_iter().map(Arc::new).collect();

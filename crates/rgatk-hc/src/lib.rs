@@ -64,9 +64,9 @@ pub use pileup::{LocusIterator, LocusPoll, PileupElement};
 pub use profile::{BandPassActivityProfile, RegionSpan};
 pub use reads::{iupac_transform, CigarOp, HcRead, ReadSource};
 pub use regions::{
-    find_regions, find_regions_in, whole_contigs_in_reads_order, whole_contigs_in_reads_order_for,
-    whole_contigs_in_reads_order_in, AssemblyRegion, CellRandom, RegionRunStats, RegionSink,
-    RunRandom,
+    check_reads_only_contigs, find_regions, find_regions_in, reads_order_contigs,
+    whole_contigs_in_reads_order, whole_contigs_in_reads_order_in, AssemblyRegion, CellRandom,
+    RegionRunStats, RegionSink, RunRandom,
 };
 #[doc(hidden)]
 pub use regions::{find_regions_traced, ReaderHooks, TraceEvent};
