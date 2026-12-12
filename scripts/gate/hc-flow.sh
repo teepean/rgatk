@@ -33,9 +33,10 @@
 # GATK's output is reused instead of rerun when gatk.vcf.gz exists, gatk.cmd equals this run's,
 # and either gatk.log ends with `exit=0` or the record md5 equals the case's pinned one (the two
 # oracle runs made before this script have no `exit=` line). SKIP_GATK=1 requires reuse,
-# SKIP_GATK=0 always reruns; GATK_ONLY=1 stops after the GATK runs. On a system other than macOS, GATK is not run unless GATK_JAVA_OPTS contains
-# -XX:-UseLibmIntrinsic (with -XX:+UnlockDiagnosticVMOptions; scripts/oracle/gatk): without it
-# Linux GATK flow mode is not truth.
+# SKIP_GATK=0 always reruns; GATK_ONLY=1 stops after the GATK runs. On a system other than
+# macOS, GATK is not run unless GATK_JAVA_OPTS contains -XX:-UseLibmIntrinsic (with
+# -XX:+UnlockDiagnosticVMOptions; scripts/oracle/gatk): without it Linux GATK flow mode is not
+# truth.
 #
 # rgatk: target/release/rgatk HaplotypeCaller (built here with `cargo build --release -p rgatk`)
 # with the same arguments, -O data/hc/flow/<case>/rgatk.t<N>.vcf.gz and --RGATK_THREADS N for each

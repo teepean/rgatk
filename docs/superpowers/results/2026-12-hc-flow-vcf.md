@@ -20,7 +20,8 @@ Aggregate numbers only.
     exactly those blocks (the header and its N lines) from a temporary copy of GATK's state, and
     fails if rgatk's state holds such a header. The same transform is `assembly_state` in
     `crates/rgatk-hc/tests/common/flowcases.rs`. With the flag off, the script compares the
-    whole state as before, for 3c-1b.
+    whole state as before. Flow-mode assembly gates keep the flag on, in 3c-1b too (see the
+    3c-1b section).
   - The command:
     ```
     SKIP_GATK=1 STATE_ONLY=1 ASSEMBLY_PART_ONLY=1 \
@@ -108,6 +109,11 @@ The counts are the same on both sides (GATK and rgatk at 1 and 10 threads). SUSP
 - **Threads.** The records and header are identical at 1 and 10 threads. The `.vcf.gz` files
   differ only in their `##GATKCommandLine` line, which holds the run's own argv
   (`--RGATK_THREADS`, the output path) and date.
+- **Assembly state.** `rgatk-hc-regions` still does not write the allele-filtering blocks that
+  GATK puts into `--debug-assembly-region-state` after the likelihoods (ruling R3: debug output
+  only, not part of the VCF). The flow assembly gates therefore keep `ASSEMBLY_PART_ONLY=1`.
+  Allele filtering itself is checked by the allele-filtering fixtures (Task 4) and by the VCF
+  gates above.
 - **Ploidy 1 with filtering** (the rgatk-only `FlowModePloidy1` path) has no GATK truth; it is
   covered by the `flow_basic.p1` golden row.
 
