@@ -111,6 +111,17 @@ pub fn assemble_region_in(
     assemble(region, header, mode, None, &mut |_, _| Ok(()), false)
 }
 
+/// [`assemble_region_in`] with the header's flow-order read groups `groups`, built once by the
+/// caller (`None`: built here in flow mode; unread in normal mode).
+pub(crate) fn assemble_region_in_with(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    mode: &EngineMode,
+    groups: Option<&FlowOrderReadGroups>,
+) -> Result<Option<RegionAssembly>, HcError> {
+    assemble(region, header, mode, groups, &mut |_, _| Ok(()), false)
+}
+
 /// [`assemble_region`] for GVCF mode: the finalised region's reads
 /// (`untrimmed.region_reads`) are kept even when the region reaches genotyping, as the flanks'
 /// reference model and the `containsCalls` fallback read them.

@@ -55,6 +55,7 @@ use crate::call_region::{
     call_region_in, region_stage_is_empty, AnnotationOptions, RegionCalls, RegionContext, VcfCaller,
 };
 use crate::chunked::{find_regions_chunked_in, ChunkStats, Chunking, FrontEnd};
+use crate::flow::read_group::FlowOrderReadGroups;
 use crate::flow::{EngineMode, FlowConfig};
 use crate::gvcf::output::GvcfCaller;
 use crate::gvcf::region::{
@@ -293,6 +294,10 @@ fn run(
     // region order (RGATK_HC_STATS).
     let mut pruner_ties: Vec<(usize, i32, i32)> = Vec::new();
     let split = config.tuning.split;
+    // Flow mode: the header's flow-order read groups, once per run for every region stage.
+    let flow_groups = mode
+        .flow()
+        .map(|_| FlowOrderReadGroups::from_header(&header));
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(empty) = custom_stage.bypass(region) {
@@ -305,6 +310,7 @@ fn run(
                     helpers: *helpers,
                     split,
                     reference_names: &names,
+                    flow_groups: flow_groups.as_ref(),
                 };
                 call_region_in(region, &header, ploidy, options, &mode, &ctx)
             }
@@ -560,6 +566,10 @@ fn run_gvcf(
         GvcfStage::Default | GvcfStage::WithReads(_) => gvcf_bypass(region, ploidy),
     };
     let split = config.tuning.split;
+    // Flow mode: the header's flow-order read groups, once per run for every region stage.
+    let flow_groups = config
+        .flow
+        .map(|_| FlowOrderReadGroups::from_header(&header));
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(o) = bypass(region) {
@@ -571,6 +581,7 @@ fn run_gvcf(
                     helpers: *helpers,
                     split,
                     reference_names: &names,
+                    flow_groups: flow_groups.as_ref(),
                 };
                 call_region_gvcf_with(region, &header, ploidy, options, &ctx)
             }

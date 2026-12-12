@@ -41,6 +41,7 @@ use crate::flow::allele_filter::{
 };
 use crate::flow::collapse::uncollapse_haplotypes;
 use crate::flow::likelihood::compute_flow_read_likelihoods;
+use crate::flow::read_group::FlowOrderReadGroups;
 use crate::flow::{EngineMode, FlowConfig};
 use crate::genotyping::{
     genotype_region_events_in, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
@@ -56,7 +57,7 @@ use crate::read_likelihood_engine::{compute_read_likelihoods_with, LikelihoodSpl
 use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
 use crate::region_assembly::{
-    assemble_region, assemble_region_in, assemble_region_keeping_reads_in, RegionAssembly,
+    assemble_region, assemble_region_in_with, assemble_region_keeping_reads_in, RegionAssembly,
     TrimmedAssembly,
 };
 use crate::regions::AssemblyRegion;
@@ -180,6 +181,9 @@ pub struct RegionContext<'a> {
     /// The reference dictionary's contig names, in order (a region's contig indexes them):
     /// flow mode names a region in an error with them.
     pub reference_names: &'a [String],
+    /// Flow mode: the reads header's flow-order read groups, built once per run (`None`: each
+    /// region builds them from the header it is given, with the same content).
+    pub flow_groups: Option<&'a FlowOrderReadGroups>,
 }
 
 impl RegionContext<'static> {
@@ -190,6 +194,7 @@ impl RegionContext<'static> {
             helpers: Helpers::none(),
             split: LikelihoodSplit::default(),
             reference_names: &[],
+            flow_groups: None,
         }
     }
 }
@@ -234,11 +239,12 @@ pub fn call_region_with(
 }
 
 /// [`call_region_with`] in `mode`. `Normal` is [`call_region_with`]. Under `Flow` the region is
-/// assembled and trimmed as flow mode does ([`assemble_region_in`]: its read-group errors are
-/// raised there), and genotyped with the flow likelihoods ([`genotype_trimmed_region_in`]);
-/// nothing falls back to normal mode's likelihoods. A region where the adaptive pruner stopped
-/// at its cap with tied chains is named in [`RegionCalls::pruner_tied_at_cut_off`], whatever
-/// its calls.
+/// assembled and trimmed as flow mode does
+/// ([`assemble_region_in`](crate::region_assembly::assemble_region_in), with `ctx`'s flow-order
+/// read groups: its read-group errors are raised there), and genotyped with the flow
+/// likelihoods ([`genotype_trimmed_region_in`]); nothing falls back to normal mode's
+/// likelihoods. A region where the adaptive pruner stopped at its cap with tied chains is named
+/// in [`RegionCalls::pruner_tied_at_cut_off`], whatever its calls.
 pub fn call_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -253,7 +259,7 @@ pub fn call_region_in(
     if region_stage_is_empty(region) {
         return Ok(RegionCalls::default());
     }
-    let Some(ra) = assemble_region_in(region, header, mode)? else {
+    let Some(ra) = assemble_region_in_with(region, header, mode, ctx.flow_groups)? else {
         return Ok(RegionCalls::default());
     };
     let tied = ra

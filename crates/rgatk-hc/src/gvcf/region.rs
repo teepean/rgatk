@@ -399,14 +399,22 @@ pub fn call_region_gvcf_in(
         // Not active, or no reads here: referenceModelForNoVariation(region, true) over no reads.
         return Ok(no_read_output(region, ploidy));
     }
-    // the header's flow-order read groups, for the region's finalisation, trimming and flanks
-    let groups = FlowOrderReadGroups::from_header(header);
+    // the header's flow-order read groups, for the region's finalisation, trimming and flanks:
+    // the run's, or built here once for the region
+    let built;
+    let groups = match ctx.flow_groups {
+        Some(groups) => groups,
+        None => {
+            built = FlowOrderReadGroups::from_header(header);
+            &built
+        }
+    };
     if !region.span.active {
         // Not active so nothing to do!
-        let reads = finalize_region_with(region, mode, &groups)?;
+        let reads = finalize_region_with(region, mode, groups)?;
         return reference_model_for_no_variation_in(region, reads, ploidy, mode);
     }
-    let Some(mut ra) = assemble_region_keeping_reads_with(region, header, mode, Some(&groups))?
+    let Some(mut ra) = assemble_region_keeping_reads_with(region, header, mode, Some(groups))?
     else {
         return Err(HcError::Internal(
             "an active region with reads was not assembled".to_owned(),
