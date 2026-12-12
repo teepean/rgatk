@@ -92,7 +92,8 @@ flow_weak.g.p1	flow_weak	flow/ref_flow.fa	bam	1	gatk-crash:Index 2 out of bounds
 # (normal mode) and a .p1 row (ploidy 1 with allele filtering: no region reaches it, so GATK runs).
 # fg_disq (T9) and fg_disq.g.nodyn; fg_calls (T10, T11, T14, deferred `*` region, phasing), its
 # VCF row (T14 compares it) and fg_calls.g.nofrd; fg_empty.g (T15) is fg_delqual over gvE, which
-# no read touches.
+# no read touches. fg_delins (R4 hazard 2 through realignment): reads realigned to a haplotype
+# whose 6-base replacement aligns as 6D6I, against its .normal twin.
 fg_delqual.g	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
 fg_delqual.g.normal	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
 fg_delqual.g.p1	fg_delqual	flow/ref_flow_gvcf.fa	bam	1	ok+note	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
@@ -108,3 +109,5 @@ fg_calls.g	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVC
 fg_calls.g.nofrd	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED --apply-frd false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
 fg_calls	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED
 fg_empty.g	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 -L gvE:1-600
+fg_delins.g	fg_delins	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_delins.g.normal	fg_delins	flow/ref_flow_gvcf.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60

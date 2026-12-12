@@ -404,7 +404,7 @@ fn ref_alt_pls(record: &str) -> Vec<i32> {
 #[test]
 fn flow_gvcf_goldens_answer_recon() {
     let cases = flow_gvcf_cases();
-    assert_eq!(cases.len(), 34, "GVCF rows of flow_cases.tsv");
+    assert_eq!(cases.len(), 36, "GVCF rows of flow_cases.tsv");
     let mut ran = 0;
     for case in &cases {
         let exit = flow_exit(&case.name);
@@ -495,7 +495,7 @@ fn flow_gvcf_goldens_answer_recon() {
             }
         }
     }
-    assert_eq!(ran, 32, "exit-0 GVCF rows");
+    assert_eq!(ran, 34, "exit-0 GVCF rows");
     assert_eq!(flow_gvcf_ok_cases().len(), ran, "flow_gvcf_ok_cases");
 
     // No active region in the inactive fixtures, in either mode or at ploidy 1 (the ploidy-1
@@ -545,16 +545,51 @@ fn flow_gvcf_goldens_answer_recon() {
         dp(&normal("T4.q200")) - 1,
         "T4: Q200 is a negative Java byte, skipped"
     );
-    // R4 §4.6 hazard 2 / T4 predicted the D-next-to-I reads reach the model. GATK's
-    // GoodCigarReadFilter (CigarUtils.isGood: no consecutive indels) drops them first: the oracle
-    // contradicts R4, and both loci equal normal mode's.
+    // R4 §4.6 hazard 2 in INPUT CIGARs is unreachable: GoodCigarReadFilter (CigarUtils.isGood:
+    // no consecutive indels) drops 1D2I and 2I1D input reads, so both loci equal normal mode's.
+    // The hazard stays reachable through realigned reads in variant spans (fg_delins below).
     for t in ["T4.di", "T4.id"] {
         assert_eq!(
             flow(t),
             normal(t),
-            "{t}: the oracle contradicts R4 (hazard 2): GoodCigarReadFilter drops 1D2I/2I1D reads"
+            "{t}: the input-CIGAR form of hazard 2 is filtered (GoodCigarReadFilter)"
         );
     }
+    // Hazard 2 through realignment (fg_delins): reads realigned to a haplotype whose 6-base
+    // replacement aligns as 6D6I (AlignmentUtils.createReadAlignedToRef builds the CIGAR with
+    // CigarBuilder, which puts the deletion before the insertion; GATK's -bamout shows 13 such
+    // reads) carry a deletion directly followed by an insertion. The first inserted base equals D3
+    // at Q40, so flow mode's deletion quality at D3 is 40 (offset + 1 is the first inserted base)
+    // where normal mode's is 30: the D3-D5 block's hom-var PL (the minimum over its sites) drops
+    // from 120 to 0. Any other offset (the base after the insertion, the last inserted base: both
+    // unlike D3) gives 30 and 120. Every other block of the two gVCFs is the same.
+    let flow_d3 = ref_record("fg_delins.g", "fg_delins", "T4.realigned");
+    let normal_d3 = ref_record("fg_delins.g.normal", "fg_delins", "T4.realigned");
+    assert_eq!(
+        sample_value(&normal_d3, "PL"),
+        "0,0,120",
+        "T4.realigned (normal)"
+    );
+    assert_eq!(
+        sample_value(&flow_d3, "PL"),
+        "0,0,0",
+        "T4.realigned: flow mode reads D3's deletion quality from the first inserted base"
+    );
+    let blocks = |case: &str| -> Vec<String> {
+        records(&flow_golden(case, "g.vcf"))
+            .into_iter()
+            .filter(|r| r.split('\t').nth(4) == Some("<NON_REF>"))
+            .map(str::to_string)
+            .collect()
+    };
+    let (fb, nb) = (blocks("fg_delins.g"), blocks("fg_delins.g.normal"));
+    assert_eq!(fb.len(), nb.len(), "fg_delins blocks");
+    let differing: Vec<_> = fb.iter().zip(&nb).filter(|(a, b)| a != b).collect();
+    assert_eq!(
+        differing,
+        [(&flow_d3, &normal_d3)],
+        "fg_delins: only the D3 block differs"
+    );
 
     // T5/T6 (fg_softclip): flow mode skips the reverted soft clips (os/oe, RCM:420-426). Normal
     // mode hard-clips single-end reads' clips (T5: the same DP, as R4 predicted; the plan's "below"
@@ -565,6 +600,14 @@ fn flow_gvcf_goldens_answer_recon() {
         dp(&flow("T5")),
         dp(&normal("T5")),
         "T5: clips absent from both DPs"
+    );
+    // Flow mode reverts the clips (os/oe) where normal mode hard-clips them: the reverted
+    // bases still count in the indel-informativeness test (R4 §4.1.2 (d)), so the block's GQ
+    // differs (75 against 69). A flow mode that hard-clipped would give normal mode's record.
+    assert_ne!(
+        flow("T5"),
+        normal("T5"),
+        "T5: reverted clips change the indel-informative count"
     );
     assert!(
         dp(&flow("T6")) < dp(&normal("T6")),
@@ -619,20 +662,49 @@ fn flow_gvcf_goldens_answer_recon() {
                     .is_some_and(|v| v.parse::<i32>().unwrap() > 0))),
         "T10: flow_weak.g"
     );
-    assert!(variant_record("fg_calls.g", "fg_calls", "T10").is_none());
     let (contig, pos) = gvcf_locus("fg_calls", "T10");
     let igv = String::from_utf8(flow_golden("fg_calls.g", "igv")).unwrap();
-    assert!(
-        igv.lines().any(|l| {
+    // the active region over the weak allele, 1-based
+    let (lo, hi) = igv
+        .lines()
+        .find_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            f.len() == 5
+            let active = f.len() == 5
                 && f[0] == contig
                 && f[3].starts_with("size=")
-                && f[4].parse::<f64>().is_ok_and(|v| v > 0.0)
-                && f[1].parse::<i32>().unwrap() < pos
-                && pos <= f[2].parse::<i32>().unwrap()
-        }),
-        "T10: no active region over fg_calls's weak allele"
+                && f[4].parse::<f64>().is_ok_and(|v| v > 0.0);
+            let (s, e): (i32, i32) = (f.get(1)?.parse().ok()?, f.get(2)?.parse().ok()?);
+            (active && s < pos && pos <= e).then_some((s + 1, e))
+        })
+        .expect("T10: no active region over fg_calls's weak allele");
+    // GATK's VCF-mode state (the same assembly and filtering) for that region: 2 haplotypes
+    // assembled, 1 left after allele filtering.
+    let state = String::from_utf8(flow_golden("fg_calls", "state")).unwrap();
+    let header = format!("{contig}:{lo}-{hi}\n");
+    let at = state
+        .find(&header)
+        .expect("T10: region not in fg_calls.state");
+    let block = &state[at + header.len()..];
+    let block = &block[..block.find(&format!("\n{contig}:")).unwrap_or(block.len())];
+    let assembled = block
+        .find("There were 2 haplotypes found. Here they are:")
+        .expect("T10: not 2 assembled haplotypes");
+    assert!(
+        block[assembled..]
+            .contains("There were 1 haplotypes found after subsetting by alleles. Here they are:"),
+        "T10: allele filtering did not remove the weak allele's haplotype"
+    );
+    let gvcf = flow_golden("fg_calls.g", "g.vcf");
+    let in_region: Vec<&str> = records(&gvcf)
+        .into_iter()
+        .filter(|r| {
+            let (c, s, _) = record_span(r);
+            c == contig && lo <= s && s <= hi && r.split('\t').nth(4) != Some("<NON_REF>")
+        })
+        .collect();
+    assert!(
+        in_region.is_empty(),
+        "T10: variant records in the filtered region: {in_region:?}"
     );
 
     // T11: a 0/0 variant record with a real alt keeps ASSEMBLED_HAPS (it has an ALT besides

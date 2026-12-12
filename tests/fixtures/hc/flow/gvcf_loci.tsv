@@ -21,3 +21,4 @@ fg_calls	d	gvB	999	het deletion of 3 bases at 1000 (anchor 999, next base equal 
 fg_calls	T11	gvB	1500	SNP on 6 reads at MQ 5: the allele survives filtering, FRD makes the genotype 0/0
 fg_calls	T14	gvB	2000	SNP on 8 reads all starting at 1930, both strands (FRD)
 fg_calls	T10	gvB	2499	1I in AAAA on 4 reads (anchor 2499), run ends tp -1 at Q5: a lone very weak allele that filtering removes
+fg_delins	T4.realigned	gvA	3283	D3 of the 6-base replacement at 3281 by TCCCCC (reads realigned 6D6I; I1 = D3, Q40); SNP at 3282 on the other haplotype; D3-D5 one block

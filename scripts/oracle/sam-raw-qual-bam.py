@@ -4,15 +4,17 @@
     python3 -I scripts/oracle/sam-raw-qual-bam.py in.sam out.bam
 
 SAM text cannot carry such a quality (htslib refuses the character), but BAM stores raw quality
-bytes, and `samtools view` prints them back as the byte quality + 33. The SAM is read as latin-1
-(one byte per character). Each QUAL byte above `~` is written as `~` to a temporary SAM, which
-`samtools view -u --no-PG` encodes; the uncompressed BAM's records (in the SAM's order) then get
-their original quality bytes back, and `bgzip` compresses it. `samtools view -h --no-PG out.bam`
-then reproduces in.sam byte for byte (checked here). Index it with `samtools index`.
+bytes, and `samtools view` prints them back as the byte quality + 33. The SAM is read as bytes.
+Each QUAL byte above `~` is replaced by `~` in a copy of the SAM text piped to `samtools view -u
+--no-PG`; the uncompressed BAM's records (in the SAM's order) then get their original quality bytes
+back, and `bgzip` compresses it into `out.bam.part`. It becomes out.bam only once `samtools view -h
+--no-PG` of it reproduces in.sam byte for byte, so a failed build leaves no out.bam. Index it with
+`samtools index`.
 
 Used by scripts/oracle/make-hc-flow-cases.sh for the flow GVCF fixture fg_delqual (a deletion whose
 next base has quality 200, a negative Java byte).
 """
+import os
 import struct
 import subprocess
 import sys
@@ -53,14 +55,16 @@ def main():
         raw[q:q + l_seq] = bytes(b - 33 for b in qual)
         p += 4 + block
     assert p == len(raw), "records left over"
-    with open(dst, "wb") as f:
+    part = dst + ".part"
+    with open(part, "wb") as f:
         f.write(subprocess.run(["bgzip", "-c"], input=bytes(raw), stdout=subprocess.PIPE,
                                check=True).stdout)
-    back = subprocess.run(["samtools", "view", "-h", "--no-PG", dst], stdout=subprocess.PIPE,
+    back = subprocess.run(["samtools", "view", "-h", "--no-PG", part], stdout=subprocess.PIPE,
                           check=True).stdout
     with open(src, "rb") as f:
         if back != f.read():
-            raise SystemExit(f"{dst} does not decode to {src}")
+            raise SystemExit(f"{part} does not decode to {src}")
+    os.replace(part, dst)
 
 
 if __name__ == "__main__":

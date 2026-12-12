@@ -56,13 +56,17 @@ after it). Their loci are listed in gvcf_loci.tsv (fixture, T key, contig, pos, 
   Some loci sit between "barriers" (one Q40 mismatch in a base-layer read, GQ 30-59 in both
   modes), so that the GVCF block over the locus spans exactly the positions between them.
   fg_delqual holds a Q200 base, which SAM text cannot carry: it is written as latin-1 and built
-  into a BAM by scripts/oracle/sam-raw-qual-bam.py. Its 1D2I and 2I1D reads (T4.di, T4.id) never
-  reach GATK's model: GoodCigarReadFilter drops a CIGAR with consecutive indels.
+  into a BAM by scripts/oracle/sam-raw-qual-bam.py. Its 1D2I and 2I1D input reads (T4.di, T4.id)
+  never reach GATK's model: GoodCigarReadFilter drops an input CIGAR with consecutive indels. R4's
+  hazard 2 stays reachable through realigned reads in variant spans: fg_delins.
 - fg_disq.sam (gvB): a het SNP and a het 1-base hmer deletion 30 bases apart (Read.tags' flow
   tags), and one read that dynamic read disqualification drops (T9).
 - fg_calls.sam (gvB, Read.tags' flow tags, tiled()'s soft clips): phased hets (e), a 3-base
   deletion with a SNP under it (d, a `*` allele), a 0/0 site with a real alt (a, T11), an FRD
   site (b, T14) and a lone very weak allele that allele filtering removes (c, T10).
+- fg_delins.sam (gvA, clean reads, an active region): a 6-base replacement whose reads GATK
+  realigns as 6D6I, the first inserted base equal to the third deleted one (hazard 2 through
+  realignment; see DELINS_FROM).
 """
 import hashlib
 import os
@@ -634,8 +638,9 @@ HMER = "GCAAAAAGT"
 # L - 70. GATK's inactive regions here are [300k+1, 300k+300], padded by 100: the Q200 reads
 # (3220-3370) lie inside both padded spans they meet, so no region hard-clips them (a clip copies
 # the qualities through setBaseQualities, which rejects a negative Java byte: "Base quality score
-# -56 is invalid", in every mode). GATK's GoodCigarReadFilter drops the T4.di and T4.id reads
-# (consecutive indels) before any pileup.
+# -56 is invalid", in every mode). GATK's GoodCigarReadFilter drops the T4.di and T4.id input reads
+# (consecutive indels) before any pileup; that input form of R4's hazard 2 is unreachable, but
+# realigned reads in variant spans still carry D next to I (fg_delins).
 DELQUAL = {
     "T1": (400, 398, HMER, [({400: [("D", 1)]}, 25)] * 2),
     "T2.q6": (800, 798, HMER, [({800: [("D", 1)]}, 6), ({800: [("D", 1)]}, 30)]),
@@ -947,6 +952,62 @@ def calls_reads(ref):
     return reads
 
 
+# fg_delins (gvA, an active region): R4 hazard 2 through realignment. Haplotype 1 replaces 6 reference
+# bases D1-D6 (see delins_site) with 6 unlike bases I1-I6, written as substitutions (input
+# 150M). GATK's haplotype-to-reference Smith-Waterman prefers a 6D6I to six mismatches, and
+# CigarBuilder writes the deletion before the insertion, so reads realigned to that haplotype
+# (AlignmentUtils.createReadAlignedToRef) carry "D directly followed by I". The first
+# inserted base equals D3: in flow mode the reference model reads the deletion's quality at D3
+# from it (offset + 1 is the first inserted base: Q40, the clean reads' quality), and 30 at the
+# other deleted bases and in normal mode. Neither the base after the insertion nor the last
+# inserted base equals D3, so another offset gives 30 too. Haplotype 0 has a SNP at D2: its call
+# ends the event's span in the gVCF, so D3-D5 get reference sites (a site inside a called event is
+# not written). They form one GQ-0 block whose PLs are the element-wise minimum over its sites:
+# with 30 at every site the hom-var PL is 120; Q40 at D3 brings it to about 0.
+DELINS_FROM = 2850
+DELINS_LEN = 6
+
+
+def delins_site(a):
+    """(pos, inserted bases): the first position from DELINS_FROM whose D3 is unique among D1-D6
+    and unlike the bases before and after them, D1 unlike the base before and D6 unlike both (no
+    shifted or left-aligned alignment), with a letter w in none of these. The inserted bases are D3 then
+    w five times: apart from I1 = D3, no inserted base matches a deleted or flanking one, so the
+    6D6I costs less than any alignment with matches (aligning I1 to D3 instead costs 27 more under
+    GATK's haplotype Smith-Waterman scores 200/-150/-260/-11)."""
+    p = DELINS_FROM
+    while True:
+        d = a[p - 1:p - 1 + DELINS_LEN]
+        before, after = a[p - 2], a[p - 1 + DELINS_LEN]
+        w = [c for c in "ACGT" if c not in d and c not in (before, after)]
+        if (d.count(d[2]) == 1 and d[2] not in (before, after) and d[0] != before
+                and d[-1] not in (before, after) and w):
+            return p, d[2] + w[0] * (DELINS_LEN - 1)
+        p += 1
+
+
+def delins_reads(ref):
+    a = ref["gvA"]
+    pos, ins = delins_site(a)
+    hap0 = {pos + 1: ("X", alt_of(a[pos]))}
+    # as input, six substitutions (150M: GoodCigarReadFilter drops an input D next to an I)
+    hap1 = {pos + k: ("X", ins[k]) for k in range(DELINS_LEN)}
+    haps = (Hap(a, hap0), Hap(a, hap1))
+    # tiled()'s layer, except that a read whose start falls in the deletion starts after it
+    reads = []
+    for n, start in enumerate(range(1, GV_LEN["gvA"] - READ_LEN + 2, GV_STEP)):
+        hap = haps[n % 2]
+        while start not in hap.index:
+            start += 1
+        toks = hap.take(start, READ_LEN)
+        if toks is None:
+            break
+        p0, ops, seq = render(toks)
+        r = gv_clean(Read(f"di{n:05d}", 16 if (n // 2) % 2 else 0, "gvA", p0, cigar_of(ops), seq))
+        reads.append(r)
+    return reads
+
+
 def gv_write_sam(name, m5, reads):
     """latin-1, so that a quality above 93 is one byte (SAM text cannot hold it: see
     scripts/oracle/sam-raw-qual-bam.py)."""
@@ -961,9 +1022,10 @@ def gv_write_sam(name, m5, reads):
             out.write(r.line() + "\n")
 
 
-def gvcf_loci():
+def gvcf_loci(ref):
     """gvcf_loci.tsv: fixture, T (key), contig, pos, note."""
     rows = []
+    dpos, dins = delins_site(ref["gvA"])
     notes = {
         "T1": "1D left-aligned in GCAAAAAGT, next base Q25 (2 reads)",
         "T2.q6": "1D left-aligned in GCAAAAAGT, next base Q6 (1 read) and Q30 (1 read)",
@@ -1008,6 +1070,12 @@ def gvcf_loci():
          f"1I in AAAA on {CALLS_WEAK_READS} reads (anchor {CALLS_WEAK - 1}), run ends tp -1 at Q5: "
          "a lone very weak allele that filtering removes"),
     ]
+    rows += [
+        ("fg_delins", "T4.realigned", "gvA", dpos + 2,
+         f"D3 of the {DELINS_LEN}-base replacement at {dpos} by {dins} (reads realigned "
+         f"{DELINS_LEN}D{DELINS_LEN}I; I1 = D3, Q40); SNP at {dpos + 1} on the other haplotype; "
+         f"D3-D5 one block"),
+    ]
     with open(os.path.join(FIX, "gvcf_loci.tsv"), "w") as out:
         out.write("# The loci of the GVCF fixtures (scripts/oracle/make-hc-flow-fixtures.py):\n")
         out.write("# fixture\tT\tcontig\tpos\tnote\n")
@@ -1022,7 +1090,8 @@ def gvcf_fixtures():
     gv_write_sam("fg_lowmq_tails.sam", m5, lowmq_tails_reads(ref))
     gv_write_sam("fg_disq.sam", m5, disq_reads(ref))
     gv_write_sam("fg_calls.sam", m5, calls_reads(ref))
-    gvcf_loci()
+    gv_write_sam("fg_delins.sam", m5, delins_reads(ref))
+    gvcf_loci(ref)
 
 
 def main():

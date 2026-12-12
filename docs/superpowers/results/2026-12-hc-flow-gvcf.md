@@ -8,12 +8,21 @@ bed), and a 1 Mb spot of the Ultima chr20 BAM. Aggregate numbers only.
 
 R4 is `docs/superpowers/research/2026-12-11-flow-mode/4-gvcf-flow.md`. The synthetic fixtures
 of §4.8 were run through GATK; `flow_gvcf_goldens_answer_recon` (`crates/rgatk-hc/tests/
-flow_golden.rs`) asserts GATK's answers. Three of them differ from R4 or the plan:
+flow_golden.rs`) asserts GATK's answers. Three of them refine or differ from R4 or the plan:
 
-- **T4 / hazard 2 (§4.6): reads with a deletion next to an insertion never reach the model.**
-  R4 asked that `1D2I` and `2I1D` reads index the deletion's next base as Java does. GATK's
-  default `GoodCigarReadFilter` (`CigarUtils.isGood`: no consecutive indels) drops such reads
-  before any pileup (4 reads in `fg_delqual`), in both modes. Both loci equal normal mode's.
+- **T4 / hazard 2 (§4.6): the input-CIGAR form is unreachable; the hazard is live through
+  realignment.**
+  - R4 asked that a deletion next to an insertion index its next base as Java does. GATK's
+    default `GoodCigarReadFilter` (`CigarUtils.isGood`: no consecutive indels) drops *input* reads
+    whose CIGAR has one: the 4 `1D2I`/`2I1D` reads of `fg_delqual`. Both loci equal normal mode's.
+  - Reads in a variant span reach the reference model realigned to their best haplotype
+    (`AlignmentUtils.createReadAlignedToRef`). CigarBuilder writes a deletion before an adjacent
+    insertion, so realigned reads can carry `D` directly followed by `I`.
+  - `fg_delins` covers this. Its haplotype's 6-base replacement aligns as 6D6I; GATK's `-bamout`
+    holds 13 reads realigned `76M6D6I…`. The first inserted base equals the third deleted base.
+  - In flow mode its deletion quality there is that base's (Q40), not 30. The D3-D5 block's
+    hom-var PL is 0 in flow mode and 120 in normal mode, and every other block is identical.
+    Hazard 2 is live in GATK and covered.
 - **T14 (§4.3, surprise 7): the GVCF REF/ALT PLs at the FRD site equal VCF mode's.** R4
   predicted that FRD with `<NON_REF>` as a foreign allele makes them differ. At the biallelic
   FRD site the gVCF's first three PLs are the VCF's, and differ only from `--apply-frd false`.
@@ -22,8 +31,9 @@ flow_golden.rs`) asserts GATK's answers. Three of them differ from R4 or the pla
 - **T5 (plan Step 4): the flow DP equals normal mode's at single-end soft clips.** The plan
   expected it below. R4 predicted equal, and GATK agrees: normal mode hard-clips single-end
   reads' clips (no well-defined fragment), and flow mode reverts them and skips them by
-  `os`/`oe`. Both leave them out of DP. T6 (paired reads, reverted in both modes) gives the
-  lower flow DP.
+  `os`/`oe`. Both leave them out of DP. The records still differ (GQ 75 against 69), since
+  the reverted bases count in flow mode's indel-informativeness test. T6 (paired reads, reverted
+  in both modes) gives the lower flow DP.
 
 Every other T case answered as R4 predicted. T12 (ploidy 1 with allele filtering) crashes as in
 VCF mode.
@@ -57,15 +67,16 @@ VCF mode.
   - `fg_softclip`: T5, T6;
   - `fg_lowmq_tails`: T7, T8;
   - `fg_disq`: T9;
-  - `fg_calls`: T10, T11, T14, a `*` region and phasing.
+  - `fg_calls`: T10, T11, T14, a `*` region and phasing;
+  - `fg_delins`: hazard 2 through realignment.
 
   The existing fixture files are byte-identical.
-- **Rows:** `flow_cases.tsv` has 34 GVCF rows and one new VCF row (`fg_calls`).
-  - 32 GVCF rows exit 0. That includes the three `fg_*.g.p1` rows: no region reaches allele
+- **Rows:** `flow_cases.tsv` has 36 GVCF rows and one new VCF row (`fg_calls`).
+  - 34 GVCF rows exit 0. That includes the three `fg_*.g.p1` rows: no region reaches allele
     filtering, so their expect is `ok+note`.
   - The two `.g.p1` rows on `flow_basic` and `flow_weak` exit 3 with
     `Index 2 out of bounds for length 2`.
-- **GenotypeGVCFs:** all 32 derived `flow.*` cases (`make-ggvcf-cases.sh`) exit 0.
+- **GenotypeGVCFs:** all 34 derived `flow.*` cases (`make-ggvcf-cases.sh`) exit 0.
 - **Spelling:** `flow_gvcf_dont_use_soft_clips` (`--dont-use-soft-clipped-bases true` with
   flow GVCF) exits 3 in GATK. rgatk keeps refusing it with exit 2.
 - **Fixture notes:**
