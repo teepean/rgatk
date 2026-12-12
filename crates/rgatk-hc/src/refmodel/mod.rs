@@ -1,12 +1,14 @@
-// Ported from GATK 4.6.2.0 ReferenceConfidenceModel.java (calculateRefConfidence, makeReferenceConfidenceVariantContext, doIndelRefConfCalc, addGenotypeData, getGLwithWorstGQ, getIndelPLs, initializeIndelPLCache), RefVsAnyResult.java, AssemblyBasedCallerUtils.java (getPileupsOverReference), GATKVariantContextUtils.java (getOverlappingVariantContext, calculateGQFromPLs) and QualityUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java (the model's flags), ReferenceConfidenceModel.java (calculateRefConfidence, makeReferenceConfidenceVariantContext, doIndelRefConfCalc, addGenotypeData, getGLwithWorstGQ, getIndelPLs, initializeIndelPLCache), RefVsAnyResult.java, AssemblyBasedCallerUtils.java (getPileupsOverReference), GATKVariantContextUtils.java (getOverlappingVariantContext, calculateGQFromPLs) and QualityUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // GQ log10 and the PL conversion port htsjdk 4.2.0 GenotypeLikelihoods.java (MIT) through
 // `calling` and `gatk_math`.
-//! HaplotypeCaller's reference-confidence model in normal (non-flow) mode with default arguments:
+//! HaplotypeCaller's reference-confidence model with default arguments:
 //! `ReferenceConfidenceModel.calculateRefConfidence` (ReferenceConfidenceModel.java:207-264) over
 //! one section (an inactive region, a flank, or a variant span), with no priors.
 //!
-//! The model is built as HaplotypeCallerEngine.java:312-317 builds it: indel size 10, deletion
-//! quality 30, soft-clipped bases used, not flow-based.
+//! The model is built as HaplotypeCallerEngine.java:310-317 builds it: indel size 10, deletion
+//! quality 30, and the [`RefModelFlags`] of the mode: in normal mode soft-clipped bases used and
+//! not flow-based; under `--flow-mode ADVANCED` flow-based and soft-clipped bases not used
+//! (`--override-fragment-softclip-check true`). The base-quality threshold stays 6 in both.
 
 mod indel_informative;
 
@@ -14,8 +16,9 @@ use std::sync::{Arc, OnceLock};
 
 use rgatk_java::jmath;
 
-use crate::activity::calc_genotype_likelihoods_of_ref_vs_any;
+use crate::activity::calc_genotype_likelihoods_of_ref_vs_any_in;
 use crate::calling::gq_log10_from_likelihoods;
+use crate::flow::EngineMode;
 use crate::gatk_math::{
     approximate_log10_sum_log10, pls_from_log10, qual_to_error_prob_log10, qual_to_prob_log10,
 };
@@ -38,6 +41,39 @@ const INDEL_ERROR_RATE: f64 = -4.5;
 const IDX_HOM_REF: usize = 0;
 /// The largest ploidy a [`RefSite`] holds (3 PLs).
 const MAX_PLOIDY: usize = 2;
+
+/// The `ReferenceConfidenceModel` constructor's `flowBasedModel` and `useSoftClippedBases`
+/// (HaplotypeCallerEngine.java:310-317): the two fields that change what
+/// `calcGenotypeLikelihoodsOfRefVsAny` counts (ReferenceConfidenceModel.java:416-426, 463-471).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefModelFlags {
+    /// `flowBasedModel`: the likelihood engine is `FlowBased`.
+    pub flow_based_model: bool,
+    /// `useSoftClippedBases`: `!--override-fragment-softclip-check`.
+    pub use_soft_clipped_bases: bool,
+}
+
+impl RefModelFlags {
+    /// Normal mode: soft-clipped bases used, not flow-based.
+    pub const NORMAL: RefModelFlags = RefModelFlags {
+        flow_based_model: false,
+        use_soft_clipped_bases: true,
+    };
+    /// `--flow-mode ADVANCED`: the `FlowBased` engine and `--override-fragment-softclip-check
+    /// true`, both from the mode (rgatk accepts neither option at another value under it).
+    pub const FLOW: RefModelFlags = RefModelFlags {
+        flow_based_model: true,
+        use_soft_clipped_bases: false,
+    };
+
+    /// The flags of a run in `mode`.
+    pub fn of(mode: &EngineMode) -> RefModelFlags {
+        match mode {
+            EngineMode::Normal => RefModelFlags::NORMAL,
+            EngineMode::Flow(_) => RefModelFlags::FLOW,
+        }
+    }
+}
 
 /// One section of a region for the model: `span` (1-based, inclusive) is where records are made,
 /// `padded_span` what `ref_bases` covers (`refHaplotype`, the padded span's reference), and
@@ -140,12 +176,30 @@ fn overlapping_call<C: AsRef<VariantContext>>(
 ///
 /// Errors: a reference that is not the padded span's length (GATK's `validateArg`), a ploidy other
 /// than 1 or 2 (rgatk's [`RefSite`] holds at most 3 PLs), a malformed read (`MalformedRead`).
+///
+/// This is the normal-mode model, [`ref_confidence_items_in`] with [`RefModelFlags::NORMAL`].
 pub fn ref_confidence_items(
     section: &RefSection<'_>,
     calls: &[VariantContext],
     ploidy: usize,
 ) -> Result<Vec<RefModelItem>, HcError> {
-    ref_confidence_items_of(section, calls, ploidy)
+    ref_confidence_items_in(section, calls, ploidy, RefModelFlags::NORMAL)
+}
+
+/// [`ref_confidence_items`] with the model's `flags`: each site's SNP likelihoods are
+/// [`calc_genotype_likelihoods_of_ref_vs_any_in`] at that position with `flags` (under
+/// [`RefModelFlags::FLOW`]: the flow deletion quality and skip, and the `os`/`oe` skip). The
+/// indel-informativeness count is the same in both (it has no flow branch and no skips).
+///
+/// Errors, besides [`ref_confidence_items`]'s: under `FLOW`, an element past the quality skip
+/// whose read lacks `os`, or (when `os` does not skip it) `oe` (GATK's `GATKException`).
+pub fn ref_confidence_items_in(
+    section: &RefSection<'_>,
+    calls: &[VariantContext],
+    ploidy: usize,
+    flags: RefModelFlags,
+) -> Result<Vec<RefModelItem>, HcError> {
+    ref_confidence_items_of_in(section, calls, ploidy, flags)
 }
 
 /// [`ref_confidence_items`] over anything holding the calls (the region stage's finished calls,
@@ -154,6 +208,16 @@ pub(crate) fn ref_confidence_items_of<C: AsRef<VariantContext>>(
     section: &RefSection<'_>,
     calls: &[C],
     ploidy: usize,
+) -> Result<Vec<RefModelItem>, HcError> {
+    ref_confidence_items_of_in(section, calls, ploidy, RefModelFlags::NORMAL)
+}
+
+/// [`ref_confidence_items_in`] over anything holding the calls.
+pub(crate) fn ref_confidence_items_of_in<C: AsRef<VariantContext>>(
+    section: &RefSection<'_>,
+    calls: &[C],
+    ploidy: usize,
+    flags: RefModelFlags,
 ) -> Result<Vec<RefModelItem>, HcError> {
     if !(1..=MAX_PLOIDY).contains(&ploidy) {
         return Err(HcError::Usage(format!(
@@ -197,7 +261,7 @@ pub(crate) fn ref_confidence_items_of<C: AsRef<VariantContext>>(
         // makeReferenceConfidenceVariantContext (ReferenceConfidenceModel.java:268-299).
         let ref_offset = offset + global_ref_offset;
         let ref_base = ref_bases[ref_offset];
-        let hom_ref_calc = calc_genotype_likelihoods_of_ref_vs_any(
+        let hom_ref_calc = calc_genotype_likelihoods_of_ref_vs_any_in(
             ploidy,
             &pileup.elements,
             &reads,
@@ -205,7 +269,9 @@ pub(crate) fn ref_confidence_items_of<C: AsRef<VariantContext>>(
             BASE_QUAL_THRESHOLD,
             None,
             true,
-        );
+            flags,
+            pos,
+        )?;
         // doIndelRefConfCalc (ReferenceConfidenceModel.java:301-317).
         let snp_gls = hom_ref_calc.genotype_likelihoods_capped_by_hom_ref();
         let n_indel_informative_reads = calc_n_reads_with_no_plausible_indels(

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, ReferenceConfidenceModel.java, RefVsAnyResult.java, AlignmentUtils.java, GenotypingEngine.java and ActivityProfileState.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, ReferenceConfidenceModel.java, SAMRecordToGATKReadAdapter.java (getAttributeAsInteger), GATKException.java (ReadAttributeTypeMismatch), RefVsAnyResult.java, AlignmentUtils.java, GenotypingEngine.java and ActivityProfileState.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The PL round trip ports htsjdk 4.2.0 (MIT) GenotypeBuilder.java and GenotypeLikelihoods.java
 // through `gatk_math`.
 //! `HaplotypeCallerEngine.isActive` (HaplotypeCallerEngine.java:661-725) for one sample in normal
@@ -6,21 +6,27 @@
 //!
 //! The per-locus likelihoods are `ReferenceConfidenceModel.calcGenotypeLikelihoodsOfRefVsAny`
 //! (ReferenceConfidenceModel.java:399-435, 473-510) with `readsWereRealigned = false` and the
-//! non-flow model. They are stored as PLs in a `Genotype` and read back
+//! non-flow model (with `readsWereRealigned = false` the flow model counts the same elements:
+//! deletions keep quality 30, which `-mbq` never reaches, and there is no `os`/`oe` skip). They
+//! are stored as PLs in a `Genotype` and read back
 //! (`GenotypeBuilder.PL(double[])`, `getLikelihoods().getAsVector()`), so the activity
 //! probability is computed from integer PLs, by
 //! `GenotypingEngine.calculateSingleSampleRefVsAnyActiveStateProfileValue`.
 
 use std::borrow::Borrow;
 
+use noodles::sam::alignment::record::data::field::Tag;
+use noodles::sam::alignment::record_buf::data::field::Value;
 use rgatk_java::jmath;
 
+use crate::finalize::{ORIGINAL_SOFTCLIP_END_TAG, ORIGINAL_SOFTCLIP_START_TAG};
 use crate::gatk_math::{
     approximate_log10_sum_log10, biallelic_non_ref_posterior, gls_from_pls, log10_count,
     log10_one_third, pls_from_log10, qual_to_error_prob_log10, qual_to_prob_log10, RunningAverage,
 };
 use crate::pileup::PileupElement;
-use crate::{CigarOp, HcRead};
+use crate::refmodel::RefModelFlags;
+use crate::{CigarOp, HcError, HcRead};
 
 /// `HaplotypeCallerEngine.MINIMUM_PUTATIVE_PLOIDY_FOR_ACTIVE_REGION_DISCOVERY`.
 const MINIMUM_PUTATIVE_PLOIDY_FOR_ACTIVE_REGION_DISCOVERY: usize = 2;
@@ -120,17 +126,116 @@ impl RefVsAnyResult {
 }
 
 /// `ReferenceConfidenceModel.calcGenotypeLikelihoodsOfRefVsAny(ploidy, pileup, refBase, mbq,
-/// hqSoftClips, readsWereRealigned)` with the non-flow model and `useSoftClippedBases = true`
-/// (ReferenceConfidenceModel.java:399-435, 473-510): the log10 likelihoods of 0..=ploidy alt
-/// copies, summed per element in pileup order, and the ref/non-ref depths. `reads` is what the
-/// elements' `read` indexes.
+/// hqSoftClips, readsWereRealigned)` of the normal-mode model:
+/// [`calc_genotype_likelihoods_of_ref_vs_any_in`] with [`RefModelFlags::NORMAL`], which cannot
+/// fail (it reads no read attribute, and no read for a deletion).
 ///
 /// An element is skipped when it is not a deletion and its quality, as a Java signed byte, is at
 /// most `mbq` (so qualities 128-255 are always skipped); deletions count at quality 30.
-/// `reads_were_realigned` picks the alt test: `isAltAfterAssembly` (the reference model) or
+pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
+    ploidy: usize,
+    pileup: &[PileupElement],
+    reads: &[R],
+    ref_base: u8,
+    mbq: u8,
+    hq_soft_clips: Option<&mut RunningAverage>,
+    reads_were_realigned: bool,
+) -> RefVsAnyResult {
+    calc_genotype_likelihoods_of_ref_vs_any_in(
+        ploidy,
+        pileup,
+        reads,
+        ref_base,
+        mbq,
+        hq_soft_clips,
+        reads_were_realigned,
+        RefModelFlags::NORMAL,
+        0,
+    )
+    .expect("the normal-mode model reads no read attribute or neighbouring base")
+}
+
+/// `getOriginalSoftStart`/`getOriginalSoftEnd` (ReferenceConfidenceModel.java:438-452): the read's
+/// `tag` (`os` or `oe`) as `getAttributeAsInteger` reads it (an integer, or text `Integer.parseInt`
+/// takes), else GATK's error. `which` is "start" or "end".
+fn original_soft_clip(read: &HcRead, tag: Tag, which: &str) -> Result<i32, HcError> {
+    let mismatch = || {
+        HcError::Gvcf(format!(
+            "Attribute {} not of (or convertible to) type integer",
+            String::from_utf8_lossy(tag.as_ref())
+        ))
+    };
+    match read.data.get(&tag) {
+        None => Err(HcError::Gvcf(format!(
+            "Attempt to read soft clip {which} that was not saved"
+        ))),
+        Some(Value::String(s)) => std::str::from_utf8(s.as_ref())
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+            .ok_or_else(mismatch),
+        Some(v) => v
+            .as_int()
+            .and_then(|i| i32::try_from(i).ok())
+            .ok_or_else(mismatch),
+    }
+}
+
+/// `getDeletionQuality(p, refBase, notInIsActive)` (ReferenceConfidenceModel.java:463-471): under
+/// the flow model after assembly, the quality of the read base after the deletion (`offset + 1`:
+/// the first base after it, or the first inserted base when an insertion follows) when that base
+/// equals `ref_base` byte for byte (a left-aligned hmer deletion); otherwise 30.
+/// The read is looked up only then: the normal model never reads it.
+fn deletion_quality<R: Borrow<HcRead>>(
+    p: &PileupElement,
+    reads: &[R],
+    ref_base: u8,
+    not_in_is_active: bool,
+    flags: RefModelFlags,
+) -> Result<i8, HcError> {
+    if flags.flow_based_model && not_in_is_active {
+        let read = reads[p.read].borrow();
+        let next = p.offset + 1;
+        let base = *read
+            .bases
+            .get(next)
+            .ok_or_else(|| out_of_bounds(next, read.bases.len()))?;
+        if base == ref_base {
+            let q = *read
+                .quals
+                .get(next)
+                .ok_or_else(|| out_of_bounds(next, read.quals.len()))?;
+            return Ok(q as i8);
+        }
+    }
+    Ok(REF_MODEL_DELETION_QUALITY)
+}
+
+/// Java's `ArrayIndexOutOfBoundsException` message (a read without bases or qualities).
+fn out_of_bounds(index: usize, len: usize) -> HcError {
+    HcError::Gvcf(format!("Index {index} out of bounds for length {len}"))
+}
+
+/// `ReferenceConfidenceModel.calcGenotypeLikelihoodsOfRefVsAny(ploidy, pileup, refBase, mbq,
+/// hqSoftClips, readsWereRealigned)` of a model built with `flags`
+/// (ReferenceConfidenceModel.java:399-435, 438-510): the log10 likelihoods of 0..=ploidy alt
+/// copies, summed per element in pileup order, and the ref/non-ref depths. `reads` is what the
+/// elements' `read` indexes, and `locus` the pileup's position (1-based).
+///
+/// Per element, in GATK's order:
+/// - its quality is the base's, or for a deletion `getDeletionQuality`: 30, except under the flow
+///   model with `reads_were_realigned` (the reference model), where the next read base's quality is
+///   taken when that base equals `ref_base`;
+/// - it is skipped when that quality, as a Java signed byte, is at most `mbq` (so qualities
+///   128-255 always are) and it is not a deletion, or the model is flow-based;
+/// - without soft-clipped bases (the flow model) and with `reads_were_realigned`, it is skipped
+///   when `locus` is before its read's `os` or, `os` not skipping it, after its `oe`; a missing
+///   tag is GATK's error.
+///
+/// `reads_were_realigned` also picks the alt test: `isAltAfterAssembly` (the reference model) or
 /// `isAltBeforeAssembly` (`isActive`). Alt elements next to a soft clip add their read's
 /// high-quality soft-clip count to `hq_soft_clips` when it is given.
-pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
+#[allow(clippy::too_many_arguments)]
+pub fn calc_genotype_likelihoods_of_ref_vs_any_in<R: Borrow<HcRead>>(
     ploidy: usize,
     pileup: &[PileupElement],
     reads: &[R],
@@ -138,7 +243,9 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
     mbq: u8,
     mut hq_soft_clips: Option<&mut RunningAverage>,
     reads_were_realigned: bool,
-) -> RefVsAnyResult {
+    flags: RefModelFlags,
+    locus: i32,
+) -> Result<RefVsAnyResult, HcError> {
     let likelihood_count = ploidy + 1;
     let log10_ploidy = log10_count(ploidy);
     let log10_one_third = log10_one_third();
@@ -151,12 +258,21 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
     let mut read_count: i32 = 0;
     for p in pileup {
         let qual: i8 = if p.is_deletion {
-            REF_MODEL_DELETION_QUALITY
+            deletion_quality(p, reads, ref_base, reads_were_realigned, flags)?
         } else {
             p.qual as i8
         };
-        if qual <= min_base_qual && !p.is_deletion {
+        if qual <= min_base_qual && (flags.flow_based_model || !p.is_deletion) {
             continue;
+        }
+        if !flags.use_soft_clipped_bases && reads_were_realigned {
+            // Skip bases that were originally soft-clipped (ReferenceConfidenceModel.java:420-426).
+            let read = reads[p.read].borrow();
+            if original_soft_clip(read, ORIGINAL_SOFTCLIP_START_TAG, "start")? > locus
+                || original_soft_clip(read, ORIGINAL_SOFTCLIP_END_TAG, "end")? < locus
+            {
+                continue;
+            }
         }
         read_count += 1;
         // applyPileupElementRefVsNonRefLikelihoodAndCount (ReferenceConfidenceModel.java:473-500).
@@ -208,7 +324,7 @@ pub fn calc_genotype_likelihoods_of_ref_vs_any<R: Borrow<HcRead>>(
     for gl in &mut result.genotype_likelihoods {
         *gl -= denominator;
     }
-    result
+    Ok(result)
 }
 
 /// `HaplotypeCallerEngine.isActive` for one sample at `pos`: `pileup` is the locus pileup,

@@ -66,6 +66,10 @@
 // reads and on reads of tests/fixtures/hc/flow/flow_legacy_*.sam; the format is described at the
 // section.
 //
+// Section "refmodel" (plan 3c-2 Task 2) -> crates/rgatk-hc/tests/data/flow_refmodel.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_refmodel.rs): ReferenceConfidenceModel.calculateRefConfidence with
+// the normal and the flow flags; the format is described at the section.
+//
 // FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
@@ -2916,9 +2920,225 @@ void writeLegacy() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Section "refmodel" (plan 3c-2 Task 2): ReferenceConfidenceModel with the flow flags
+// ---------------------------------------------------------------------------------------------
+// The model is built as HaplotypeCallerEngine.java:310-317 builds it, once per flag pair:
+//   new ReferenceConfidenceModel(samples, FLOW_HDR, 10, 0, (byte) 30, useSoftClippedBases, flowBased)
+// at (useSoftClippedBases, flowBased) = (true, false) ("normal") and (false, true) ("flow"), and
+// run as referenceModelForNoVariation runs it (HaplotypeCallerEngine.java:1078-1104), minus
+// finalizeRegion and the read filters: region = new AssemblyRegion(span, padded, true, FLOW_HDR)
+// with the case's reads (in start order), refHaplotype = createReferenceHaplotype(region, padded
+// reference, padded), readLikelihoods = createDummyStratifiedReadMap, then
+// calculateRefConfidence(refHap, List.of(refHap), padded, region, readLikelihoods,
+// HomogeneousPloidyModel(ploidy), List.of()) at ploidy 1 and 2. Every run parses the reads afresh
+// (an exception leaves the indel-informativeness cache on them).
+//
+// The reads are SAM lines on contig 1 of RM_REF (rmLine), parsed by FLOW_PARSER. os/oe are set
+// explicitly, as finalizeRegion's revert would set them (Integer), unless the case says otherwise.
+// After parsing, the SEQ text is set back as the read's bases (htsjdk's SAMLineParser upper-cases
+// it; a BAM read cannot hold a lower-case base, so del_next_lower is unit-level only), and the
+// qualities listed in "ZQ:Z:<offset>:<qual>,..." are set (values above 93).
+//
+// -> crates/rgatk-hc/tests/data/flow_refmodel.tsv (Rust side: crates/rgatk-hc/tests/flow_refmodel.rs):
+//   header\t<SAM header line>                           FLOW_HEADER
+//   ref\t<bases>                                        contig 1 from position 1
+//   case\t<case>\t<span start>\t<span end>\t<padded start>\t<padded end>
+//   read\t<case>\t<SAM line>                            the case's reads, in order
+//   site\t<case>\t<normal|flow>\t<ploidy>\t<pos>\t<ref>\t<AD>\t<DP>\t<GQ>\t<PL>
+//                                                        one per returned VariantContext, in order
+//   exc\t<case>\t<normal|flow>\t<ploidy>\t<class>: <message>   calculateRefConfidence threw
+import htsjdk.variant.variantcontext.Genotype;
+import htsjdk.variant.variantcontext.VariantContext;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.ReferenceConfidenceModel;
+import org.broadinstitute.hellbender.utils.genotyper.SampleList;
+
+String RM_REF = "TGACGTCAAAAAGTCCAGAGTACGNATGCTTGCAGGCATCTGAC";
+
+// A read on RM_REF starting at `start`: its bases follow the reference along `cigar` (inserted
+// bases 'T'), then `sub` ("<offset>:<base>,...") replaces bases; its qualities are 30 except as
+// `q` says ("<offset>:<qual>,..." or "*:<qual>" for all), qualities above 93 going to ZQ. `tags`
+// null gives os:i:<start> and oe:i:<end>; otherwise `tags` (tab-separated, maybe "") is used.
+String rmLine(String name, int start, String cigar, String sub, String q, String tags) {
+    Cigar c = TextCigarCodec.decode(cigar);
+    StringBuilder b = new StringBuilder();
+    int pos = start;
+    for (CigarElement e : c.getCigarElements()) {
+        for (int i = 0; i < e.getLength(); i++) {
+            if (e.getOperator() == CigarOperator.I) b.append('T');
+            else if (e.getOperator().consumesReadBases()) { b.append(RM_REF.charAt(pos - 1)); pos++; }
+            else pos++;
+        }
+    }
+    int end = pos - 1;
+    char[] bases = b.toString().toCharArray();
+    if (!sub.isEmpty()) for (String s : sub.split(",")) { String[] p = s.split(":"); bases[Integer.parseInt(p[0])] = p[1].charAt(0); }
+    int[] quals = new int[bases.length];
+    Arrays.fill(quals, 30);
+    if (!q.isEmpty()) for (String s : q.split(",")) {
+        String[] p = s.split(":");
+        if (p[0].equals("*")) Arrays.fill(quals, Integer.parseInt(p[1]));
+        else quals[Integer.parseInt(p[0])] = Integer.parseInt(p[1]);
+    }
+    StringBuilder qs = new StringBuilder();
+    StringJoiner zq = new StringJoiner(",");
+    for (int i = 0; i < quals.length; i++) {
+        if (quals[i] > 93) { qs.append('~'); zq.add(i + ":" + quals[i]); }
+        else qs.append((char) (quals[i] + 33));
+    }
+    String t = tags == null ? "os:i:" + start + "\toe:i:" + end : tags;
+    String line = name + "\t0\t1\t" + start + "\t60\t" + cigar + "\t*\t0\t0\t" + new String(bases) + "\t" + qs + "\tRG:Z:rg1";
+    if (!t.isEmpty()) line += "\t" + t;
+    if (zq.length() > 0) line += "\tZQ:Z:" + zq;
+    return line;
+}
+
+GATKRead rmParse(String line) {
+    SAMRecord rec = FLOW_PARSER.parseLine(line);
+    rec.setReadBases(line.split("\t")[9].getBytes());
+    Object zq = rec.getAttribute("ZQ");
+    if (zq != null) {
+        byte[] q = rec.getBaseQualities().clone();
+        for (String e : ((String) zq).split(",")) {
+            String[] p = e.split(":");
+            q[Integer.parseInt(p[0])] = (byte) Integer.parseInt(p[1]);
+        }
+        rec.setBaseQualities(q);
+    }
+    return new SAMRecordToGATKReadAdapter(rec);
+}
+
+class RmCase {
+    String name; int[] span; int[] padded; List<String> reads = new ArrayList<>();
+    RmCase(String name, int s, int e, int ps, int pe) { this.name = name; span = new int[] {s, e}; padded = new int[] {ps, pe}; }
+    RmCase r(String n, int start, String cigar, String sub, String q, String tags) { reads.add(rmLine(n, start, cigar, sub, q, tags)); return this; }
+    RmCase r(String n, int start, String cigar, String sub, String q) { return r(n, start, cigar, sub, q, null); }
+}
+
+// RM_REF: C at 7, the A run 8-12, G at 13; C A G A G at 16-20; G N A at 24-26; G C T T at 28-31,
+// G C A G at 32-35.
+List<RmCase> rmCases() {
+    var cs = new ArrayList<RmCase>();
+    // A left-aligned 1D in the A run: the next read base (offset 6, position 9) is A = refBase.
+    for (String[] v : new String[][] {{"del_next_equal_q25", "25"}, {"del_q6", "6"}, {"del_q7", "7"}})
+        cs.add(new RmCase(v[0], 5, 15, 1, 20)
+            .r("ref1", 2, "16M", "", "").r("ref2", 2, "16M", "", "").r("ref3", 2, "16M", "", "")
+            .r("del1", 2, "6M1D9M", "", "6:" + v[1]).r("del2", 2, "6M1D9M", "", "6:" + v[1]));
+    // C at 29 deleted (next T), C A at 33-34 deleted (next G): 30.
+    cs.add(new RmCase("del_non_hmer", 27, 38, 22, 44)
+        .r("ref1", 26, "14M", "", "").r("ref2", 26, "14M", "", "")
+        .r("del1", 26, "3M1D10M", "", "3:20").r("del2", 26, "7M2D5M", "", "7:20"));
+    // The A run's last A deleted (next G): 30; one left-aligned read for contrast.
+    cs.add(new RmCase("del_right_aligned", 5, 15, 1, 20)
+        .r("ref1", 2, "16M", "", "").r("ref2", 2, "16M", "", "")
+        .r("right1", 2, "10M1D5M", "", "10:20").r("right2", 2, "10M1D5M", "", "10:20")
+        .r("left", 2, "6M1D9M", "", "6:20"));
+    // D then I: the next base is the first inserted base (offset 6).
+    cs.add(new RmCase("del_then_ins", 5, 15, 1, 20)
+        .r("ref1", 2, "16M", "", "").r("ref2", 2, "16M", "", "")
+        .r("di_equal", 2, "6M1D2I8M", "6:A,7:C", "6:15,7:40")
+        .r("di_differ", 2, "6M1D2I8M", "6:G,7:A", "6:15,7:40")
+        .r("di_low", 2, "6M1D2I8M", "6:A,7:A", "6:5,7:40")
+        .r("d2i_equal", 2, "6M2D1I7M", "6:A", "6:11"));
+    // I then D: the deletion's offset is the last inserted base; the next base follows the D.
+    cs.add(new RmCase("ins_then_del", 5, 15, 1, 20)
+        .r("ref1", 2, "16M", "", "").r("ref2", 2, "16M", "", "")
+        .r("id_equal", 2, "6M2I1D8M", "6:C,7:A", "6:40,7:40,8:12")
+        .r("id_differ", 2, "6M2I1D8M", "6:A,7:A,8:T", "6:40,7:40,8:12")
+        .r("id_low", 2, "6M1I1D9M", "6:A", "6:40,7:3"));
+    // Every deleted locus compares its own reference base with the same next read base.
+    cs.add(new RmCase("multi_base_del", 6, 22, 1, 26)
+        .r("ref1", 2, "22M", "", "").r("ref2", 2, "22M", "", "")
+        .r("del3", 2, "6M3D7M", "", "6:18").r("del4", 2, "6M4D5M", "", "6:8")
+        .r("del2", 12, "5M2D6M", "", "5:20"));
+    // Q200 is Java's -56: the flow deletion is skipped.
+    cs.add(new RmCase("del_next_q200", 5, 15, 1, 20)
+        .r("ref1", 2, "16M", "", "").r("ref2", 2, "16M", "", "")
+        .r("del1", 2, "6M1D9M", "", "6:200").r("del2", 2, "6M1D9M", "", "6:200"));
+    // A lower-case next base never equals refBase.
+    cs.add(new RmCase("del_next_lower", 5, 15, 1, 20)
+        .r("ref1", 2, "16M", "", "").r("ref2", 2, "16M", "", "")
+        .r("lower", 2, "6M1D9M", "6:a", "6:25").r("upper", 2, "6M1D9M", "", "6:25"));
+    // N as the next base: unequal to A, equal to the reference's N at 25.
+    cs.add(new RmCase("del_next_n", 5, 30, 1, 34)
+        .r("ref1", 2, "30M", "", "").r("ref2", 2, "30M", "", "")
+        .r("n_vs_a", 2, "6M1D9M", "6:N", "6:25")
+        .r("n_vs_n", 20, "5M1D7M", "5:N", "5:22").r("a_vs_n", 20, "5M1D7M", "", "5:22"));
+    // Tails of quality 2..9: 7-9 counted, <= 6 skipped, whatever the model's flags.
+    cs.add(new RmCase("tails_q2_9", 2, 17, 1, 20)
+        .r("head", 2, "16M", "", "0:2,1:3,2:4,3:5,4:6,5:7,6:8,7:9")
+        .r("tail", 2, "16M", "", "8:9,9:8,10:7,11:6,12:5,13:4,14:3,15:2")
+        .r("head_alt", 2, "16M", "0:A,1:T,2:G,3:A,4:T,5:A,6:G,7:C", "0:2,1:3,2:4,3:5,4:6,5:7,6:8,7:9")
+        .r("plain", 2, "16M", "", ""));
+    // os/oe inside the read (reverted soft clips, mismatching): flow skips the loci outside.
+    cs.add(new RmCase("os_inside", 2, 17, 1, 20)
+        .r("clipped", 2, "16M", "0:A,1:A,2:T,13:A,14:A,15:T", "", "os:i:5\toe:i:14")
+        .r("plain", 2, "16M", "", "")
+        .r("wide", 2, "16M", "", "", "os:i:1\toe:i:20"));
+    // The loci os-1, os, oe, oe+1 (5, 6, 12, 13), all mismatching in "edges"; a deletion at os-1.
+    cs.add(new RmCase("os_boundaries", 5, 13, 1, 20)
+        .r("edges", 2, "16M", "3:A,4:A,10:C,11:C", "", "os:i:6\toe:i:12")
+        .r("plain", 2, "16M", "", "")
+        .r("del_at_os_minus_1", 2, "3M1D12M", "", "", "os:i:6\toe:i:17"));
+    // No os: flow throws at the first element past the quality skip.
+    cs.add(new RmCase("os_missing", 5, 15, 1, 20)
+        .r("plain", 2, "16M", "", "").r("untagged", 2, "16M", "", "", ""));
+    // No os, but every element skipped on quality first (a base, and a deletion in flow).
+    cs.add(new RmCase("os_missing_qual_skip", 5, 15, 1, 20)
+        .r("plain", 2, "16M", "", "").r("low", 2, "16M", "", "*:2", "")
+        .r("low_del", 2, "6M1D9M", "", "*:2", ""));
+    // os past every locus of the read: the os skip comes first, so the missing oe is never read.
+    cs.add(new RmCase("oe_missing_after_start_skip", 2, 17, 1, 20)
+        .r("plain", 2, "16M", "", "").r("os_only", 2, "10M", "", "", "os:i:30"));
+    // os at 5 with no oe: loci 2-4 skip on os, locus 5 reads oe and throws.
+    cs.add(new RmCase("oe_missing", 2, 17, 1, 20)
+        .r("plain", 2, "16M", "", "").r("os_only", 2, "10M", "", "", "os:i:5"));
+    return cs;
+}
+
+String rmJoin(int[] v) { return rdInts(v); }
+
+void writeRefmodel() throws Exception {
+    var out = new ArrayList<String>();
+    for (String h : FLOW_HEADER) out.add("header\t" + h);
+    out.add("ref\t" + RM_REF);
+    SampleList samples = new IndexedSampleList("S");
+    for (RmCase c : rmCases()) {
+        out.add("case\t" + c.name + "\t" + c.span[0] + "\t" + c.span[1] + "\t" + c.padded[0] + "\t" + c.padded[1]);
+        for (String l : c.reads) out.add("read\t" + c.name + "\t" + l);
+        var spanIv = new SimpleInterval("1", c.span[0], c.span[1]);
+        var paddedIv = new SimpleInterval("1", c.padded[0], c.padded[1]);
+        byte[] refBases = RM_REF.substring(c.padded[0] - 1, c.padded[1]).getBytes();
+        for (boolean flow : new boolean[] {false, true}) {
+            var model = new ReferenceConfidenceModel(samples, FLOW_HDR, 10, 0, (byte) 30, !flow, flow);
+            for (int ploidy = 1; ploidy <= 2; ploidy++) {
+                String run = c.name + "\t" + (flow ? "flow" : "normal") + "\t" + ploidy;
+                var region = new AssemblyRegion(spanIv, paddedIv, true, FLOW_HDR);
+                for (String l : c.reads) region.add(rmParse(l));
+                Haplotype refHap = ReferenceConfidenceModel.createReferenceHaplotype(region, refBases, paddedIv);
+                var lk = AssemblyBasedCallerUtils.createDummyStratifiedReadMap(refHap, samples, FLOW_HDR, region);
+                List<VariantContext> vcs;
+                try {
+                    vcs = model.calculateRefConfidence(refHap, List.of(refHap), paddedIv, region, lk, new HomogeneousPloidyModel(samples, ploidy), List.of());
+                } catch (RuntimeException e) {
+                    out.add("exc\t" + run + "\t" + e.getClass().getName() + ": " + e.getMessage());
+                    continue;
+                }
+                for (VariantContext vc : vcs) {
+                    Genotype g = vc.getGenotype(0);
+                    out.add("site\t" + run + "\t" + vc.getStart() + "\t" + vc.getReference().getBaseString() + "\t"
+                            + rmJoin(g.getAD()) + "\t" + g.getDP() + "\t" + g.getGQ() + "\t" + rmJoin(g.getPL()));
+                }
+            }
+        }
+    }
+    Files.write(Paths.get(OUT_DIR + "flow_refmodel.tsv"), out);
+    System.out.println("flow_refmodel.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
-// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter, frd, legacy) runs only
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter, frd, legacy, refmodel) runs only
 // those sections; unset, every section runs.
 String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
 Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
@@ -2933,4 +3153,5 @@ if (runs("uncollapse")) writeUncollapse();
 if (runs("filter")) writeFilter();
 if (runs("frd")) writeFrd();
 if (runs("legacy")) writeLegacy();
+if (runs("refmodel")) writeRefmodel();
 /exit
