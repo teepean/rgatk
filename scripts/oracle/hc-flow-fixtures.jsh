@@ -45,6 +45,10 @@
 // crates/rgatk-hc/tests/flow_read.rs): FlowBasedKeyCodec, FlowBasedRead's tp path and
 // FlowBasedHaplotype; the format is described at the section.
 //
+// Section "engine" (plan 3c-1b) -> crates/rgatk-hc/tests/data/flow_likelihood.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_likelihood.rs): FlowBasedAlignmentLikelihoodEngine's scores,
+// disqualification thresholds and matrices; the format is described at the section.
+//
 // FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
@@ -909,10 +913,479 @@ void writeReads() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// engine: FlowBasedAlignmentLikelihoodEngine (plan 3c-1b Task 2)
+// ---------------------------------------------------------------------------------------------
+// The engine of --flow-mode ADVANCED: new FlowBasedAlignmentLikelihoodEngine(fbargs, -4.5, 0.02,
+// dynamic, 10.0), fbargs a FlowBasedAlignmentArgumentCollection with the mode's
+// flowLikelihoodParallelThreads 2 and flowLikelihoodOptimizedComp true (the rest GATK's defaults).
+//
+// -> crates/rgatk-hc/tests/data/flow_likelihood.tsv (Rust side: crates/rgatk-hc/tests/flow_likelihood.rs):
+//   Scores, over section "reads"' reads (rdCases, FLOW_HEADER, order TGCA) that GATK can build,
+//   each with haplotypes on contig 1 around its alignment (the reference under it with 8 random
+//   bases each side: as is, a SNP, a 2-base deletion 3 bases into the read, a 2-base insertion,
+//   one more base in a homopolymer, a 260-base C insertion; and the inner one, 6 bases in at
+//   each end):
+//     shap\t<read>\t<hap>\t<bases>\t<start>\t<end>\t<cigar>
+//     score\t<read>\t<mc>\t<trim>\t<hap>\t<bits|ERR>
+//       new FlowBasedRead(rec, "TGCA", mc, fbargs), applyAlignment(), then
+//       applyBaseClipping(max(0, trim.start - getStart()), max(0, getEnd() - trim.end), true) (a
+//       row with hap "-" and ERR when that throws), then
+//       haplotypeReadMatching(new FlowBasedHaplotype(hap, "TGCA"), read).
+//   Disqualification thresholds of a read of <len> A bases with the qualities given ("-": none):
+//     thr\t<len>\t<quals hex|->\t<static>\t<static capped>\t<dynamic>\t<dynamic on>\t<dynamic off>
+//       log10MinTrueLikelihood(0.02, false), (0.02, true),
+//       ReadLikelihoodCalculationEngine.calculateLog10DynamicReadQualThreshold(read, 10.0), and
+//       what filterPoorlyModeledEvidence applies: daynamicLog10MinLiklihoodModel(10.0,
+//       log10MinTrueLikelihood(0.02, false)) with dynamic disqualification, else
+//       log10MinTrueLikelihood(0.02, true).
+//   Regions, against ENG_HEADER:
+//     eheader\t<SAM header line>
+//     eregion\t<region>
+//     ehap\t<region>\t<bases>\t<isRef>\t<start>\t<end>\t<cigar>   the haplotype list, in order
+//     eread\t<region>\t<SAM line>                                  the reads, in order
+//     ematrix\t<region>\t<dynamic>\t<kept|ERR ...>\t<filtered>\t<rows>
+//       computeReadLikelihoods(haps, ENG_HDR, samples [S], {S: reads}, true) on a new engine and
+//       freshly parsed reads: the kept read names (','-joined, in order), the filtered ones, and
+//       per haplotype its likelihoods over the kept reads (raw bits ','-joined, rows ';'-joined).
+// ERR <class>: <message> marks a call that throws.
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.FlowBasedAlignmentLikelihoodEngine;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.FlowBasedAlignmentArgumentCollection;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.ReadLikelihoodCalculationEngine;
+import org.broadinstitute.hellbender.utils.genotyper.AlleleLikelihoods;
+import org.broadinstitute.hellbender.utils.genotyper.LikelihoodMatrix;
+
+String[] ENG_HEADER = {
+    "@HD\tVN:1.6\tSO:coordinate",
+    "@SQ\tSN:1\tLN:1000000",
+    "@RG\tID:fe12\tSM:S\tPL:ULTIMA\tFO:TGCATGCA",
+    "@RG\tID:fe20\tSM:S\tPL:ULTIMA\tFO:TGCA\tmc:20",
+    "@RG\tID:feil\tSM:S\tPL:ILLUMINA\tFO:TGCA",
+    "@RG\tID:feshort\tSM:S\tPL:ULTIMA\tFO:TGC",
+};
+SAMFileHeader ENG_HDR = new SAMTextHeaderCodec().decode(
+        BufferedLineReader.fromString(String.join("\n", ENG_HEADER) + "\n"), null);
+SAMLineParser ENG_PARSER = new SAMLineParser(new DefaultSAMRecordFactory(), ValidationStringency.SILENT, ENG_HDR, null, null);
+
+FlowBasedAlignmentArgumentCollection engArgs() {
+    var a = new FlowBasedAlignmentArgumentCollection();
+    a.flowLikelihoodParallelThreads = 2;
+    a.flowLikelihoodOptimizedComp = true;
+    return a;
+}
+
+FlowBasedAlignmentLikelihoodEngine engEngine(boolean dynamic) {
+    return new FlowBasedAlignmentLikelihoodEngine(engArgs(), -4.5, 0.02, dynamic, 10.0);
+}
+
+// A haplotype's bases, the reference position of each base (-1 inserted) and its CIGAR.
+class EngHap { String bases; int[] refPos; String cigar; }
+
+// The CIGAR of positions [from, to) of refPos: M, I for -1, D for a jump; with clipEnds the -1s
+// before the first and after the last aligned base are S.
+String engCigar(int[] rp, int from, int to, boolean clipEnds) {
+    var ops = new ArrayList<Character>();
+    var lens = new ArrayList<Integer>();
+    int first = -1, last = -1;
+    for (int i = from; i < to; i++) if (rp[i] >= 0) { if (first < 0) first = i; last = i; }
+    int prev = -1;
+    for (int i = from; i < to; i++) {
+        char op;
+        int n = 1;
+        if (rp[i] < 0) op = clipEnds && (first < 0 || i < first || i > last) ? 'S' : 'I';
+        else {
+            if (prev >= 0 && rp[i] > prev + 1) {
+                int k = ops.size() - 1;
+                if (k >= 0 && ops.get(k) == 'D') lens.set(k, lens.get(k) + rp[i] - prev - 1);
+                else { ops.add('D'); lens.add(rp[i] - prev - 1); }
+            }
+            op = 'M';
+            prev = rp[i];
+        }
+        int k = ops.size() - 1;
+        if (k >= 0 && ops.get(k) == op) lens.set(k, lens.get(k) + n);
+        else { ops.add(op); lens.add(n); }
+    }
+    StringBuilder sb = new StringBuilder();
+    for (int k = 0; k < ops.size(); k++) sb.append(lens.get(k)).append(ops.get(k));
+    return sb.toString();
+}
+
+// ref (at refStart) with one event at offset pos: none, snp, del (len bases), ins (the bases ins).
+EngHap engHap(String ref, int refStart, String kind, int pos, int len, String ins) {
+    StringBuilder b = new StringBuilder();
+    var rp = new ArrayList<Integer>();
+    switch (kind) {
+        case "none": case "snp":
+            b.append(ref);
+            for (int i = 0; i < ref.length(); i++) rp.add(refStart + i);
+            if (kind.equals("snp")) b.setCharAt(pos, "ACGT".charAt(("ACGT".indexOf(ref.charAt(pos)) + 2 + 4) % 4));
+            break;
+        case "del":
+            for (int i = 0; i < ref.length(); i++) if (i < pos || i >= pos + len) { b.append(ref.charAt(i)); rp.add(refStart + i); }
+            break;
+        case "ins":
+            for (int i = 0; i < ref.length(); i++) {
+                if (i == pos) for (int k = 0; k < ins.length(); k++) { b.append(ins.charAt(k)); rp.add(-1); }
+                b.append(ref.charAt(i));
+                rp.add(refStart + i);
+            }
+            break;
+        default: throw new IllegalArgumentException(kind);
+    }
+    var h = new EngHap();
+    h.bases = b.toString();
+    h.refPos = rp.stream().mapToInt(Integer::intValue).toArray();
+    h.cigar = engCigar(h.refPos, 0, h.refPos.length, false);
+    return h;
+}
+
+Haplotype engHaplotype(String bases, boolean isRef, int start, int end, String cigar) {
+    Haplotype h = new Haplotype(bases.getBytes(), isRef);
+    h.setGenomeLocation(new SimpleInterval("1", start, end));
+    h.setCigar(TextCigarCodec.decode(cigar));
+    return h;
+}
+
+// The reference under a read's alignment: its aligned bases, a random base for each D/N base.
+String engRefOf(SAMRecord rec, FlowGen g) {
+    StringBuilder sb = new StringBuilder();
+    byte[] b = rec.getReadBases();
+    int p = 0;
+    for (CigarElement e : rec.getCigar()) {
+        CigarOperator op = e.getOperator();
+        if (op == CigarOperator.H || op == CigarOperator.P) continue;
+        if (op == CigarOperator.S || op == CigarOperator.I) { p += e.getLength(); continue; }
+        if (op == CigarOperator.D || op == CigarOperator.N) { for (int i = 0; i < e.getLength(); i++) sb.append("ACGT".charAt(g.nextInt(4))); continue; }
+        for (int i = 0; i < e.getLength(); i++) sb.append((char) b[p++]);
+    }
+    return sb.toString();
+}
+
+String engErr(Throwable e) { return "ERR " + e.getClass().getName() + ": " + e.getMessage(); }
+
+void engScores(List<String> out) {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0xE5C0);
+    var eng = engEngine(true);
+    for (String[] c : rdCases()) {
+        SAMRecord rec = FLOW_PARSER.parseLine(c[1]);
+        if (rec.getReadUnmappedFlag()) continue;
+        try { rdRead(c[1], 12); } catch (RuntimeException e) { continue; }
+        String core = engRefOf(rec, g);
+        int s = rec.getAlignmentStart(), e = rec.getAlignmentEnd();
+        String ref = rdBases(g, 8, (char) 0) + core + rdBases(g, 8, (char) 0);
+        int start = s - 8, end = e + 8, mid = 8 + core.length() / 2;
+        var names = new ArrayList<String>();
+        var haps = new ArrayList<Haplotype>();
+        java.util.function.BiConsumer<String, EngHap> add = (n, h) -> {
+            names.add(n);
+            haps.add(engHaplotype(h.bases, n.equals("exact"), start, end, h.cigar));
+        };
+        add.accept("exact", engHap(ref, start, "none", 0, 0, null));
+        add.accept("snp", engHap(ref, start, "snp", mid, 0, null));
+        add.accept("del", engHap(ref, start, "del", 8 + 3, 2, null));
+        add.accept("ins", engHap(ref, start, "ins", mid, 0, "GT"));
+        add.accept("hmer", engHap(ref, start, "ins", mid, 0, String.valueOf(ref.charAt(mid))));
+        add.accept("hmer260", engHap(ref, start, "ins", mid, 0, "C".repeat(260)));
+        if (core.length() >= 24) {
+            String inner = core.substring(6, core.length() - 6);
+            EngHap h = engHap(inner, s + 6, "none", 0, 0, null);
+            names.add("inner");
+            haps.add(engHaplotype(h.bases, false, s + 6, e - 6, h.cigar));
+        }
+        for (int j = 0; j < haps.size(); j++) {
+            Haplotype h = haps.get(j);
+            out.add("shap\t" + c[0] + "\t" + names.get(j) + "\t" + new String(h.getBases()) + "\t" + h.getStart() + "\t"
+                + h.getEnd() + "\t" + TextCigarCodec.encode(h.getCigar()));
+        }
+        var fhs = new ArrayList<FlowBasedHaplotype>();
+        for (Haplotype h : haps) fhs.add(new FlowBasedHaplotype(h, "TGCA"));
+        for (int mc : RD_MCS) {
+            for (int t = 0; t < haps.size(); t++) {
+                if (t != 0 && !names.get(t).equals("inner")) continue;
+                Haplotype trim = haps.get(t);
+                FlowBasedRead r = rdRead(c[1], mc);
+                r.applyAlignment();
+                try {
+                    r.applyBaseClipping(Math.max(0, trim.getStart() - r.getStart()), Math.max(0, r.getEnd() - trim.getEnd()), true);
+                } catch (RuntimeException x) {
+                    out.add("score\t" + c[0] + "\t" + mc + "\t" + names.get(t) + "\t-\t" + engErr(x));
+                    continue;
+                }
+                for (int j = 0; j < haps.size(); j++) {
+                    String v;
+                    try { v = hex(eng.haplotypeReadMatching(fhs.get(j), r)); } catch (RuntimeException x) { v = engErr(x); }
+                    out.add("score\t" + c[0] + "\t" + mc + "\t" + names.get(t) + "\t" + names.get(j) + "\t" + v);
+                }
+            }
+        }
+    }
+}
+
+void engThresholds(List<String> out) {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0x7E51);
+    var dynOn = ReadLikelihoodCalculationEngine.daynamicLog10MinLiklihoodModel(10.0, engEngine(true).log10MinTrueLikelihood(0.02, false));
+    var eng = engEngine(false);
+    var cases = new ArrayList<Object[]>();
+    for (int n : new int[] {1, 2, 9, 10, 49, 50, 51, 99, 100, 101, 149, 150, 151, 250, 999, 1000, 1001, 2500}) {
+        byte[] q = new byte[n];
+        Arrays.fill(q, (byte) 30);
+        cases.add(new Object[] {n, q});
+    }
+    for (int v : new int[] {0, 1, 2, 3, 39, 40, 41, 60, 93, 127, 128, 200, 254, 255}) {
+        byte[] q = new byte[100];
+        Arrays.fill(q, (byte) v);
+        cases.add(new Object[] {100, q});
+    }
+    for (int k = 0; k < 12; k++) {
+        int n = 20 + g.nextInt(280);
+        byte[] q = new byte[n];
+        for (int i = 0; i < n; i++) q[i] = (byte) (k % 3 == 0 ? g.nextInt(13) : k % 3 == 1 ? g.nextInt(61) : 15 + g.nextInt(26));
+        cases.add(new Object[] {n, q});
+    }
+    cases.add(new Object[] {50, new byte[0]});
+    for (Object[] c : cases) {
+        int n = (Integer) c[0];
+        byte[] q = (byte[]) c[1];
+        byte[] bases = new byte[n];
+        Arrays.fill(bases, (byte) 'A');
+        SAMRecord rec = new SAMRecord(ENG_HDR);
+        rec.setReadName("thr");
+        rec.setReferenceIndex(0);
+        rec.setAlignmentStart(10000);
+        rec.setCigarString(n + "M");
+        rec.setReadBases(bases);
+        rec.setBaseQualities(q.length == 0 ? SAMRecord.NULL_QUALS : q);
+        GATKRead read = new SAMRecordToGATKReadAdapter(rec);
+        out.add("thr\t" + n + "\t" + (q.length == 0 ? "-" : hexBytes(q)) + "\t"
+            + hex(eng.log10MinTrueLikelihood(0.02, false).applyAsDouble(read)) + "\t"
+            + hex(eng.log10MinTrueLikelihood(0.02, true).applyAsDouble(read)) + "\t"
+            + hex(ReadLikelihoodCalculationEngine.calculateLog10DynamicReadQualThreshold(read, 10.0)) + "\t"
+            + hex(dynOn.applyAsDouble(read)) + "\t"
+            + hex(eng.log10MinTrueLikelihood(0.02, true).applyAsDouble(read)));
+    }
+}
+
+// A region: its haplotypes (all over the window [refStart, refStart + len(w) - 1], the first the
+// reference) and their copies with 30 flanking bases each side, which the reads are cut from.
+class EngRegion {
+    String name;
+    String rg;
+    List<Haplotype> haps = new ArrayList<>();
+    List<EngHap> ext = new ArrayList<>();
+    List<String> reads = new ArrayList<>();
+}
+
+// events: {kind, pos, len, ins} per haplotype (offsets into w); fl/fr the flanks (null: random).
+EngRegion engRegion(String name, String rg, int refStart, String w, String fl, String fr, String[][] events, FlowGen g) {
+    var r = new EngRegion();
+    r.name = name;
+    r.rg = rg;
+    if (fl == null) fl = rdBases(g, 30, (char) 0);
+    if (fr == null) fr = rdBases(g, 30, (char) 0);
+    String ext = fl + w + fr;
+    for (String[] ev : events) {
+        EngHap e = engHap(ext, refStart - 30, ev[0], Integer.parseInt(ev[1]) + 30, Integer.parseInt(ev[2]), ev[3]);
+        r.ext.add(e);
+        String bases = e.bases.substring(30, e.bases.length() - 30);
+        r.haps.add(engHaplotype(bases, ev[0].equals("none"), refStart, refStart + w.length() - 1,
+            engCigar(e.refPos, 30, e.refPos.length - 30, false)));
+    }
+    return r;
+}
+
+// A read of positions [o, o + len) of extended haplotype j: `subs` substitutions, the first `hard`
+// bases hard clipped, the next `soft` and the last `softEnd` soft clipped; qualities hi (20-40),
+// low (2-12) or mix; tp c (random -2..2 on 30% of the bases), C (unsigned, zeros) or null (none).
+void engRead(EngRegion r, String name, int flag, int j, int o, int len, int subs, int hard, int soft, int softEnd,
+             String quals, String tp, FlowGen g) {
+    EngHap eh = r.ext.get(j);
+    int from = o + hard, to = o + len;
+    int[] rp = Arrays.copyOfRange(eh.refPos, from, to);
+    for (int i = 0; i < soft && i < rp.length; i++) rp[i] = -1;
+    for (int i = 0; i < softEnd && i < rp.length; i++) rp[rp.length - 1 - i] = -1;
+    String cig = engCigar(rp, 0, rp.length, true);
+    int start = -1;
+    for (int x : rp) if (x >= 0) { start = x; break; }
+    if (start < 0) throw new IllegalStateException("no aligned base: " + name);
+    if (hard > 0) cig = hard + "H" + cig;
+    StringBuilder b = new StringBuilder(eh.bases.substring(from, to));
+    for (int i = 0; i < subs; i++) {
+        int p = g.nextInt(b.length());
+        b.setCharAt(p, "ACGT".charAt(("ACGT".indexOf(b.charAt(p)) + 1 + g.nextInt(3) + 4) % 4));
+    }
+    int n = to - from;
+    StringBuilder q = new StringBuilder();
+    for (int i = 0; i < n; i++) {
+        int v = quals.equals("hi") ? 20 + g.nextInt(21) : quals.equals("low") ? 2 + g.nextInt(11)
+            : g.nextInt(10) < 3 ? 2 + g.nextInt(7) : 20 + g.nextInt(21);
+        q.append((char) (v + 33));
+    }
+    var f = new ArrayList<String>(List.of(name, Integer.toString(flag), "1", Integer.toString(start), "60", cig, "*", "0", "0",
+        b.toString(), q.toString()));
+    if ("c".equals(tp)) f.add(rdBc("tp", rdTp(g, n, 30, new int[] {-2, -1, 1, 2})));
+    else if ("C".equals(tp)) f.add("tp:B:C," + rdInts(new int[n]));
+    f.add("RG:Z:" + r.rg);
+    r.reads.add(String.join("\t", f));
+}
+
+// `count` random reads of 30 to maxLen bases from random haplotypes (drawn again when inside an
+// insertion).
+void engRandomReads(EngRegion r, String prefix, int count, int maxLen, String quals, int maxSubs, FlowGen g) {
+    for (int i = 0; i < count; i++) {
+        int j, o, len;
+        boolean aligned;
+        do {
+            j = g.nextInt(r.ext.size());
+            int extLen = r.ext.get(j).bases.length();
+            len = 30 + g.nextInt(Math.min(maxLen, extLen) - 29);
+            o = g.nextInt(extLen - len + 1);
+            aligned = false;
+            for (int k = o; k < o + len; k++) if (r.ext.get(j).refPos[k] >= 0) aligned = true;
+        } while (!aligned);
+        engRead(r, prefix + i, g.nextInt(2) == 0 ? 0 : 16, j, o, len, g.nextInt(maxSubs + 1), 0, 0, 0, quals, "c", g);
+    }
+}
+
+List<EngRegion> engRegions() {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0xE6E1);
+    var rs = new ArrayList<EngRegion>();
+    String[] none = {"none", "0", "0", null};
+    {   // basic, mc 12: a SNP, a deletion, an insertion, one more base in a homopolymer
+        String w = rdBases(g, 120, 'T');
+        var r = engRegion("basic12", "fe12", 10001, w, null, null, new String[][] {
+            none, {"snp", "40", "0", null}, {"del", "55", "2", null}, {"ins", "30", "0", "GT"},
+            {"ins", "80", "0", String.valueOf(w.charAt(80))}}, g);
+        engRandomReads(r, "b", 16, 110, "mix", 2, g);
+        engRead(r, "noisy", 0, 0, 40, 90, 9, 0, 0, 0, "low", "c", g);
+        engRead(r, "short", 16, 1, 24, 14, 0, 0, 0, 0, "hi", "c", g);     // 8 bases left after trimming: invalid
+        engRead(r, "soft", 0, 2, 35, 80, 1, 0, 4, 3, "hi", "c", g);
+        engRead(r, "hard", 16, 3, 32, 85, 0, 5, 0, 0, "hi", "c", g);
+        engRead(r, "outside", 0, 0, 0, 30, 0, 0, 0, 0, "hi", "c", g);     // in the left flank only
+        rs.add(r);
+    }
+    {   // a 25-base poly-A at mc 20: 24 and 26 bases, and a SNP
+        String w = rdBases(g, 40, 'C') + "A".repeat(25) + rdBases(g, 45, 'G');
+        var r = engRegion("hmer20", "fe20", 20001, w, null, null, new String[][] {
+            none, {"del", "40", "1", null}, {"ins", "40", "0", "A"}, {"snp", "90", "0", null}}, g);
+        engRandomReads(r, "a", 14, 120, "hi", 1, g);
+        engRead(r, "polylow", 16, 1, 50, 70, 3, 0, 0, 0, "low", "c", g);
+        rs.add(r);
+    }
+    {   // a 260-base C insertion and a 3-base deletion near the window start
+        String w = rdBases(g, 100, 'A');
+        var r = engRegion("hmer260", "fe12", 30001, w, null, null, new String[][] {
+            none, {"ins", "50", "0", "C".repeat(260)}, {"del", "4", "3", null}}, g);
+        engRandomReads(r, "c", 12, 110, "mix", 1, g);
+        engRead(r, "delstart", 0, 2, 26, 60, 0, 0, 0, 0, "hi", "c", g);
+        rs.add(r);
+    }
+    {   // low qualities and mismatches: the dynamic threshold differs from the static one
+        String w = rdBases(g, 100, 'G');
+        var r = engRegion("dynamic", "fe12", 40001, w, null, null, new String[][] {none, {"snp", "50", "0", null}}, g);
+        engRandomReads(r, "lo", 8, 110, "low", 6, g);
+        engRandomReads(r, "hi", 6, 110, "hi", 3, g);
+        rs.add(r);
+    }
+    // The window ends in a 40-base poly-T (20 bases in, 20 out); mc 12.
+    String wt = rdBases(g, 60, 'C') + "T".repeat(20);
+    String frt = "T".repeat(20) + rdBases(g, 10, 'G');
+    String[][] snpOnly = {none, {"snp", "30", "0", null}};
+    {   // a read 18 bases past the window end: trimToHaplotype's "Weird read clip"
+        var r = engRegion("weird_clip", "fe12", 50001, wt, null, frt, snpOnly, g);
+        engRead(r, "w0", 0, 0, 30, 50, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "w1", 0, 1, 50, 78, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "w2", 16, 0, 35, 40, 0, 0, 0, 0, "hi", "c", g);
+        rs.add(r);
+    }
+    {   // the first read without tp: getReadGroupInfo's "read must be flow based"
+        var r = engRegion("no_tp_first", "fe12", 60001, rdBases(g, 80, 'T'), null, null, snpOnly, g);
+        engRead(r, "n0", 0, 0, 30, 50, 0, 0, 0, 0, "hi", null, g);
+        engRead(r, "n1", 0, 1, 35, 50, 0, 0, 0, 0, "hi", "c", g);
+        rs.add(r);
+    }
+    {   // a trim error at read 1, no tp at read 4, unsigned tp at read 5: the constructor's error
+        var r = engRegion("later_errors", "fe12", 70001, wt, null, frt, snpOnly, g);
+        engRead(r, "l0", 0, 0, 30, 50, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "l1", 0, 1, 50, 78, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "l2", 16, 0, 35, 40, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "l3", 0, 1, 31, 45, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "l4", 16, 0, 33, 45, 0, 0, 0, 0, "hi", null, g);
+        engRead(r, "l5", 0, 0, 34, 45, 0, 0, 0, 0, "hi", "C", g);
+        rs.add(r);
+    }
+    {   // a trim error at read 1 and unsigned tp at read 3
+        var r = engRegion("trim_then_unsigned", "fe12", 80001, wt, null, frt, snpOnly, g);
+        engRead(r, "u0", 0, 0, 30, 50, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "u1", 0, 1, 50, 78, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "u2", 16, 0, 35, 40, 0, 0, 0, 0, "hi", "c", g);
+        engRead(r, "u3", 0, 0, 34, 45, 0, 0, 0, 0, "hi", "C", g);
+        rs.add(r);
+    }
+    {   // PL ILLUMINA: no flow order
+        var r = engRegion("illumina", "feil", 90001, rdBases(g, 80, 'T'), null, null, snpOnly, g);
+        engRead(r, "i0", 0, 0, 30, 50, 0, 0, 0, 0, "hi", "c", g);
+        rs.add(r);
+    }
+    {   // FO TGC: shorter than the cycle
+        var r = engRegion("fo_short", "feshort", 100001, rdBases(g, 80, 'T'), null, null, snpOnly, g);
+        engRead(r, "s0", 0, 0, 30, 50, 0, 0, 0, 0, "hi", "c", g);
+        rs.add(r);
+    }
+    {   // no reads: the flow order of the first read group with one
+        rs.add(engRegion("no_reads", "fe12", 110001, rdBases(g, 60, 'T'), null, null, snpOnly, g));
+    }
+    return rs;
+}
+
+void engMatrices(List<String> out) {
+    for (String h : ENG_HEADER) out.add("eheader\t" + h);
+    for (EngRegion r : engRegions()) {
+        out.add("eregion\t" + r.name);
+        for (Haplotype h : r.haps)
+            out.add("ehap\t" + r.name + "\t" + new String(h.getBases()) + "\t" + h.isReference() + "\t" + h.getStart() + "\t"
+                + h.getEnd() + "\t" + TextCigarCodec.encode(h.getCigar()));
+        for (String l : r.reads) out.add("eread\t" + r.name + "\t" + l);
+        for (boolean dynamic : new boolean[] {true, false}) {
+            var reads = new ArrayList<GATKRead>();
+            for (String l : r.reads) reads.add(new SAMRecordToGATKReadAdapter(ENG_PARSER.parseLine(l)));
+            String row;
+            try {
+                AlleleLikelihoods<GATKRead, Haplotype> res = engEngine(dynamic).computeReadLikelihoods(
+                    r.haps, ENG_HDR, new IndexedSampleList("S"), Map.of("S", reads), true);
+                var kept = new ArrayList<String>();
+                for (GATKRead x : res.sampleEvidence(0)) kept.add(x.getName());
+                var filtered = new ArrayList<String>();
+                for (GATKRead x : res.filteredSampleEvidence(0)) filtered.add(x.getName());
+                LikelihoodMatrix<GATKRead, Haplotype> m = res.sampleMatrix(0);
+                var rows = new ArrayList<String>();
+                for (int a = 0; a < m.numberOfAlleles(); a++) {
+                    var cells = new ArrayList<String>();
+                    for (int e = 0; e < m.evidenceCount(); e++) cells.add(hex(m.get(a, e)));
+                    rows.add(String.join(",", cells));
+                }
+                row = String.join(",", kept) + "\t" + String.join(",", filtered) + "\t" + String.join(";", rows);
+            } catch (RuntimeException x) {
+                row = engErr(x) + "\t\t";
+            }
+            out.add("ematrix\t" + r.name + "\t" + dynamic + "\t" + row);
+        }
+    }
+}
+
+void writeEngine() throws Exception {
+    var out = new ArrayList<String>();
+    engScores(out);
+    engThresholds(out);
+    engMatrices(out);
+    Files.write(Paths.get(OUT_DIR + "flow_likelihood.tsv"), out);
+    System.out.println("flow_likelihood.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
-// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads) runs only those
-// sections; unset, every section runs.
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine) runs only
+// those sections; unset, every section runs.
 String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
 Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
 boolean runs(String section) { return SECTIONS == null || SECTIONS.contains(section); }
@@ -921,4 +1394,5 @@ if (runs("quality")) writeQuality();
 if (runs("clipping")) { writeClipping(); writeFinalizeFlow(); }
 if (runs("pruner")) writePruner();
 if (runs("reads")) writeReads();
+if (runs("engine")) writeEngine();
 /exit

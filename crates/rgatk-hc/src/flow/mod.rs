@@ -16,6 +16,7 @@
 pub mod collapse;
 pub mod haplotype;
 pub mod key;
+pub mod likelihood;
 pub mod read;
 pub mod read_group;
 

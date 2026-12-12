@@ -34,6 +34,7 @@ pub use crate::annotate::qual_by_depth::QdValue;
 use crate::calling::{calculate_genotypes, CallingMode};
 use crate::error::HcError;
 use crate::events::EventMap;
+use crate::flow::likelihood::compute_flow_read_likelihoods;
 use crate::flow::EngineMode;
 use crate::genotyping::{
     genotype_region_events_with_maps, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
@@ -218,10 +219,9 @@ pub fn call_region_with(
 
 /// [`call_region_with`] in `mode`. `Normal` is [`call_region_with`]. Under `Flow` the region is
 /// assembled and trimmed as flow mode does ([`assemble_region_in`]: its read-group errors are
-/// raised there), and then, once assembly is done, the region stage stops with
-/// `HcError::Internal("flow likelihoods: plan 3c-1b")`: the flow likelihoods and what follows
-/// are not ported, and nothing falls back to normal mode's. Only tests and the developer tool
-/// reach it (`rgatk HaplotypeCaller` refuses the mode).
+/// raised there), and genotyped with the flow likelihoods ([`genotype_trimmed_region_in`]);
+/// nothing falls back to normal mode's likelihoods. (Plan 3c-1b ports the flow steps after the
+/// likelihoods in later tasks; `rgatk HaplotypeCaller` refuses the mode until then.)
 pub fn call_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -236,10 +236,18 @@ pub fn call_region_in(
     if region_stage_is_empty(region) {
         return Ok(RegionCalls::default());
     }
-    match assemble_region_in(region, header, mode)? {
-        None => Ok(RegionCalls::default()),
-        Some(_) => Err(HcError::Internal("flow likelihoods: plan 3c-1b".to_owned())),
+    let Some(ra) = assemble_region_in(region, header, mode)? else {
+        return Ok(RegionCalls::default());
+    };
+    let Some(t) = ra.trimmed.as_ref() else {
+        return Ok(RegionCalls::default());
+    };
+    if !t.reaches_genotyping {
+        return Ok(RegionCalls::default());
     }
+    let GenotypedRegion { events, failed, .. } =
+        genotype_trimmed_region_in(region, header, &ra, t, ploidy, mode, ctx)?;
+    finish_genotyped_events(events, failed, ploidy, options)
 }
 
 /// [`finish_events`] for the events of [`genotype_trimmed_region`], then the error of the event
@@ -293,6 +301,46 @@ pub fn genotype_trimmed_region(
 ) -> Result<GenotypedRegion, HcError> {
     let likelihoods =
         compute_read_likelihoods_with(&t.haplotypes, &t.reads, &ctx.helpers, ctx.split)?;
+    genotype_with_likelihoods(region, ra, t, likelihoods, ploidy, mode)
+}
+
+/// [`genotype_trimmed_region`] in the engine mode `mode`, VCF calling: `Normal` is
+/// [`genotype_trimmed_region`] with [`CallingMode::Normal`]. Under `Flow` the read likelihoods
+/// are the flow engine's ([`compute_flow_read_likelihoods`], with `ctx`'s helpers; `header`, the
+/// reads header, gives its read groups); the rest is shared.
+pub fn genotype_trimmed_region_in(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ra: &RegionAssembly,
+    t: &TrimmedAssembly,
+    ploidy: usize,
+    mode: &EngineMode,
+    ctx: &RegionContext<'_>,
+) -> Result<GenotypedRegion, HcError> {
+    let Some(cfg) = mode.flow() else {
+        return genotype_trimmed_region(region, ra, t, ploidy, CallingMode::Normal, ctx);
+    };
+    let likelihoods = compute_flow_read_likelihoods(
+        &t.haplotypes,
+        &t.reads,
+        header,
+        cfg,
+        &ctx.helpers,
+        ctx.split,
+    )?;
+    genotype_with_likelihoods(region, ra, t, likelihoods, ploidy, CallingMode::Normal)
+}
+
+/// [`genotype_trimmed_region`] from its read likelihoods on: the reads realigned to their best
+/// haplotype, the per-event genotype likelihoods, the contig check.
+fn genotype_with_likelihoods(
+    region: &AssemblyRegion,
+    ra: &RegionAssembly,
+    t: &TrimmedAssembly,
+    likelihoods: AlleleLikelihoods<usize>,
+    ploidy: usize,
+    mode: CallingMode,
+) -> Result<GenotypedRegion, HcError> {
     let realigned = realign_reads_to_best_haplotype(
         &likelihoods,
         &t.haplotypes,

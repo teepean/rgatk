@@ -23,6 +23,8 @@ pub struct FlowBasedHaplotype {
     start: i32,
     end: i32,
     cigar: Cigar,
+    /// `length()`: the haplotype's base count.
+    length: usize,
 }
 
 impl FlowBasedHaplotype {
@@ -47,6 +49,7 @@ impl FlowBasedHaplotype {
             start,
             end,
             cigar: h.cigar.clone(),
+            length: h.bases.len(),
         })
     }
 
@@ -68,6 +71,11 @@ impl FlowBasedHaplotype {
     /// `getEnd()`.
     pub fn end(&self) -> i32 {
         self.end
+    }
+
+    /// `length()`: the haplotype's base count.
+    pub fn length(&self) -> usize {
+        self.length
     }
 
     /// `getCigar()`: the haplotype's CIGAR against the reference.

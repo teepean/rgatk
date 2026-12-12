@@ -116,6 +116,34 @@ where
     chunks.finish()
 }
 
+/// `f` with the helpers of a queue of its own whose `workers` threads only help (tests: a region
+/// stage's [`run_chunks`] there shares its units with idle workers as on a run's queue). With 0
+/// workers the units are still published, and the calling thread runs them all. The queue is
+/// stopped and its threads joined when `f` returns or panics.
+pub fn with_idle_helpers<R>(workers: usize, f: impl FnOnce(&Helpers<'_>) -> R) -> R {
+    /// Stops the queue when dropped, so its threads end even if `f` panics.
+    struct StopOnDrop<'q>(&'q WorkQueue<()>);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
+    let queue = WorkQueue::<()>::new();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                while let Some(next) = queue.next(false) {
+                    if let Next::Help(task) = next {
+                        queue.help(&*task);
+                    }
+                }
+            });
+        }
+        let _stop = StopOnDrop(&queue);
+        f(&queue.helpers())
+    })
+}
+
 /// What [`run_chunks`] needs of the queue (the queue's job type erased).
 trait Board: Sync {
     /// The run has stopped: claim no more units.

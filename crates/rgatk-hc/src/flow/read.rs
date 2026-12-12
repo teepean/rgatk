@@ -551,6 +551,17 @@ impl FlowBasedRead {
         self.key.len()
     }
 
+    /// `getStart()`: the read's alignment start (0 for an unmapped read), never changed by flow
+    /// clipping.
+    pub fn start(&self) -> i32 {
+        self.start
+    }
+
+    /// `getEnd()`: the read's alignment end (0 for an unmapped read).
+    pub fn end(&self) -> i32 {
+        self.end
+    }
+
     /// `getTrimmedStart()` = `trimLeftBase + getStart()`.
     pub fn trimmed_start(&self) -> i32 {
         self.trim_left_base + self.start
