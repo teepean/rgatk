@@ -53,6 +53,10 @@
 // crates/rgatk-hc/tests/flow_uncollapse.rs): LongHomopolymerHaplotypeCollapsingEngine's uncollapse
 // after the likelihoods; the format is described at the section.
 //
+// Section "filter" (plan 3c-1b) -> crates/rgatk-hc/tests/data/flow_allele_filter.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_allele_filter.rs): AlleleFilteringHC.filterAlleles,
+// BaseUtils.equalUpToHmerChange and Haplotype.insertAllele; the format is described at the section.
+//
 // FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
@@ -1763,9 +1767,512 @@ void writeUncollapse() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Section "filter" (plan 3c-1b): AlleleFilteringHC.filterAlleles, built as
+// HaplotypeCallerEngine.java:926-938 builds it (the ADVANCED arguments: filterAlleles, SOR
+// threshold 3, applyFRD; one sample "S" at ploidy 2, or 3 where a case says so), on hand-built
+// AlleleLikelihoods<GATKRead, Haplotype>. The haplotypes' event maps are built first with
+// EventMap.buildEventMapsForHaplotypes(..., maxMnp 0), as HCE does. The per-iteration values come
+// from AlleleFiltering's own debug log (captured by an appender on its logger): GATK's private
+// RPL/SOR methods are not reachable otherwise.
+//
+// -> crates/rgatk-hc/tests/data/flow_allele_filter.tsv (Rust side:
+//    crates/rgatk-hc/tests/flow_allele_filter.rs):
+//   fcase\t<case>\t<ploidy>\t<refStart>\t<locStart>\t<locEnd>\t<fullRef>
+//   fhap\t<case>\t<i>\t<bases>\t<isRef>\t<cigar>      the input list, in order (contig 1, the
+//                                  location <locStart>-<locEnd>, offset locStart - refStart)
+//   fev\t<case>\t<i>\t<events>     haplotype i's events: <start>:<ref>:<alt>, ','-joined (or -)
+//   freads\t<case>\t<strands>      F/R per read (reverse strand), in order
+//   fvals\t<case>\t<rows>          the likelihoods: per haplotype the reads' bits ','-joined,
+//                                  rows ';'-joined
+//   flog\t<case>\t<kind>\t...      AlleleFiltering's debug lines, in order:
+//       it                          GAL::start of iteration
+//       m\t<start>\t<ref>\t<alt>\t<n alt haps>\t<n not haps>
+//                                   GALM (getAlleleLikelihoodMatrix), activeAlleles order
+//       pl\t<pl0>,<pl1>,<pl2>       GAL: the [notAllele, allele] genotype PLs (the first three)
+//       sor\t<t00>,<t01>,<t10>,<t11>\t<%f>  GAS: the WrtAll table and the SOR as %f
+//       rm\t<start>\t<ref>\t<alt>   GAL:: Remove
+//   fout\t<case>\t<indexes>        the output alleles, as input indexes (','-joined), in order
+//   fref\t<case>\t<index|->        the output's reference allele index
+//   fsusp\t<case>\t<starts>        suspiciousLocations, sorted (','-joined, or -)
+//   ffilt\t<case>\t<before>\t<filtered>   numberOfAlleles before, getFilteredHaplotypeCount
+//   ferr\t<case>\t<ERR class: message>    filterAlleles threw
+//   hmer\t<a>\t<b>\t<true|false>  BaseUtils.equalUpToHmerChange(a, b)
+//   ins\t<bases>\t<cigar>\t<hapStart>\t<ref>\t<alt>\t<loc>\t<result bases|null|ERR ...>
+//                                  new Haplotype(bases, true) at <hapStart> with <cigar>,
+//                                  .insertAllele(Allele.create(ref, true), Allele.create(alt), loc)
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.AlleleFiltering;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.AlleleFilteringHC;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.HaplotypeCallerArgumentCollection;
+import org.broadinstitute.hellbender.tools.walkers.haplotypecaller.HaplotypeCallerGenotypingEngine;
+import org.broadinstitute.hellbender.utils.BaseUtils;
+import org.broadinstitute.hellbender.utils.haplotype.Event;
+import org.broadinstitute.hellbender.utils.haplotype.EventMap;
+import htsjdk.variant.variantcontext.Allele;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+class AfCapture extends AbstractAppender {
+    final List<String> lines = new ArrayList<>();
+    AfCapture() { super("afcap", null, null, true, Property.EMPTY_ARRAY); }
+    @Override public void append(LogEvent e) { lines.add(e.getMessage().getFormattedMessage()); }
+}
+
+AfCapture AF_CAP;
+
+void afCaptureOn() {
+    AF_CAP = new AfCapture();
+    AF_CAP.start();
+    var lg = (org.apache.logging.log4j.core.Logger) LogManager.getLogger(AlleleFiltering.class);
+    lg.addAppender(AF_CAP);
+    lg.setAdditive(false);
+    lg.setLevel(Level.DEBUG);
+}
+
+AlleleFilteringHC afFilter(int ploidy) {
+    var a = new HaplotypeCallerArgumentCollection();
+    a.flowMode = HaplotypeCallerArgumentCollection.FlowMode.ADVANCED;
+    a.filterAlleles = true;
+    a.prefilterSorThreshold = 3.0f;
+    a.applyFRD = true;
+    a.standardArgs.genotypeArgs.samplePloidy = ploidy;
+    var eng = new HaplotypeCallerGenotypingEngine(a, new IndexedSampleList("S"), false, false);
+    return new AlleleFilteringHC(a, null, eng);
+}
+
+// A haplotype from the reference haplotype and an edit spec: '+'-joined edits in offset order,
+// S<off><base> (substitution at offset off), D<off>:<k> (delete the k bases after off),
+// I<off>:<bases> (insert after off). Returns {bases, cigar}.
+void afOp(List<Object[]> cig, int n, char op) {
+    if (n <= 0) return;
+    if (!cig.isEmpty() && (char) cig.get(cig.size() - 1)[1] == op) {
+        cig.get(cig.size() - 1)[0] = (int) cig.get(cig.size() - 1)[0] + n;
+    } else {
+        cig.add(new Object[] {n, op});
+    }
+}
+
+String[] afApply(String ref, String spec) {
+    StringBuilder b = new StringBuilder();
+    var cig = new ArrayList<Object[]>();
+    int pos = 0;
+    if (!spec.isEmpty()) for (String e : spec.split("\\+")) {
+        char k = e.charAt(0);
+        if (k == 'S') {
+            int off = Integer.parseInt(e.substring(1, e.length() - 1));
+            b.append(ref, pos, off);
+            afOp(cig, off - pos, 'M');
+            b.append(e.charAt(e.length() - 1));
+            afOp(cig, 1, 'M');
+            pos = off + 1;
+        } else {
+            String[] p = e.substring(1).split(":");
+            int off = Integer.parseInt(p[0]);
+            b.append(ref, pos, off + 1);
+            afOp(cig, off + 1 - pos, 'M');
+            pos = off + 1;
+            if (k == 'D') {
+                int n = Integer.parseInt(p[1]);
+                afOp(cig, n, 'D');
+                pos += n;
+            } else {
+                b.append(p[1]);
+                afOp(cig, p[1].length(), 'I');
+            }
+        }
+    }
+    b.append(ref.substring(pos));
+    afOp(cig, ref.length() - pos, 'M');
+    StringBuilder c = new StringBuilder();
+    for (Object[] x : cig) c.append((int) x[0]).append((char) x[1]);
+    return new String[] {b.toString(), c.toString()};
+}
+
+String afEvents(Haplotype h) {
+    var parts = new ArrayList<String>();
+    for (Event e : h.getEventMap().getEvents())
+        parts.add(e.getStart() + ":" + e.refAllele().getBaseString() + ":" + e.altAllele().getBaseString());
+    return parts.isEmpty() ? "-" : String.join(",", parts);
+}
+
+Pattern AF_EV = Pattern.compile("\\[Event @ [^:]+:(\\d+)(?:-\\d+)?, ([ACGTN]+)\\*->([ACGTN]+), .*\\]");
+Pattern AF_GALM = Pattern.compile("GALM: (.*) (\\d+) (\\d+)");
+Pattern AF_GAL = Pattern.compile("GAL \\(S\\):: .*: (-?\\d+) (-?\\d+) (-?\\d+)");
+Pattern AF_GAS = Pattern.compile("GAS:: .*: (\\S+) \\((-?\\d+) (-?\\d+) (-?\\d+) (-?\\d+)\\)");
+
+String afEv(String s) {
+    Matcher m = AF_EV.matcher(s);
+    if (!m.matches()) throw new IllegalStateException("event text: " + s);
+    return m.group(1) + "\t" + m.group(2) + "\t" + m.group(3);
+}
+
+void afLog(List<String> out, String name) {
+    for (String l : AF_CAP.lines) {
+        Matcher m;
+        if (l.equals("GAL::start of iteration")) out.add("flog\t" + name + "\tit");
+        else if ((m = AF_GALM.matcher(l)).matches())
+            out.add("flog\t" + name + "\tm\t" + afEv(m.group(1)) + "\t" + m.group(2) + "\t" + m.group(3));
+        else if ((m = AF_GAL.matcher(l)).matches())
+            out.add("flog\t" + name + "\tpl\t" + m.group(1) + "," + m.group(2) + "," + m.group(3));
+        else if ((m = AF_GAS.matcher(l)).matches())
+            out.add("flog\t" + name + "\tsor\t" + m.group(2) + "," + m.group(3) + "," + m.group(4) + ","
+                    + m.group(5) + "\t" + m.group(1));
+        else if (l.startsWith("GAL:: Remove "))
+            out.add("flog\t" + name + "\trm\t" + afEv(l.substring("GAL:: Remove ".length())));
+    }
+}
+
+// One case. specs: the non-reference haplotypes' edit specs; refPos: where the reference goes;
+// vals[allele][read] in the final list order; rev[read]: reverse strand.
+void afCase(List<String> out, String name, int ploidy, String fullRef, int refStart, int locStart,
+            int locEnd, List<String> specs, int refPos, double[][] vals, boolean[] rev) {
+    out.add("fcase\t" + name + "\t" + ploidy + "\t" + refStart + "\t" + locStart + "\t" + locEnd + "\t" + fullRef);
+    String refBases = fullRef.substring(locStart - refStart, locEnd - refStart + 1);
+    var all = new ArrayList<String>(specs);
+    all.add(refPos, null);
+    var haps = new ArrayList<Haplotype>();
+    for (int i = 0; i < all.size(); i++) {
+        boolean isRef = all.get(i) == null;
+        String[] bc = isRef ? new String[] {refBases, refBases.length() + "M"} : afApply(refBases, all.get(i));
+        var h = new Haplotype(bc[0].getBytes(), isRef);
+        h.setGenomeLocation(new SimpleInterval("1", locStart, locEnd));
+        h.setCigar(TextCigarCodec.decode(bc[1]));
+        h.setAlignmentStartHapwrtRef(locStart - refStart);
+        haps.add(h);
+        out.add("fhap\t" + name + "\t" + i + "\t" + bc[0] + "\t" + isRef + "\t" + bc[1]);
+    }
+    var refLoc = new SimpleInterval("1", refStart, refStart + fullRef.length() - 1);
+    EventMap.buildEventMapsForHaplotypes(haps, fullRef.getBytes(), refLoc, false, 0);
+    for (int i = 0; i < haps.size(); i++) out.add("fev\t" + name + "\t" + i + "\t" + afEvents(haps.get(i)));
+    int nReads = vals[0].length;
+    var reads = new ArrayList<GATKRead>();
+    StringBuilder strands = new StringBuilder();
+    for (int r = 0; r < nReads; r++) {
+        GATKRead read = ArtificialReadUtils.createArtificialRead(TextCigarCodec.decode("10M"));
+        read.setName("r" + r);
+        read.setIsReverseStrand(rev[r]);
+        reads.add(read);
+        strands.append(rev[r] ? 'R' : 'F');
+    }
+    out.add("freads\t" + name + "\t" + strands);
+    Map<String, List<GATKRead>> evidence = new HashMap<>();
+    evidence.put("S", reads);
+    var lk = new AlleleLikelihoods<GATKRead, Haplotype>(new IndexedSampleList("S"),
+            new IndexedAlleleList<>(haps), evidence);
+    for (int a = 0; a < haps.size(); a++)
+        for (int r = 0; r < nReads; r++) lk.sampleMatrix(0).set(a, r, vals[a][r]);
+    out.add("fvals\t" + name + "\t" + ucRows(lk.sampleMatrix(0)));
+    var susp = new HashSet<Integer>();
+    AF_CAP.lines.clear();
+    AlleleLikelihoods<GATKRead, Haplotype> sub;
+    try {
+        sub = afFilter(ploidy).filterAlleles(lk, refStart, susp);
+    } catch (RuntimeException x) {
+        afLog(out, name);
+        out.add("ferr\t" + name + "\t" + ucErr(x));
+        return;
+    }
+    afLog(out, name);
+    var idx = new ArrayList<String>();
+    String refIdx = "-";
+    for (int k = 0; k < sub.numberOfAlleles(); k++) {
+        Haplotype h = sub.alleles().get(k);
+        int at = -1;
+        for (int i = 0; i < haps.size(); i++) if (haps.get(i) == h) at = i;
+        idx.add(String.valueOf(at));
+        if (h.isReference() && refIdx.equals("-")) refIdx = String.valueOf(k);
+    }
+    out.add("fout\t" + name + "\t" + String.join(",", idx));
+    out.add("fref\t" + name + "\t" + refIdx);
+    var s = new ArrayList<Integer>(susp);
+    Collections.sort(s);
+    var ss = new ArrayList<String>();
+    for (int v : s) ss.add(String.valueOf(v));
+    out.add("fsusp\t" + name + "\t" + (ss.isEmpty() ? "-" : String.join(",", ss)));
+    out.add("ffilt\t" + name + "\t" + lk.numberOfAlleles() + "\t" + lk.getFilteredHaplotypeCount());
+}
+
+// The events (as specs) of each haplotype in final list order, for the likelihood model below.
+List<Set<String>> afEventSets(List<String> specs, int refPos) {
+    var all = new ArrayList<Set<String>>();
+    for (String s : specs) all.add(s.isEmpty() ? new HashSet<>() : new HashSet<>(Arrays.asList(s.split("\\+"))));
+    all.add(refPos, new HashSet<>());
+    return all;
+}
+
+// Likelihoods: read r comes from haplotype src[r]; haplotype h scores
+// -pen * |events(h) xor events(src)| - noise (noise 0 when rnd is null).
+double[][] afVals(List<Set<String>> ev, int[] src, double pen, Random rnd) {
+    double[][] v = new double[ev.size()][src.length];
+    for (int r = 0; r < src.length; r++) {
+        double noise = rnd == null ? 0.0 : rnd.nextDouble() * 0.5;
+        for (int h = 0; h < ev.size(); h++) {
+            var x = new HashSet<String>(ev.get(h));
+            var y = new HashSet<String>(ev.get(src[r]));
+            int d = 0;
+            for (String e : x) if (!y.contains(e)) d++;
+            for (String e : y) if (!x.contains(e)) d++;
+            v[h][r] = -pen * d - noise - (rnd == null ? 0.0 : rnd.nextDouble() * 0.25);
+        }
+    }
+    return v;
+}
+
+// src from per-haplotype read counts (haplotype order), strands from per-haplotype reverse counts.
+int[] afSrc(int[] counts) {
+    int n = 0;
+    for (int c : counts) n += c;
+    int[] s = new int[n];
+    int k = 0;
+    for (int h = 0; h < counts.length; h++) for (int c = 0; c < counts[h]; c++) s[k++] = h;
+    return s;
+}
+
+boolean[] afRev(int[] counts, int[] revCounts) {
+    int n = 0;
+    for (int c : counts) n += c;
+    boolean[] r = new boolean[n];
+    int k = 0;
+    for (int h = 0; h < counts.length; h++) for (int c = 0; c < counts[h]; c++) r[k++] = c < revCounts[h];
+    return r;
+}
+
+String AF_LOC = "CGTAGCTTGACCTAGGCATCGAAAAAAAAAAAAAAAACTGACGTTAGCCATGGTACGTTTTGCATGCAGTCCGATCGATCAGGTACCTAGCTTACGATCGAT";
+String AF_FULL = "GATTACAGGCTCGATCCAGT" + AF_LOC + "TTGACCGATCAGGCATCAGA";
+int AF_LS = 21;
+int AF_LE = 20 + AF_LOC.length();
+
+void afRun(List<String> out, String name, int ploidy, List<String> specs, int refPos, int[] counts,
+           int[] revCounts, double pen, Random rnd) {
+    var ev = afEventSets(specs, refPos);
+    afCase(out, name, ploidy, AF_FULL, 1, AF_LS, AF_LE, specs, refPos,
+            afVals(ev, afSrc(counts), pen, rnd), afRev(counts, revCounts));
+}
+
+// k substitutions at offsets 46-55 (one set: each within 3 of the next), the reference in the
+// middle; the reference haplotype has 20 reads, every third substitution 6, the others 3.
+void afCap(List<String> out, String name, int k, Random rnd) {
+    var specs = new ArrayList<String>();
+    for (int o = 46; o <= 55 && specs.size() < k; o++)
+        for (char b : "ACGT".toCharArray())
+            if (b != AF_LOC.charAt(o) && specs.size() < k) specs.add("S" + o + b);
+    int refPos = k / 2;
+    int[] counts = new int[k + 1];
+    int[] revs = new int[k + 1];
+    for (int h = 0; h <= k; h++) {
+        counts[h] = h == refPos ? 20 : h % 3 == 0 ? 6 : 3;
+        revs[h] = counts[h] / 2;
+    }
+    afRun(out, name, 2, specs, refPos, counts, revs, 1.0, rnd);
+}
+
+void afHandCases(List<String> out) {
+    // a lone weak allele (-30 < RPL < -1): flagged (suspicious) and kept
+    afRun(out, "lone", 2, List.of("S50C"), 0, new int[] {20, 8}, new int[] {10, 3}, 1.0, null);
+    // a lone allele with too little support (RPL > -1): the stringent rule removes it
+    afRun(out, "loneWeak", 2, List.of("S50C"), 0, new int[] {20, 2}, new int[] {10, 1}, 1.0, null);
+    // a lone allele without support
+    afRun(out, "loneNone", 2, List.of("S50C"), 1, new int[] {0, 20}, new int[] {0, 10}, 1.0, null);
+    // two close alleles, one strong, one weak: the weak one goes
+    afRun(out, "close", 2, List.of("S50C", "S52A"), 0, new int[] {12, 12, 2}, new int[] {6, 6, 1}, 2.0, null);
+    // an hmer-change pair 15 apart (delete the run's first A; insert one A at its end), one weak
+    afRun(out, "hmer15", 2, List.of("D20:1", "I35:A"), 1, new int[] {10, 14, 2}, new int[] {5, 7, 1}, 2.0, null);
+    // two substitutions 15 apart: not equal up to an hmer change, so separate sets
+    afRun(out, "far15", 2, List.of("S62T", "S77T"), 0, new int[] {10, 14, 2}, new int[] {5, 7, 1}, 2.0, null);
+    // equal RPLs: two weak alleles of identical support; the later one is the first candidate
+    afRun(out, "tie", 2, List.of("S50C", "S52A"), 0, new int[] {20, 3, 3}, new int[] {10, 1, 1}, 1.0, null);
+    afRun(out, "tie2", 2, List.of("S52A", "S50C", "S51T"), 2, new int[] {20, 3, 3, 3}, new int[] {10, 1, 1, 1}, 1.0, null);
+    // SOR > 3: a strong allele whose reads are all forward, with a close second allele
+    afRun(out, "sor", 2, List.of("S50C", "S52A"), 0, new int[] {14, 14, 8}, new int[] {7, 0, 4}, 3.0, null);
+    // SOR > 3 on a lone allele: flagged, kept
+    afRun(out, "sorLone", 2, List.of("S50C"), 0, new int[] {14, 14}, new int[] {7, 0}, 3.0, null);
+    // a reference haplotype mid-list, several clusters
+    afRun(out, "refMid", 2, List.of("S10A", "S12G+S50C", "D20:1", "I35:A", "S50C", "S77T+S80C", "S80C"), 3,
+            new int[] {4, 2, 6, 3, 9, 8, 1, 2}, new int[] {2, 1, 3, 0, 5, 4, 1, 1}, 1.5, new Random(5));
+    // exactly 12 and 24 haplotypes: activeHaplotypes' table (tableSizeFor(n / 0.75 + 1)) is twice
+    // the one growth alone gives, so its order differs; one set of close substitutions, mostly
+    // equal support (RPL ties)
+    afCap(out, "cap12", 11, null);
+    afCap(out, "cap24", 23, null);
+    afCap(out, "cap24n", 23, new Random(9));
+    // ploidy 3
+    afRun(out, "triploid", 3, List.of("S50C", "S52A"), 1, new int[] {12, 12, 2}, new int[] {6, 6, 1}, 2.0, null);
+}
+
+// A pool of non-overlapping edits on AF_LOC (offsets at least 4 apart, deletions of 1-2 bases).
+List<String> afPool(Random rnd, int n) {
+    var offs = new TreeSet<Integer>();
+    for (int k = 0; k < 400 && offs.size() < n; k++) {
+        int o = 3 + rnd.nextInt(AF_LOC.length() - 8);
+        boolean ok = true;
+        for (int x : offs) if (Math.abs(x - o) < 4) ok = false;
+        if (ok) offs.add(o);
+    }
+    var pool = new ArrayList<String>();
+    for (int o : offs) {
+        int kind = rnd.nextInt(5);
+        if (kind <= 2) {
+            char b;
+            do { b = "ACGT".charAt(rnd.nextInt(4)); } while (b == AF_LOC.charAt(o));
+            pool.add("S" + o + b);
+        } else if (kind == 3) {
+            pool.add("D" + o + ":" + (1 + rnd.nextInt(2)));
+        } else {
+            StringBuilder ins = new StringBuilder();
+            int len = 1 + rnd.nextInt(2);
+            for (int i = 0; i < len; i++) ins.append(rnd.nextBoolean() ? AF_LOC.charAt(o) : "ACGT".charAt(rnd.nextInt(4)));
+            pool.add("I" + o + ":" + ins);
+        }
+    }
+    return pool;
+}
+
+int afOff(String e) {
+    String s = e.substring(1);
+    if (e.charAt(0) == 'S') return Integer.parseInt(s.substring(0, s.length() - 1));
+    return Integer.parseInt(s.split(":")[0]);
+}
+
+// n non-reference haplotypes of distinct bases from random subsets (1-3 edits) of the pool.
+List<String> afRandomSpecs(Random rnd, List<String> pool, int n) {
+    var specs = new ArrayList<String>();
+    var seen = new HashSet<String>();
+    seen.add(AF_LOC);
+    for (int k = 0; k < n * 50 && specs.size() < n; k++) {
+        var pick = new TreeSet<String>((a, b) -> Integer.compare(afOff(a), afOff(b)));
+        int m = 1 + rnd.nextInt(3);
+        for (int i = 0; i < m; i++) pick.add(pool.get(rnd.nextInt(pool.size())));
+        String spec = String.join("+", pick);
+        String bases = afApply(AF_LOC, spec)[0];
+        if (seen.add(bases)) specs.add(spec);
+    }
+    return specs;
+}
+
+void afRandomCase(List<String> out, String name, Random rnd, int nHaps, int ploidy, boolean specials) {
+    var pool = afPool(rnd, 4 + rnd.nextInt(8));
+    var specs = afRandomSpecs(rnd, pool, nHaps);
+    int refPos = rnd.nextInt(specs.size() + 1);
+    int haps = specs.size() + 1;
+    int[] counts = new int[haps];
+    int[] revs = new int[haps];
+    int strong = rnd.nextInt(haps);
+    for (int h = 0; h < haps; h++) {
+        counts[h] = h == strong || h == refPos ? 6 + rnd.nextInt(15) : rnd.nextInt(4) == 0 ? 0 : rnd.nextInt(6);
+        revs[h] = rnd.nextInt(5) == 0 ? 0 : rnd.nextInt(counts[h] + 1);
+    }
+    var ev = afEventSets(specs, refPos);
+    double[][] v = afVals(ev, afSrc(counts), 0.5 + rnd.nextDouble() * 2.5, rnd);
+    if (specials) {
+        double[] sp = {Double.NEGATIVE_INFINITY, 0.0, -0.0, Double.NaN, -3.5};
+        for (int k = 0; k < 4; k++) {
+            int h = rnd.nextInt(v.length), r = rnd.nextInt(v[0].length);
+            v[h][r] = sp[rnd.nextInt(sp.length)];
+        }
+    }
+    afCase(out, name, ploidy, AF_FULL, 1, AF_LS, AF_LE, specs, refPos, v, afRev(counts, revs));
+}
+
+void afRandomCases(List<String> out) {
+    Random rnd = new Random(2024);
+    afRandomCase(out, "big13", rnd, 12, 2, false);
+    afRandomCase(out, "big25", rnd, 24, 2, false);
+    afRandomCase(out, "big25b", rnd, 24, 2, false);
+    for (int c = 0; c < 60; c++) {
+        int n = 1 + rnd.nextInt(c < 40 ? 10 : 30);
+        afRandomCase(out, "rnd" + c, rnd, n, c % 10 == 9 ? 3 : 2, c % 7 == 3);
+    }
+}
+
+void afHmer(List<String> out) {
+    String a127 = "A".repeat(127), a128 = "A".repeat(128), a200 = "A".repeat(200);
+    String[][] pairs = {
+        {"ACGT", "ACGT"}, {"ACGT", "AACGT"}, {"AACGT", "ACGGT"}, {"ACGT", "ACG"}, {"ACGT", "ACGTT"},
+        {"ACGT", "TCGT"}, {"", ""}, {"", "A"}, {"A", ""}, {"AAAC", "AC"}, {"AAACCC", "ACCCC"},
+        {"CA" + a127 + "G", "CA" + a127 + "G"},
+        {"C" + a127 + "G" + a127, "C" + a127 + "G" + a127},
+        {"C" + a128 + "G", "C" + a128 + "G"},
+        {"C" + a128 + "G" + a128, "C" + a128 + "G" + a128},
+        {"C" + a128 + "GG", "C" + a128 + "GGG"},
+        {"C" + a128 + "GG", "C" + a128 + "GG"},
+        {"C" + a127 + "GG", "C" + a127 + "GGG"},
+        {"C" + a200 + "T", "C" + a200 + "T"},
+        {"C" + a200 + "T", "C" + "A".repeat(201) + "T"},
+        {"C" + a200 + "TT", "C" + a200 + "T"},
+        {"C" + a128 + "T", "C" + a127 + "T"},
+        {"G" + a128, "G" + a128},
+        {a128 + a128.replace('A', 'C'), a128 + a128.replace('A', 'C')},
+    };
+    for (String[] p : pairs)
+        out.add("hmer\t" + p[0] + "\t" + p[1] + "\t" + BaseUtils.equalUpToHmerChange(p[0].getBytes(), p[1].getBytes()));
+    Random rnd = new Random(11);
+    for (int k = 0; k < 300; k++) {
+        StringBuilder a = new StringBuilder();
+        int n = 1 + rnd.nextInt(6);
+        for (int i = 0; i < n; i++) a.append(String.valueOf("ACGT".charAt(rnd.nextInt(4))).repeat(1 + rnd.nextInt(4)));
+        String b = a.toString();
+        int kind = rnd.nextInt(4);
+        if (kind == 0 && b.length() > 1) { int at = rnd.nextInt(b.length()); b = b.substring(0, at) + b.substring(at + 1); }
+        else if (kind == 1) { int at = rnd.nextInt(b.length() + 1); b = b.substring(0, at) + "ACGT".charAt(rnd.nextInt(4)) + b.substring(at); }
+        else if (kind == 2) { int at = rnd.nextInt(b.length()); b = b.substring(0, at) + b.charAt(at) + b.substring(at); }
+        out.add("hmer\t" + a + "\t" + b + "\t" + BaseUtils.equalUpToHmerChange(a.toString().getBytes(), b.getBytes()));
+    }
+}
+
+void afIns(List<String> out, String bases, String cigar, int start, String ref, String alt, int loc) {
+    String res;
+    try {
+        var h = new Haplotype(bases.getBytes(), true);
+        h.setGenomeLocation(new SimpleInterval("1", start, start + 1000));
+        h.setCigar(TextCigarCodec.decode(cigar));
+        Haplotype r = h.insertAllele(Allele.create(ref, true), Allele.create(alt, false), loc);
+        res = r == null ? "null" : r.getBaseString() + "|" + r.isReference();
+    } catch (RuntimeException x) {
+        res = ucErr(x);
+    }
+    out.add("ins\t" + bases + "\t" + cigar + "\t" + start + "\t" + ref + "\t" + alt + "\t" + loc + "\t" + res);
+}
+
+void afInsCases(List<String> out) {
+    String b = "ACGTTGCAAC";
+    afIns(out, b, "10M", 100, "G", "T", 102);       // SNP
+    afIns(out, b, "10M", 100, "T", "TAA", 103);     // insertion
+    afIns(out, b, "10M", 100, "TTG", "T", 103);     // deletion
+    afIns(out, b, "10M", 100, "A", "C", 100);       // first base
+    afIns(out, b, "10M", 100, "C", "G", 109);       // last base
+    afIns(out, b, "10M", 100, "CA", "C", 109);      // runs past the end
+    afIns(out, b, "10M", 100, "A", "C", 99);        // before the start
+    afIns(out, b, "10M", 100, "A", "C", 110);       // after the end
+    afIns(out, b, "10M", 100, "GA", "G", 99);       // the zeroth-base deletion (delSize 1)
+    afIns(out, b, "10M", 100, "GACG", "G", 99);     // the zeroth-base deletion (delSize 3)
+    afIns(out, b, "10M", 100, "G" + b, "G", 99);    // delSize = length
+    afIns(out, b, "10M", 100, "GA" + b, "G", 99);   // delSize > length
+    afIns(out, b, "10M", 100, "GA", "GAT", 99);     // an insertion at start - 1 (not the special case)
+    afIns(out, b, "4M2D6M", 100, "A", "C", 105);    // inside a deletion
+    afIns(out, b, "4M2D6M", 100, "G", "C", 106);    // after the deletion
+    afIns(out, b, "3M2I5M", 100, "T", "A", 103);    // after an insertion
+    afIns(out, b, "10M", 100, "TGCAAC", "T", 104);  // deletion to the last base
+    afIns(out, b, "10M", 100, "TGCAACA", "T", 104); // one past
+}
+
+void writeFilter() throws Exception {
+    afCaptureOn();
+    var out = new ArrayList<String>();
+    afHandCases(out);
+    afRandomCases(out);
+    afHmer(out);
+    afInsCases(out);
+    Files.write(Paths.get(OUT_DIR + "flow_allele_filter.tsv"), out);
+    System.out.println("flow_allele_filter.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
-// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse) runs only
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads, engine, uncollapse, filter) runs only
 // those sections; unset, every section runs.
 String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
 Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
@@ -1777,4 +2284,5 @@ if (runs("pruner")) writePruner();
 if (runs("reads")) writeReads();
 if (runs("engine")) writeEngine();
 if (runs("uncollapse")) writeUncollapse();
+if (runs("filter")) writeFilter();
 /exit

@@ -13,6 +13,7 @@
 //! each hidden one at the mode's value only (`rgatk::hc_options::HC_MODES`). So the visible ones
 //! that can differ are the fields of [`FlowConfig`]; the others are the constants below.
 
+pub mod allele_filter;
 pub mod collapse;
 pub mod haplotype;
 pub mod key;

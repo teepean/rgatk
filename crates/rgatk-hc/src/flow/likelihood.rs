@@ -268,7 +268,7 @@ fn gatk_read_text(read: &HcRead, header: &sam::Header) -> String {
 }
 
 /// The reference name of contig index `contig` in the reads header.
-fn contig_name(header: &sam::Header, contig: usize) -> String {
+pub(crate) fn contig_name(header: &sam::Header, contig: usize) -> String {
     header
         .reference_sequences()
         .get_index(contig)

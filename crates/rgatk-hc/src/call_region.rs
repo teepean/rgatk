@@ -34,8 +34,11 @@ pub use crate::annotate::qual_by_depth::QdValue;
 use crate::calling::{calculate_genotypes, CallingMode};
 use crate::error::HcError;
 use crate::events::EventMap;
+use crate::flow::allele_filter::{
+    filter_alleles, rpl_ploidy, AlleleFilterOutcome, AlleleFilterSummary,
+};
 use crate::flow::collapse::uncollapse_haplotypes;
-use crate::flow::likelihood::compute_flow_read_likelihoods;
+use crate::flow::likelihood::{compute_flow_read_likelihoods, contig_name};
 use crate::flow::EngineMode;
 use crate::genotyping::{
     genotype_region_events_with_maps, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
@@ -284,6 +287,9 @@ pub struct GenotypedRegion {
     pub failed: Option<HcError>,
     /// The haplotypes' event maps, indexed as the likelihoods' haplotypes.
     pub event_maps: Vec<EventMap>,
+    /// Flow mode's allele filtering, when it ran: the suspicious locations and the haplotype
+    /// counts before and removed (`None` in normal mode and without `--flow-filter-alleles`).
+    pub allele_filter: Option<AlleleFilterSummary>,
 }
 
 /// `callRegion` from the likelihoods to the genotyped events, for a region whose trimmed set
@@ -310,8 +316,11 @@ pub fn genotype_trimmed_region(
 /// are the flow engine's ([`compute_flow_read_likelihoods`], with `ctx`'s helpers; `header`, the
 /// reads header, gives its read groups); where the region's collapsing engine exists
 /// ([`FlowAssembly::collapsing`](crate::flow::collapse::FlowAssembly::collapsing)) the haplotypes
-/// are then uncollapsed and their likelihoods marginalised ([`uncollapse_haplotypes`]). The rest
-/// is shared, and runs on the uncollapsed haplotypes where there are some.
+/// are then uncollapsed and their likelihoods marginalised ([`uncollapse_haplotypes`]); with
+/// `--flow-filter-alleles` the alleles are then filtered ([`filter_alleles`], the RPL genotyped
+/// at [`rpl_ploidy`]`(ploidy)`), and the kept haplotypes' likelihoods, in GATK's `HashMap` order,
+/// go on (HaplotypeCallerEngine.java:925-949). The rest is shared, and runs on the uncollapsed
+/// haplotypes where there are some.
 pub fn genotype_trimmed_region_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -337,38 +346,74 @@ pub fn genotype_trimmed_region_in(
         .flow
         .filter(|f| f.collapsing)
         .map(|f| f.collapse_hmer_size);
-    let Some(hmer_size) = collapse else {
-        return genotype_with_likelihoods(region, ra, t, likelihoods, ploidy, CallingMode::Normal);
+    let (uncollapsed, likelihoods) = match collapse {
+        None => (None, likelihoods),
+        Some(hmer_size) => {
+            let (haplotypes, likelihoods) = uncollapse_haplotypes(
+                likelihoods,
+                &t.haplotypes,
+                ra.full_reference_with_padding(),
+                ra.padded_reference_loc(),
+                hmer_size,
+            )?;
+            let ref_index = likelihoods.reference_index.ok_or_else(|| {
+                HcError::Internal("the uncollapsed haplotypes have no reference haplotype".into())
+            })?;
+            // the trimmed region with the uncollapsed haplotypes (the likelihoods' alleles index
+            // them); the reference haplotype is the trimmed set's own
+            let uncollapsed = TrimmedAssembly {
+                span: t.span,
+                padded_span: t.padded_span,
+                haplotypes,
+                ref_index,
+                reads: t.reads.clone(),
+                filtered_reads: t.filtered_reads.clone(),
+                reaches_genotyping: t.reaches_genotyping,
+            };
+            (Some(uncollapsed), likelihoods)
+        }
     };
-    let (haplotypes, likelihoods) = uncollapse_haplotypes(
+    let haplotypes_set = uncollapsed.as_ref().unwrap_or(t);
+    if !cfg.filter_alleles {
+        return genotype_with_likelihoods(
+            region,
+            ra,
+            haplotypes_set,
+            likelihoods,
+            ploidy,
+            CallingMode::Normal,
+        );
+    }
+    // the kept haplotypes' likelihoods index the same list; their order is the HashMap's.
+    // Realignment's reference haplotype stays the list's own (only its bases are read).
+    let AlleleFilterOutcome {
         likelihoods,
-        &t.haplotypes,
+        suspicious,
+        assembled_haps,
+        filtered_haps,
+    } = filter_alleles(
+        &likelihoods,
+        &haplotypes_set.haplotypes,
         ra.full_reference_with_padding(),
         ra.padded_reference_loc(),
-        hmer_size,
+        rpl_ploidy(ploidy),
+        &region.span,
+        &contig_name(header, region.span.contig),
     )?;
-    let ref_index = likelihoods.reference_index.ok_or_else(|| {
-        HcError::Internal("the uncollapsed haplotypes have no reference haplotype".into())
-    })?;
-    // the trimmed region with the uncollapsed haplotypes (the likelihoods' alleles index them);
-    // the reference haplotype is the trimmed set's own
-    let uncollapsed = TrimmedAssembly {
-        span: t.span,
-        padded_span: t.padded_span,
-        haplotypes,
-        ref_index,
-        reads: t.reads.clone(),
-        filtered_reads: t.filtered_reads.clone(),
-        reaches_genotyping: t.reaches_genotyping,
-    };
-    genotype_with_likelihoods(
+    let mut genotyped = genotype_with_likelihoods(
         region,
         ra,
-        &uncollapsed,
+        haplotypes_set,
         likelihoods,
         ploidy,
         CallingMode::Normal,
-    )
+    )?;
+    genotyped.allele_filter = Some(AlleleFilterSummary {
+        suspicious,
+        assembled_haps,
+        filtered_haps,
+    });
+    Ok(genotyped)
 }
 
 /// [`genotype_trimmed_region`] from its read likelihoods on: the reads realigned to their best
@@ -418,6 +463,7 @@ fn genotype_with_likelihoods(
         events,
         failed,
         event_maps,
+        allele_filter: None,
     })
 }
 
