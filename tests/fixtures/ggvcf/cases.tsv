@@ -7,7 +7,9 @@
 # ref: relative to tests/fixtures/, or nodict:<ref> / nofai:<ref> (a copy without that one file).
 # expect: ok, or fail:<text of GATK's message>. args: - or extra GATK arguments.
 # The plan-6 cases are derived, not listed: every ok row of tests/fixtures/hc/gvcf_cases.tsv as
-# hc.<case>, input plain:tests/golden/hc/gvcf/<case>.g.vcf, ref hc/<its ref>, expect ok.
+# hc.<case>, input plain:tests/golden/hc/gvcf/<case>.g.vcf, ref hc/<its ref>, expect ok. The plan-3c-2
+# flow cases too: every ok/ok+note row of tests/fixtures/hc/flow_cases.tsv with -ERC GVCF as flow.<case>,
+# input plain:tests/golden/hc/flow/<case>.g.vcf (GATK's gVCF), ref hc/<its ref>, expect ok.
 qd_draws	bgzf:qd_draws	hc/ref_asm.fa	ok	-
 phasing	bgzf:phasing	hc/ref_asm.fa	ok	-
 ranksum_format	bgzf:ranksum_format	hc/ref_asm.fa	ok	-
@@ -25,6 +27,12 @@ mixed_ploidy	bgzf:mixed_ploidy	hc/ref_asm.fa	ok	-
 header_bare	bgzf:header_bare	hc/ref_asm.fa	ok	-
 header_no_cmdline	bgzf:qd_draws	hc/ref_asm.fa	ok	--add-output-vcf-command-line false
 plain_unindexed	plain:tests/fixtures/ggvcf/qd_draws.g.vcf	hc/ref_asm.fa	ok	-
+# flow_p1_note (plan 3c-2): the input is rgatk's gVCF, not GATK's (GATK stops at --flow-mode ADVANCED
+#   --sample-ploidy 1): rgatk HaplotypeCaller on the flow_weak.g.p1 row of tests/fixtures/hc/flow_cases.tsv
+#   (--sample-ploidy 1 --flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60), its
+#   ##GATKCommandLine line dropped; it holds the ploidy-1 ##rgatkNote. Input md5
+#   91d0fe1647ec4305156f0be8369eb259. GATK's GenotypeGVCFs on it is the truth.
+flow_p1_note	plain:tests/fixtures/ggvcf/flow_p1_note.g.vcf	hc/flow/ref_flow.fa	ok	-
 err_unindexed_gz	bgzf-noindex:qd_draws	hc/ref_asm.fa	fail:Support for unindexed block-compressed files	-
 err_missing_contig	bgzf:contig_missing	hc/ref_asm.fa	fail:does not have data at the requested contig(chrZ)	-
 err_contig_length	bgzf:contig_length	hc/ref_asm.fa	fail:Found contigs with the same name but different lengths	-

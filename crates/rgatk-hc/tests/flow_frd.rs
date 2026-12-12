@@ -4,8 +4,11 @@
 //! is described there). Each case is replayed as GATK ran it: the reads' likelihoods,
 //! `filter_poorly_modeled_evidence(-100)` (the disqualified reads), then per event, in turn on
 //! that one object, `marginalize` (sharing the filtered list), `retain_evidence` with the
-//! soft-unclipped predicate, and the genotype likelihoods. Doubles compare by raw bits (NaN
-//! folded).
+//! soft-unclipped predicate, and the genotype likelihoods. A case whose alleles end with
+//! `<NON_REF>` (plan 3c-2, `-ERC GVCF`) holds likelihoods for its other alleles only; each event
+//! gets `<NON_REF>` after the retain (`add_non_reference_allele`), as GVCF genotyping does, and
+//! its row is compared with GATK's before the genotype likelihoods. Doubles compare by raw bits
+//! (NaN folded).
 
 mod common;
 
@@ -75,6 +78,8 @@ fn bits(v: &[f64]) -> Vec<u64> {
 
 struct Event {
     k: usize,
+    /// The `<NON_REF>` row GATK's `addNonReferenceAllele` filled (a `<NON_REF>` case only).
+    non_ref: Option<Vec<f64>>,
     mapping: Vec<Vec<usize>>,
     window: (i32, i32),
     reads: String,
@@ -86,11 +91,16 @@ struct Event {
 struct Case {
     name: String,
     ploidy: usize,
+    /// The alleles the likelihoods hold (without a case's last `<NON_REF>`).
     alleles: Vec<Allele>,
+    /// The alleles end with `<NON_REF>`, which each event adds.
+    non_ref: bool,
     reads: Vec<HcRead>,
     values: Vec<Vec<f64>>,
     filtered: String,
     events: Vec<Event>,
+    /// The `dnonref` row read before its `devent` row.
+    pending_non_ref: Option<(usize, Vec<f64>)>,
 }
 
 fn gl_field(s: &str) -> Result<Vec<f64>, String> {
@@ -106,19 +116,28 @@ fn cases() -> Vec<Case> {
     for line in fixture("flow_frd.tsv").lines() {
         let f: Vec<&str> = line.split('\t').collect();
         match f[0] {
-            "dcase" => out.push(Case {
-                name: f[1].into(),
-                ploidy: f[2].parse().unwrap(),
-                alleles: f[3]
+            "dcase" => {
+                let mut alleles: Vec<Allele> = f[3]
                     .split(',')
                     .map(|a| Allele::create(a.trim_end_matches('*').as_bytes(), a.ends_with('*')))
                     .collect::<Result<_, _>>()
-                    .unwrap(),
-                reads: Vec::new(),
-                values: Vec::new(),
-                filtered: String::new(),
-                events: Vec::new(),
-            }),
+                    .unwrap();
+                let non_ref = alleles.last().is_some_and(Allele::is_non_ref);
+                if non_ref {
+                    alleles.pop();
+                }
+                out.push(Case {
+                    name: f[1].into(),
+                    ploidy: f[2].parse().unwrap(),
+                    alleles,
+                    non_ref,
+                    reads: Vec::new(),
+                    values: Vec::new(),
+                    filtered: String::new(),
+                    events: Vec::new(),
+                    pending_non_ref: None,
+                })
+            }
             "dread" => {
                 let c = out.last_mut().unwrap();
                 assert_eq!(c.name, f[1]);
@@ -137,11 +156,37 @@ fn cases() -> Vec<Case> {
                 c.values = f[2].split(';').map(f64_hex_list).collect();
             }
             "dfilt" => out.last_mut().unwrap().filtered = f[2].into(),
+            "dnonref" => {
+                let c = out.last_mut().unwrap();
+                assert_eq!(c.name, f[1]);
+                assert!(
+                    c.non_ref,
+                    "{}: a <NON_REF> row in a case without it",
+                    c.name
+                );
+                let row = if f[3] == "-" {
+                    Vec::new()
+                } else {
+                    f64_hex_list(f[3])
+                };
+                c.pending_non_ref = Some((f[2].parse().unwrap(), row));
+            }
             "devent" => {
                 let c = out.last_mut().unwrap();
                 assert_eq!(c.name, f[1]);
+                let k: usize = f[2].parse().unwrap();
+                let non_ref = c.pending_non_ref.take().map(|(at, row)| {
+                    assert_eq!(
+                        at, k,
+                        "{}: <NON_REF> row of event {at} before event {k}",
+                        c.name
+                    );
+                    row
+                });
+                assert_eq!(non_ref.is_some(), c.non_ref, "{} event {k}", c.name);
                 c.events.push(Event {
-                    k: f[2].parse().unwrap(),
+                    k,
+                    non_ref,
                     mapping: f[3]
                         .split(';')
                         .map(|p| p.split(',').map(|i| i.parse().unwrap()).collect())
@@ -173,8 +218,15 @@ fn base_likelihoods(c: &Case) -> AlleleLikelihoods<Allele> {
     lk
 }
 
-/// Every event of `c` in turn: (retained names, filtered names, baseline, GLs).
-type EventOut = (String, String, Vec<f64>, Result<Vec<f64>, String>);
+/// Every event of `c` in turn: (retained names, filtered names, baseline, GLs, the `<NON_REF>`
+/// row where the case adds it).
+type EventOut = (
+    String,
+    String,
+    Vec<f64>,
+    Result<Vec<f64>, String>,
+    Option<Vec<f64>>,
+);
 
 fn run_case(c: &Case) -> Vec<EventOut> {
     let lk = base_likelihoods(c);
@@ -188,6 +240,10 @@ fn run_case(c: &Case) -> Vec<EventOut> {
             .collect();
         let mut ev = lk.marginalize(&mapping).unwrap();
         ev.retain_evidence(|r| soft_unclipped_overlaps(e.window, r));
+        let non_ref = c.non_ref.then(|| {
+            ev.add_non_reference_allele(Allele::non_ref()).unwrap();
+            ev.values.last().unwrap().clone()
+        });
         let baseline = compute_log10_genotype_likelihoods(c.ploidy, &ev).unwrap();
         let gls = dragen_log10_genotype_likelihoods(c.ploidy, &ev, e.window.0 + 2)
             .map_err(|x| x.to_string());
@@ -196,23 +252,28 @@ fn run_case(c: &Case) -> Vec<EventOut> {
             names(&ev.filtered_evidence()),
             baseline,
             gls,
+            non_ref,
         ));
     }
     out
 }
 
-#[test]
-fn frd_matches_gatk() {
-    let cases = cases();
-    assert!(cases.len() >= 90, "{} cases", cases.len());
+/// Runs `cases` and compares each event with GATK's (retained and filtered reads, the
+/// `<NON_REF>` row, baseline, GLs): (events, events with a GL raised above the baseline).
+fn check_cases<'a>(cases: impl IntoIterator<Item = &'a Case>) -> (usize, usize) {
     let mut raised = 0;
     let mut events = 0;
-    for c in &cases {
+    for c in cases {
         let got = run_case(c);
-        for (e, (reads, filtered, baseline, gls)) in c.events.iter().zip(&got) {
+        for (e, (reads, filtered, baseline, gls, non_ref)) in c.events.iter().zip(&got) {
             let at = format!("{} event {}", c.name, e.k);
             assert_eq!(*reads, e.reads, "{at}: retained reads");
             assert_eq!(*filtered, e.filtered, "{at}: filtered reads");
+            assert_eq!(
+                non_ref.as_deref().map(bits),
+                e.non_ref.as_deref().map(bits),
+                "{at}: <NON_REF> row"
+            );
             let want_baseline = e.baseline.as_ref().expect("baseline");
             assert_eq!(bits(baseline), bits(want_baseline), "{at}: baseline");
             match (&e.gls, gls) {
@@ -228,8 +289,57 @@ fn frd_matches_gatk() {
             events += 1;
         }
     }
+    (events, raised)
+}
+
+#[test]
+fn frd_matches_gatk() {
+    let cases: Vec<Case> = cases().into_iter().filter(|c| !c.non_ref).collect();
+    assert!(cases.len() >= 90, "{} cases", cases.len());
+    let (events, raised) = check_cases(&cases);
     // the fixture exercises FRD: many events have a GL raised above the baseline
     assert!(raised * 3 > events, "{raised} of {events} events raised");
+}
+
+/// FRD under `-ERC GVCF`: `<NON_REF>` last, its likelihoods filled by `addNonReferenceAllele`
+/// after the retain, then a full allele of the DRAGEN model (a foreign allele for the
+/// homozygous genotypes, a genotype of its own): biallelic, multi-allelic (one and two events),
+/// only `REF,<NON_REF>` (its row NaN), ties and -Infinity, at ploidy 1 and 2, with disqualified
+/// reads; and random cases.
+#[test]
+fn frd_with_non_ref_matches_gatk() {
+    let cases: Vec<Case> = cases().into_iter().filter(|c| c.non_ref).collect();
+    assert!(cases.len() >= 50, "{} <NON_REF> cases", cases.len());
+    for name in [
+        "nonref_bi",
+        "nonref_refonly",
+        "nonref_multi",
+        "nonref_two",
+        "nonref_ties",
+    ] {
+        for ploidy in [1, 2] {
+            let c = case(&cases, &format!("{name}{ploidy}"));
+            assert_eq!(c.ploidy, ploidy);
+            if name != "nonref_ties" {
+                assert!(
+                    c.filtered.starts_with('d'),
+                    "{}: disqualified reads",
+                    c.name
+                );
+            }
+        }
+    }
+    let (events, raised) = check_cases(&cases);
+    assert!(raised * 3 > events, "{raised} of {events} events raised");
+    // only REF,<NON_REF>: one concrete allele, so <NON_REF> is NaN for every read
+    for ploidy in [1, 2] {
+        let c = case(&cases, &format!("nonref_refonly{ploidy}"));
+        let row = c.events[0].non_ref.as_ref().unwrap();
+        assert!(!row.is_empty() && row.iter().all(|v| v.is_nan()));
+    }
+    // a tie among the concrete alleles makes <NON_REF> the best likelihood
+    let ties = case(&cases, "nonref_ties2");
+    assert_eq!(ties.events[0].non_ref.as_ref().unwrap()[0], -0.5);
 }
 
 fn case<'a>(cases: &'a [Case], name: &str) -> &'a Case {

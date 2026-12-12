@@ -1,0 +1,4 @@
+@HD	VN:1.0	SO:unsorted
+@SQ	SN:gvA	LN:4000	M5:86e84c27886a28918d116ce5a51ab632	UR:ref_flow_gvcf.fa
+@SQ	SN:gvB	LN:3000	M5:83c17f43a79e27d426ac075e5c130d93	UR:ref_flow_gvcf.fa
+@SQ	SN:gvE	LN:600	M5:ff0a50041aa6fb4dd42139007fef6bc7	UR:ref_flow_gvcf.fa

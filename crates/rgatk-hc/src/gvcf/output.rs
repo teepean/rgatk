@@ -20,6 +20,7 @@ use noodles::sam;
 use super::region::{GvcfPending, GvcfRegionOutput};
 use super::{GvcfBlockCombiner, GvcfItem};
 use crate::error::HcError;
+use crate::flow::EngineMode;
 use crate::output_stage::UpstreamDeletions;
 use crate::variant::VariantContext;
 use crate::vcf_out::{RecordOutput, VcfHeader};
@@ -129,6 +130,35 @@ impl GvcfCaller {
         create_index: bool,
         writer_threads: usize,
     ) -> Result<GvcfCaller, HcError> {
+        GvcfCaller::create_in(
+            path,
+            reads_header,
+            reference_names,
+            ploidy,
+            partitions,
+            floor_blocks,
+            command_line,
+            create_index,
+            writer_threads,
+            &EngineMode::Normal,
+        )
+    }
+
+    /// [`GvcfCaller::create`] for a run in `mode`: under `Flow` the header has flow mode's lines
+    /// ([`VcfHeader::with_flow_lines`] at `ploidy`). `Normal` is [`GvcfCaller::create`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_in(
+        path: &Path,
+        reads_header: &sam::Header,
+        reference_names: &[String],
+        ploidy: usize,
+        partitions: Vec<(i32, i32)>,
+        floor_blocks: bool,
+        command_line: Option<&str>,
+        create_index: bool,
+        writer_threads: usize,
+        mode: &EngineMode,
+    ) -> Result<GvcfCaller, HcError> {
         let out = RecordOutput::create(
             path,
             reads_header,
@@ -137,13 +167,17 @@ impl GvcfCaller {
             create_index,
             writer_threads,
             |dict, sample, command_line_line| {
-                VcfHeader::haplotype_caller_gvcf(
+                let header = VcfHeader::haplotype_caller_gvcf(
                     dict,
                     sample,
                     command_line_line,
                     ploidy,
                     &partitions,
-                )
+                );
+                match mode.flow() {
+                    Some(cfg) => header.with_flow_lines(cfg, ploidy),
+                    None => header,
+                }
             },
         )?;
         Ok(GvcfCaller {
@@ -209,18 +243,21 @@ mod tests {
         let r1 = stage
             .emit_region(GvcfRegionOutput {
                 items: (1..=10).map(|p| site(p, 99, 30)).collect(),
+                ..Default::default()
             })
             .unwrap();
         assert!(r1.is_empty());
         let r2 = stage
             .emit_region(GvcfRegionOutput {
                 items: (11..=20).map(|p| site(p, 99, 30)).collect(),
+                ..Default::default()
             })
             .unwrap();
         assert!(r2.is_empty());
         let r3 = stage
             .emit_region(GvcfRegionOutput {
                 items: vec![site(21, 5, 2)],
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(r3.len(), 1);
@@ -235,6 +272,7 @@ mod tests {
                     site(1, 10, 3),
                     GvcfPending::Failed(Box::new(HcError::Internal("boom".into()))),
                 ],
+                ..Default::default()
             })
             .unwrap_err();
         assert!(e.to_string().contains("boom"));
@@ -275,7 +313,12 @@ mod tests {
             GvcfPending::Finished(Box::new(call)),
         ];
         items.extend((3..=8).map(|p| site(p, 50, 20)));
-        let out = stage.emit_region(GvcfRegionOutput { items }).unwrap();
+        let out = stage
+            .emit_region(GvcfRegionOutput {
+                items,
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].start, out[0].end), (1, 2));
         assert_eq!(out[1].start, 3);
@@ -296,7 +339,12 @@ mod tests {
             sizes: vec![1],
         }];
         items.extend((1..=8).map(|p| site(p, 50, 20)));
-        let out = stage.emit_region(GvcfRegionOutput { items }).unwrap();
+        let out = stage
+            .emit_region(GvcfRegionOutput {
+                items,
+                ..Default::default()
+            })
+            .unwrap();
         assert!(out.is_empty());
         assert_eq!(stage.deletions.len(), 1);
         let last = stage.finish();

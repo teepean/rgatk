@@ -1,7 +1,11 @@
 //! The GenotypeGVCFs cases (GATK goldens in `tests/golden/ggvcf/`, written by
 //! `scripts/oracle/make-ggvcf-cases.sh`): the rows of `tests/fixtures/ggvcf/cases.tsv`, then the
 //! plan-6 cases, derived from every `ok` row of `tests/fixtures/hc/gvcf_cases.tsv` as `hc.<case>`
-//! with GATK's GVCF golden `tests/golden/hc/gvcf/<case>.g.vcf` as the (plain, unindexed) input.
+//! with GATK's GVCF golden `tests/golden/hc/gvcf/<case>.g.vcf` as the (plain, unindexed) input,
+//! then the flow cases (plan 3c-2), derived from every `ok`/`ok+note` row of
+//! `tests/fixtures/hc/flow_cases.tsv` whose args hold `-ERC GVCF` as `flow.<case>` with GATK's
+//! flow gVCF `tests/golden/hc/flow/<case>.g.vcf` as the input (the non-flow `.normal` twins
+//! included, as `flow.<case>.normal`).
 #![allow(dead_code)]
 
 use std::fs;
@@ -36,7 +40,7 @@ fn input_path(spec: &str) -> PathBuf {
     }
 }
 
-/// Every case: the rows of `cases.tsv`, then the derived `hc.*` cases.
+/// Every case: the rows of `cases.tsv`, then the derived `hc.*` and `flow.*` cases.
 pub fn ggvcf_cases() -> Vec<GgvcfCase> {
     let path = root().join("tests/fixtures/ggvcf/cases.tsv");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -73,6 +77,26 @@ pub fn ggvcf_cases() -> Vec<GgvcfCase> {
         cases.push(GgvcfCase {
             name: format!("hc.{}", f[0]),
             input: root().join(format!("tests/golden/hc/gvcf/{}.g.vcf", f[0])),
+            reference: format!("hc/{}", f[2]),
+            expect: "ok".to_string(),
+            args: Vec::new(),
+        });
+    }
+    let path = root().join("tests/fixtures/hc/flow_cases.tsv");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    for l in text
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let f: Vec<&str> = l.split('\t').collect();
+        assert_eq!(f.len(), 7, "flow_cases.tsv row: {l}");
+        let gvcf = format!(" {} ", f[6]).contains(" -ERC GVCF ");
+        if !gvcf || !matches!(f[5], "ok" | "ok+note") {
+            continue;
+        }
+        cases.push(GgvcfCase {
+            name: format!("flow.{}", f[0]),
+            input: root().join(format!("tests/golden/hc/flow/{}.g.vcf", f[0])),
             reference: format!("hc/{}", f[2]),
             expect: "ok".to_string(),
             args: Vec::new(),

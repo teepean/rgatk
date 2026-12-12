@@ -1343,22 +1343,103 @@ fn flow_mode_runs() {
     assert!(header[at - 1].starts_with("##FORMAT") && header[at + 1].starts_with("##INFO"));
 }
 
-/// `--flow-mode ADVANCED --sample-ploidy 1` with allele filtering (GATK stops there): the run
-/// completes with rgatk's ploidy-1 note in the header and the warning printed once; with
-/// `--flow-filter-alleles false` (GATK's haploid run) neither. `RGATK_HC_STATS=1` names the
-/// pruner's tie cut-off regions (none on this fixture).
+/// wgsextract-cli's flow-mode gVCF command (`core/reference_evidence.py`: `-O`, `--tmp-dir`, the
+/// flow arguments, `--sample-ploidy`, then `-ERC GVCF` and its bands `GATK_BANDS = "10,20,30,60"`)
+/// as `gatk HaplotypeCaller` on the synthetic Ultima fixture `flow_basic`: GATK's gVCF
+/// (tests/golden/hc/flow/flow_basic.g.g.vcf), header and records, BGZF with a `.tbi`, plus one
+/// `##GATKCommandLine` line recording the command line (between the FORMAT and GVCFBlock lines,
+/// as GATK places it).
+#[test]
+fn flow_gvcf_wgsextract_command_equals_golden() {
+    let bins = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.g.vcf.gz");
+    let args = strs(&[
+        "HaplotypeCaller",
+        "-R",
+        &s(&root().join("tests/fixtures/hc/flow/ref_flow.fa")),
+        "-I",
+        &s(&hc_input("flow_basic.bam")),
+        "-O",
+        &s(&out),
+        "--tmp-dir",
+        &s(dir.path()),
+        "--flow-mode",
+        "ADVANCED",
+        "--sample-ploidy",
+        "2",
+        "-ERC",
+        "GVCF",
+        "-GQB",
+        "10",
+        "-GQB",
+        "20",
+        "-GQB",
+        "30",
+        "-GQB",
+        "60",
+    ]);
+    let o = run_in(dir.path(), &bin_as(bins.path(), "gatk"), &args);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let text = vcf_text(&out);
+    let golden = std::fs::read(root().join("tests/golden/hc/flow/flow_basic.g.g.vcf")).unwrap();
+    assert!(
+        without_command_line(&text) == golden,
+        "the gVCF differs from GATK's flow_basic.g"
+    );
+    let lines = command_lines(&text);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(&format!(" {}\"", args[1..].join(" "))),
+        "{}",
+        lines[0]
+    );
+    let text = String::from_utf8(text).unwrap();
+    let header: Vec<&str> = text.lines().take_while(|l| l.starts_with("##")).collect();
+    let at = header
+        .iter()
+        .position(|l| l.starts_with("##GATKCommandLine"))
+        .unwrap();
+    assert!(header[at - 1].starts_with("##FORMAT"), "{}", header[at - 1]);
+    assert!(
+        header[at + 1].starts_with("##GVCFBlock"),
+        "{}",
+        header[at + 1]
+    );
+    assert_eq!(
+        names_in(dir.path()),
+        ["out.g.vcf.gz", "out.g.vcf.gz.tbi"],
+        "the output and its index only"
+    );
+}
+
+/// `--flow-mode ADVANCED --sample-ploidy 1` with allele filtering (GATK stops there), as a VCF
+/// and as a gVCF with wgsextract-cli's bands: the run completes with rgatk's ploidy-1 note in the
+/// header and the warning printed once; with `--flow-filter-alleles false` (GATK's haploid run)
+/// neither, and the output is GATK's. `RGATK_HC_STATS=1` names the pruner's tie cut-off regions
+/// (none on this fixture).
 #[test]
 fn flow_mode_ploidy1_note_and_warning() {
     const TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 \
                         equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele \
                         filtering at ploidy 2 and everything else at ploidy 1.";
     let bins = tempfile::tempdir().unwrap();
-    for (extra, noted) in [
-        (&[][..], true),
-        (&["--flow-filter-alleles", "false"][..], false),
-    ] {
+    let gvcf = [
+        "-ERC", "GVCF", "-GQB", "10", "-GQB", "20", "-GQB", "30", "-GQB", "60",
+    ];
+    for ((file, erc, unnoted_golden), (extra, noted)) in [
+        ("out.vcf", &[][..], "flow_basic.p1nf.vcf"),
+        ("out.g.vcf", &gvcf[..], "flow_basic.g.p1nf.g.vcf"),
+    ]
+    .into_iter()
+    .flat_map(|output| {
+        [
+            (output, (&[][..], true)),
+            (output, (&["--flow-filter-alleles", "false"][..], false)),
+        ]
+    }) {
         let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out.vcf");
+        let out = dir.path().join(file);
         let mut args = strs(&[
             "HaplotypeCaller",
             "-R",
@@ -1374,6 +1455,7 @@ fn flow_mode_ploidy1_note_and_warning() {
             "--RGATK_THREADS",
             "3",
         ]);
+        args.extend(strs(erc));
         args.extend(strs(extra));
         let o = Command::new(bin_as(bins.path(), "gatk"))
             .args(&args)
@@ -1392,15 +1474,15 @@ fn flow_mode_ploidy1_note_and_warning() {
         let vcf = String::from_utf8(std::fs::read(&out).unwrap()).unwrap();
         let note = format!("##rgatkNote=<ID=FlowModePloidy1,Description=\"{TEXT}\">");
         let header: Vec<&str> = vcf.lines().take_while(|l| l.starts_with('#')).collect();
-        assert_eq!(header.contains(&note.as_str()), noted, "{extra:?}");
+        assert_eq!(header.contains(&note.as_str()), noted, "{file} {extra:?}");
         if noted {
             let at = header.iter().position(|l| *l == note).unwrap();
             assert!(header[at - 1].starts_with("##contig="));
             assert_eq!(header[at + 1], "##source=HaplotypeCaller");
         } else {
             let golden =
-                std::fs::read(root().join("tests/golden/hc/flow/flow_basic.p1nf.vcf")).unwrap();
-            assert!(without_command_line(vcf.as_bytes()) == golden);
+                std::fs::read(root().join("tests/golden/hc/flow").join(unnoted_golden)).unwrap();
+            assert!(without_command_line(vcf.as_bytes()) == golden, "{file}");
         }
     }
 }

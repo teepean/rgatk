@@ -5,7 +5,11 @@
 #
 # Cases: every row of tests/fixtures/ggvcf/cases.tsv (columns: case, input, ref, expect, args; see
 # its header), then the plan-6 cases, derived: every ok row of tests/fixtures/hc/gvcf_cases.tsv as
-# hc.<case>, input plain:tests/golden/hc/gvcf/<case>.g.vcf, ref hc/<that row's ref>, expect ok.
+# hc.<case>, input plain:tests/golden/hc/gvcf/<case>.g.vcf, ref hc/<that row's ref>, expect ok;
+# then the flow GVCF cases (plan 3c-2), derived: every ok or ok+note row of
+# tests/fixtures/hc/flow_cases.tsv whose args hold `-ERC GVCF` as flow.<case>, input
+# plain:tests/golden/hc/flow/<case>.g.vcf (GATK's gVCF; the .normal twins included), ref
+# hc/<that row's ref>, expect ok.
 #
 # Inputs: bgzf:<fixture> is tests/golden/ggvcf/inputs/<fixture>.g.vcf.gz + .tbi (bgzip, then
 # `tabix -p vcf`, from tests/fixtures/ggvcf/<fixture>.g.vcf), built only when either file is
@@ -50,6 +54,13 @@ all_cases() { # every case row: case input ref expect args
     [ "$expect" = ok ] || continue
     printf 'hc.%s\tplain:tests/golden/hc/gvcf/%s.g.vcf\thc/%s\tok\t-\n' "$name" "$name" "$ref"
   done <tests/fixtures/hc/gvcf_cases.tsv
+  while IFS=$'\t' read -r name fixture ref input ploidy expect args; do
+    [ -z "$name" ] && continue
+    case "$name" in '#'*) continue ;; esac
+    case "$expect" in ok | ok+note) ;; *) continue ;; esac
+    case " $args " in *" -ERC GVCF "*) ;; *) continue ;; esac
+    printf 'flow.%s\tplain:tests/golden/hc/flow/%s.g.vcf\thc/%s\tok\t-\n' "$name" "$name" "$ref"
+  done <tests/fixtures/hc/flow_cases.tsv
 }
 
 input_for() { # input spec -> path (bgzf inputs built when missing)
