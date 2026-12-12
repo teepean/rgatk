@@ -149,6 +149,7 @@ pub fn input(case: &Case) -> PathBuf {
         "bam" => inputs.join(format!("{}.bam", case.fixture)),
         "cram" => inputs.join(format!("{}.cram", case.fixture)),
         "cram30" => inputs.join(format!("{}.cram30.cram", case.fixture)),
+        "cram21" => inputs.join(format!("{}.cram21.cram", case.fixture)),
         "bam-raw" => inputs.join(format!("{}.raw.bam", case.fixture)),
         other => panic!("{}: unknown input kind {other}", case.name),
     }

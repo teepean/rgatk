@@ -23,6 +23,7 @@ use noodles::csi::BinningIndex;
 use noodles::sam::alignment::record_buf::data::field::Value as ValueBuf;
 use noodles::sam::alignment::record_buf::Data;
 use noodles::{bam, bgzf, cram, csi, fasta, sam};
+use rgatk_common::cram21::CramInput;
 use rgatk_common::reference::Reference;
 
 use crate::{HcError, Interval};
@@ -113,7 +114,11 @@ pub fn iupac_transform(read: &mut HcRead) -> Result<(), HcError> {
 
 enum Format {
     Bam,
-    Cram,
+    /// CRAM of version `major.minor` (2.1 is read through `rgatk_common::cram21`).
+    Cram {
+        major: u8,
+        minor: u8,
+    },
 }
 
 enum Source {
@@ -122,7 +127,7 @@ enum Source {
         index: Box<dyn BinningIndex + Send>,
     },
     Cram {
-        reader: cram::io::Reader<BufReader<File>>,
+        reader: cram::io::Reader<BufReader<CramInput<File>>>,
         index: cram::crai::Index,
         repository: fasta::Repository,
         /// The contig of the last query: the repository is cleared when it changes.
@@ -213,7 +218,7 @@ impl ReadSource {
                 .map(|f| BufReader::with_capacity(1 << 16, f))
                 .map_err(io_err)
         };
-        let is_cram = matches!(format, Format::Cram);
+        let is_cram = matches!(format, Format::Cram { .. });
         let (header, source) = match format {
             Format::Bam => {
                 let mut reader = bam::io::Reader::new(file()?);
@@ -230,8 +235,11 @@ impl ReadSource {
                 };
                 (header, Source::Bam { reader, index })
             }
-            Format::Cram => {
-                let mut reader = cram::io::Reader::new(file()?);
+            Format::Cram { major, minor } => {
+                let input = File::open(input)
+                    .and_then(|f| CramInput::open(f, major, minor))
+                    .map_err(io_err)?;
+                let mut reader = cram::io::Reader::new(BufReader::with_capacity(1 << 16, input));
                 let header = reader.read_header().map_err(io_err)?;
                 let index = cram::crai::fs::read(&index_path).map_err(index_err)?;
                 let repository = reference.new_repository()?;
@@ -408,7 +416,7 @@ fn find_index(input: &Path, format: &Format) -> Option<PathBuf> {
                 }
                 sibling(format!("{name}.bai")).or_else(|| sibling(format!("{name}.csi")))
             }
-            Format::Cram => {
+            Format::Cram { .. } => {
                 if let Some(stem) = name.strip_suffix(".cram") {
                     if let Some(p) = sibling(format!("{stem}.crai")) {
                         return Some(p);
@@ -424,17 +432,34 @@ fn find_index(input: &Path, format: &Format) -> Option<PathBuf> {
     })
 }
 
-/// BAM (BGZF whose data starts `BAM\1`) or CRAM (`CRAM` magic), by content.
+/// BAM (BGZF whose data starts `BAM\1`) or CRAM (`CRAM` magic), by content. A CRAM of a version
+/// htsjdk does not read fails here, before any index is looked for: htsjdk reads the CRAM header
+/// first (`CramIO.readCramHeader`, CramIO.java:131-132).
 fn detect_format(input: &Path) -> Result<Format, HcError> {
     let io_err = |source| HcError::Io {
         path: input.to_path_buf(),
         source,
     };
-    let mut magic = [0u8; 4];
+    let mut magic = [0u8; 6];
     let mut file = File::open(input).map_err(io_err)?;
     let n = read_up_to(&mut file, &mut magic).map_err(io_err)?;
-    if n == 4 && &magic == b"CRAM" {
-        return Ok(Format::Cram);
+    if n >= 4 && &magic[..4] == b"CRAM" {
+        let reads_err = |message| HcError::Reads {
+            path: input.to_path_buf(),
+            message,
+        };
+        if n < 6 {
+            // htsjdk reads the missing version bytes as -1.
+            let byte = |i: usize| if i < n { i32::from(magic[i]) } else { -1 };
+            return Err(reads_err(format!(
+                "CRAM version {}.{} is not supported",
+                byte(4),
+                byte(5)
+            )));
+        }
+        let (major, minor) = (magic[4], magic[5]);
+        rgatk_common::cram21::check_cram_version(major, minor).map_err(reads_err)?;
+        return Ok(Format::Cram { major, minor });
     }
     if n >= 2 && magic[..2] == [0x1f, 0x8b] {
         let mut bgzf = bgzf::io::Reader::new(File::open(input).map_err(io_err)?);
@@ -662,7 +687,7 @@ enum Inner<'a> {
         reader: csi::io::Query<'a, bgzf::io::Reader<BufReader<File>>>,
     },
     Cram {
-        reader: &'a mut cram::io::Reader<BufReader<File>>,
+        reader: &'a mut cram::io::Reader<BufReader<CramInput<File>>>,
         offsets: std::vec::IntoIter<u64>,
         repository: fasta::Repository,
         /// The current container's records, BAM-encoded (record blocks without `block_size`).
@@ -734,7 +759,7 @@ impl Query<'_> {
 /// does on CRAM decode, and its CIGAR path keeps htsjdk's CIGAR for `SEQ *` records); the
 /// remaining htsjdk decode differences are applied in `hc_read`.
 fn read_cram_container(
-    reader: &mut cram::io::Reader<BufReader<File>>,
+    reader: &mut cram::io::Reader<BufReader<CramInput<File>>>,
     offset: u64,
     header: &sam::Header,
     repository: &fasta::Repository,

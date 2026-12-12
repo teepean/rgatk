@@ -1,7 +1,8 @@
 //! noodles-cram as rgatk vendors and patches it (vendor/noodles-cram/RGATK-PATCHES.md): reads
 //! that run past their contig's end decode with `N` for the missing reference bases, as htsjdk
 //! reads them (hts-corpus B4), and containers and slices of span 0 are read (B6). Inputs are the
-//! HaplotypeCaller VCF-case inputs built by scripts/oracle/make-hc-vcf-cases.sh.
+//! HaplotypeCaller VCF-case inputs built by scripts/oracle/make-hc-vcf-cases.sh. CRAM 2.1 is read
+//! through `rgatk_common::cram21::CramInput` (hts-corpus B3).
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use noodles::sam::alignment::record::cigar::op::Kind;
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram, sam};
+use rgatk_common::cram21::CramInput;
 use rgatk_common::cram_record::write_as_bam;
 use rgatk_common::reference;
 
@@ -117,9 +119,14 @@ fn decode_cram_at(cram: &Path, reference: &Path) -> Vec<DecodedRead> {
 
 /// The BAM file `write_as_bam` makes of the CRAM at `cram`.
 fn decode_cram_to_bam(cram: &Path, reference: &Path) -> Vec<u8> {
+    decode_cram_stream_to_bam(File::open(cram).unwrap(), reference)
+}
+
+/// `decode_cram_to_bam` of the CRAM stream `inner`.
+fn decode_cram_stream_to_bam(inner: impl io::Read, reference: &Path) -> Vec<u8> {
     let reference = reference::open(reference).unwrap();
     let repository = reference.new_repository().unwrap();
-    let mut reader = cram::io::Reader::new(File::open(cram).unwrap());
+    let mut reader = cram::io::Reader::new(inner);
     let header: sam::Header = reader.read_header().unwrap();
     let mut writer = bam::io::Writer::new(Vec::new());
     writer.write_header(&header).unwrap();
@@ -294,4 +301,32 @@ fn lower_case_hex_tags_decode() {
         seen += 1;
     }
     assert_eq!(seen, 21);
+}
+
+/// A CRAM 2.1 file (samtools `version=2.1`) read through `CramInput` gives the records of the BAM of
+/// the same SAM (hts-corpus B3).
+#[test]
+fn cram21_decodes_as_cram30() {
+    let path = input("synthetic.cram21.cram");
+    let mut file = File::open(&path).unwrap();
+    let mut magic = [0u8; 6];
+    io::Read::read_exact(&mut file, &mut magic).unwrap();
+    assert_eq!(&magic, b"CRAM\x02\x01");
+    let stream = CramInput::open(file, 2, 1).unwrap();
+    let cram = bam_records(&decode_cram_stream_to_bam(stream, &fixture("ref.fa"))[..]);
+    let bam = read_bam("synthetic.bam");
+    assert!(!bam.is_empty());
+    let key = |r: &DecodedRead| {
+        (
+            r.name.clone(),
+            r.flags,
+            r.pos,
+            r.cigar.clone(),
+            r.seq.clone(),
+        )
+    };
+    assert_eq!(
+        cram.iter().map(key).collect::<Vec<_>>(),
+        bam.iter().map(key).collect::<Vec<_>>()
+    );
 }

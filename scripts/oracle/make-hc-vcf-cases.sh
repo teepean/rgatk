@@ -9,7 +9,8 @@
 # `samtools index`; CRAM: CRAM 3.0, `multi_seq_per_slice=1`, `UR` removed from every @SQ, +
 # .crai). Input kind cram30: <fixture>.cram30.cram, CRAM 3.0 with samtools' default slicing (no
 # `multi_seq_per_slice`, so each contig gets its own containers and slices), `UR` removed, +
-# .crai. Input kind bam-raw: <fixture>.raw.bam, built by scripts/oracle/sam-raw-pnext-bam.py
+# .crai. Input kind cram21: <fixture>.cram21.cram, the same as cram30 but CRAM 2.1
+# (`version=2.1`). Input kind bam-raw: <fixture>.raw.bam, built by scripts/oracle/sam-raw-pnext-bam.py
 # (PNEXT values below 0, which SAM text cannot carry) + `samtools index`. An input of a fixture
 # that cases.tsv or assembly_cases.tsv also uses belongs to those goldens and is only built if
 # missing; the inputs of the VCF-only fixtures are rebuilt on a full run. Per case, GATK runs
@@ -61,7 +62,8 @@ if [ "${#WANT[@]}" -eq 0 ]; then
     case "$OTHER_FIXTURES" in *" $fx "*) continue ;; esac
     rm -f "${INPUTS:?}/${fx:?}".bam "${INPUTS:?}/${fx:?}".bam.bai "${INPUTS:?}/${fx:?}".cram \
       "${INPUTS:?}/${fx:?}".cram.crai "${INPUTS:?}/${fx:?}".raw.bam "${INPUTS:?}/${fx:?}".raw.bam.bai \
-      "${INPUTS:?}/${fx:?}".cram30.cram "${INPUTS:?}/${fx:?}".cram30.cram.crai
+      "${INPUTS:?}/${fx:?}".cram30.cram "${INPUTS:?}/${fx:?}".cram30.cram.crai \
+      "${INPUTS:?}/${fx:?}".cram21.cram "${INPUTS:?}/${fx:?}".cram21.cram.crai
   done
 else
   for c in "${WANT[@]}"; do
@@ -88,11 +90,12 @@ input_for() { # fixture kind ref -> input path (built if missing)
       fi
       echo "$INPUTS/$fx.raw.bam"
       ;;
-    cram | cram30)
-      local out="$INPUTS/$fx.cram" opts=(--output-fmt-option multi_seq_per_slice=1)
+    cram | cram30 | cram21)
+      local out="$INPUTS/$fx.cram" opts=(--output-fmt-option multi_seq_per_slice=1) version=3.0
       [ "$kind" = cram30 ] && out="$INPUTS/$fx.cram30.cram" opts=()
+      [ "$kind" = cram21 ] && out="$INPUTS/$fx.cram21.cram" opts=() version=2.1
       if [ ! -f "$out" ]; then
-        samtools view -C -T "$FIX/$ref" --no-PG --output-fmt-option version=3.0 \
+        samtools view -C -T "$FIX/$ref" --no-PG --output-fmt-option version="$version" \
           "${opts[@]+"${opts[@]}"}" -o "$out.tmp" "$FIX/$fx.sam" &&
           samtools view -H --no-PG "$out.tmp" | sed $'s/\tUR:[^\t]*//' >"$out.hdr" &&
           samtools reheader --no-PG "$out.hdr" "$out.tmp" >"$out" &&

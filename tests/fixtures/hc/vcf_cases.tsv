@@ -79,3 +79,6 @@ zero_span.p2	zero_span	ref.fa	bam	2	ok	-
 zero_span.cram30	zero_span	ref.fa	cram30	2	ok	-
 # Lower-case H tag values in a CRAM (hts-corpus B5): hex_lower is synthetic.sam with XH:H:dead00beef on s00001-s00010, XU:H:CAFE on s00011-s00020, XM:H:Ab0F on s00021. htsjdk reads H as hex in either case.
 hex_lower.cram	hex_lower	ref.fa	cram	2	ok	-
+# CRAM 2.1 input (hts-corpus B3): the synthetic fixture as CRAM 2.1, read whole and with -L on both contigs (the chr2 interval seeks to a mid-file container from the .crai).
+synthetic.cram21	synthetic	ref.fa	cram21	2	ok	-
+synthetic.cram21.L	synthetic	ref.fa	cram21	2	ok	-L chr1:600-1300 -L chr2:200-1000
