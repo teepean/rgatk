@@ -2308,6 +2308,12 @@ void writeFilter() throws Exception {
 //       mapping: per new allele the old indexes ','-joined, ';'-joined (the new allele is the
 //       old allele of its first index); reads/filtered: names after retainEvidence ('-' if
 //       none); baseline/gls: bits ','-joined (or ERR ...)
+//   dnonref\t<case>\t<k>\t<bits>  plan 3c-2: a case whose alleles end with <NON_REF> holds
+//       likelihoods for the other (concrete) alleles only (dvals has their rows, mappings index
+//       them); each event, after retainEvidence, gets addNonReferenceAllele(NON_REF_ALLELE), as
+//       HaplotypeCallerGenotypingEngine does under -ERC GVCF, and this row (written just before
+//       the event's devent row) holds the <NON_REF> row it filled, per retained read ','-joined
+//       ('-' if none). The event's baseline and GLs then include <NON_REF>.
 import htsjdk.samtools.util.Locatable;
 import org.broadinstitute.hellbender.tools.walkers.genotyper.DRAGENGenotypesModel;
 import org.broadinstitute.hellbender.tools.walkers.genotyper.GenotypeLikelihoodCalculator;
@@ -2382,6 +2388,9 @@ void frdCase(List<String> out, String name, int ploidy, String alleleSpec, List<
     var alleles = new ArrayList<Allele>();
     for (String a : alleleSpec.split(","))
         alleles.add(Allele.create(a.replace("*", ""), a.endsWith("*")));
+    // a last <NON_REF> is added per event (addNonReferenceAllele); the likelihoods are the others'
+    boolean nonRef = alleleSpec.endsWith(",<NON_REF>");
+    if (nonRef) alleles.remove(alleles.size() - 1);
     out.add("dcase\t" + name + "\t" + ploidy + "\t" + alleleSpec);
     for (GATKRead r : reads) {
         var q = new ArrayList<String>();
@@ -2419,6 +2428,13 @@ void frdCase(List<String> out, String name, int ploidy, String alleleSpec, List<
         var win = new SimpleInterval("1", ws, we);
         ev.retainEvidence(r -> frdSoft(r, win));
         ev.setVariantCallingSubsetUsed(win);
+        if (nonRef) {
+            ev.addNonReferenceAllele(Allele.NON_REF_ALLELE);
+            int nr = ev.indexOfAllele(Allele.NON_REF_ALLELE);
+            var cells = new ArrayList<String>();
+            for (int r = 0; r < ev.sampleEvidenceCount(0); r++) cells.add(hex(ev.sampleMatrix(0).get(nr, r)));
+            out.add("dnonref\t" + name + "\t" + k + "\t" + (cells.isEmpty() ? "-" : String.join(",", cells)));
+        }
         String head = prefix + frdNames(ev.sampleEvidence(0)) + "\t" + frdNames(ev.filteredSampleEvidence(0)) + "\t";
         String baseline;
         try {
@@ -2679,6 +2695,112 @@ void frdPred(List<String> out) {
         }
 }
 
+// plan 3c-2 Task 4: <NON_REF> as the last allele (-ERC GVCF), FRD treating it as a full allele:
+// biallelic, multi-allelic (one event and two on one object) and only REF,<NON_REF> (its row NaN:
+// at most one concrete allele), at ploidy 2 and 1, with disqualified reads; concrete likelihoods
+// tied (<NON_REF> = the best) and -Infinity; then random cases.
+void frdNonRefCases(List<String> out) {
+    for (int ploidy : new int[] {2, 1}) {
+        var reads = List.of(
+            frdRead("f1", false, 90, "20M", 60, 30),
+            frdRead("f2", false, 85, "3S20M", 19, 25, 31),
+            frdRead("f3", false, 95, "2H10M", 1, 30),
+            frdRead("f4", false, 80, "21M", 255, 20, 40),
+            frdRead("r1", true, 92, "15M5S", 60, 33),
+            frdRead("r2", true, 99, "10M", 0, 12),
+            frdRead("r3", true, 88, "13M", 60, 30),
+            frdRead("x1", false, 103, "4S10M", 30, 30),
+            frdRead("x2", true, 80, "18M3S", 45, 30),
+            frdRead("d1", false, 90, "20M", 45, 30),
+            frdRead("d2", true, 95, "10M", 5, 30),
+            frdRead("d3", false, 200, "10M", 7, 30));
+        int[] sup = {1, 1, 0, 0, 0, 1, 0, 1, 0, -1, -1, -1};
+        frdCase(out, "nonref_bi" + ploidy, ploidy, "A*,C,<NON_REF>", reads,
+                frdVals(2, sup, -0.3, -12.0), frdOne(98, 102, 2));
+        int[] refSup = {0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1};
+        frdCase(out, "nonref_refonly" + ploidy, ploidy, "A*,<NON_REF>", reads,
+                frdVals(1, refSup, -0.3, -12.0), frdOne(98, 102, 1));
+    }
+    for (int ploidy : new int[] {2, 1}) {
+        var reads = List.of(
+            frdRead("m1", false, 90, "20M", 60, 30),
+            frdRead("m2", true, 91, "2S18M", 19, 30, 20),
+            frdRead("m3", false, 92, "20M", 1, 30),
+            frdRead("m4", true, 93, "1H20M", 0, 30),
+            frdRead("m5", false, 94, "20M", 255, 30),
+            frdRead("m6", true, 95, "20M", 30, 30),
+            frdRead("m7", false, 96, "20M", 31, 30),
+            frdRead("m8", true, 97, "20M", 99, 30),
+            frdRead("m9", false, 85, "5M2D15M", 100, 30),
+            frdRead("dq", true, 90, "20M", 2, 30),
+            frdRead("dr", false, 94, "20M", 60, 30));
+        int[] sup = {0, 1, 2, 2, 0, 1, 2, 0, 1, -1, -1};
+        frdCase(out, "nonref_multi" + ploidy, ploidy, "A*,C,AT,<NON_REF>", reads,
+                frdVals(3, sup, -0.2, -9.0), frdOne(98, 102, 3));
+        String[][] two = {{"0;1", "98", "102"}, {"0;2", "99", "103"}};
+        frdCase(out, "nonref_two" + ploidy, ploidy, "A*,C,AT,<NON_REF>", reads,
+                frdVals(3, sup, -0.2, -9.0), two);
+    }
+    {
+        var reads = List.of(
+            frdRead("t1", false, 90, "20M", 60, 30),
+            frdRead("t2", true, 91, "20M", 20, 30),
+            frdRead("t3", false, 92, "20M", 1, 30),
+            frdRead("t4", true, 93, "20M", 0, 30),
+            frdRead("t5", false, 94, "20M", 60, 30),
+            frdRead("dt", true, 90, "20M", 40, 30));
+        double[][] v = {{-0.5, -0.5, -1.0, NINF, -0.2, -300.0}, {-0.5, -2.0, -1.0, -0.1, NINF, -400.0},
+                        {-0.5, -4.0, -1.0, NINF, -3.0, -500.0}};
+        for (int ploidy : new int[] {2, 1})
+            frdCase(out, "nonref_ties" + ploidy, ploidy, "A*,C,G,<NON_REF>", reads, v, frdOne(98, 102, 3));
+    }
+}
+
+void frdNonRefRandomCases(List<String> out) {
+    var rnd = new Random(20261213);
+    for (int c = 0; c < 40; c++) {
+        int ploidy = 1 + rnd.nextInt(2);
+        int nAlleles = 1 + rnd.nextInt(4);
+        var spec = new ArrayList<String>();
+        spec.add("A*");
+        var pool = new ArrayList<>(Arrays.asList(FRD_ALLELES));
+        Collections.shuffle(pool, rnd);
+        for (int a = 1; a < nAlleles; a++) spec.add(pool.get(a - 1));
+        spec.add("<NON_REF>");
+        int nReads = rnd.nextInt(26);
+        var reads = new ArrayList<GATKRead>();
+        double[][] v = new double[nAlleles][nReads];
+        for (int r = 0; r < nReads; r++) {
+            int nq = 1 + rnd.nextInt(3);
+            int[] q = new int[nq];
+            for (int i = 0; i < nq; i++) q[i] = rnd.nextInt(20) == 0 ? 128 + rnd.nextInt(100) : rnd.nextInt(45);
+            reads.add(frdRead("q" + r, rnd.nextBoolean(), 75 + rnd.nextInt(32), frdRandomCigar(rnd),
+                    FRD_MQS[rnd.nextInt(FRD_MQS.length)], q));
+            boolean disq = rnd.nextInt(5) == 0;
+            int sup = rnd.nextInt(nAlleles);
+            for (int a = 0; a < nAlleles; a++) {
+                double x;
+                if (disq) x = -200.0 - 50 * rnd.nextDouble();
+                else if (a == sup) x = -rnd.nextDouble();
+                else if (rnd.nextInt(25) == 0) x = NINF;
+                else if (a > 0 && rnd.nextInt(8) == 0) x = v[0][r];
+                else x = -20.0 * rnd.nextDouble();
+                v[a][r] = x;
+            }
+        }
+        String[][] events;
+        if (nAlleles >= 3 && rnd.nextBoolean()) {
+            String rest = "";
+            for (int a = 2; a < nAlleles; a++) rest += ";" + a;
+            int w2 = 98 + rnd.nextInt(10);
+            events = new String[][] {{"0;1", "98", "102"}, {"0" + rest, String.valueOf(w2), String.valueOf(w2 + 4)}};
+        } else {
+            events = frdOne(98, 102, nAlleles);
+        }
+        frdCase(out, "nonref_rnd" + c, ploidy, String.join(",", spec), reads, v, events);
+    }
+}
+
 void writeFrd() throws Exception {
     frdReflect();
     var out = new ArrayList<String>();
@@ -2686,6 +2808,8 @@ void writeFrd() throws Exception {
     frdPred(out);
     frdHandCases(out);
     frdRandomCases(out);
+    frdNonRefCases(out);
+    frdNonRefRandomCases(out);
     Files.write(Paths.get(OUT_DIR + "flow_frd.tsv"), out);
     System.out.println("flow_frd.tsv lines: " + out.size());
 }

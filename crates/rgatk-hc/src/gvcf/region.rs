@@ -55,8 +55,17 @@
 //! clips reverted with `os`/`oe`, no low-quality tails clipped), `filterNonPassingReads` uses the
 //! mode's `--mapping-quality-threshold-for-genotyping`, flank clips slice the flow tags, and every
 //! section's model runs with GATK's flow flags ([`RefModelFlags::of`]: `flowBasedModel` true,
-//! `useSoftClippedBases` false). A flow region whose adaptive pruner stopped at its cap with tied
-//! chains is named in [`GvcfRegionOutput::pruner_tied_at_cut_off`].
+//! `useSoftClippedBases` false), a deferred region's variant span included
+//! ([`DeferredGvcfRegion::model`]). A region that reaches genotyping is genotyped as flow VCF
+//! mode genotypes it ([`genotype_trimmed_region_in`]: the flow likelihoods, the uncollapse, allele
+//! filtering), with `<NON_REF>` added to each event before FRD, which treats it as a full allele.
+//! An allele removed by filtering gives no call: its positions are reference sites of the variant
+//! span, computed from the reads realigned to the kept haplotypes, and a region left without a
+//! called genotype falls back to the whole region. The variant span's reads are the flow engine's
+//! survivors (its disqualified reads dropped), realigned copies that keep `os`/`oe`; its
+//! reference is the reference haplotype of the set genotyping used. A flow region whose adaptive
+//! pruner stopped at its cap with tied chains is named in
+//! [`GvcfRegionOutput::pruner_tied_at_cut_off`], whatever its output (deferred ones too).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -65,7 +74,7 @@ use noodles::sam;
 
 use super::{PlVec, RefSite};
 use crate::call_region::{
-    finish_event, finish_genotyped_events, genotype_trimmed_region, records_heap_bytes,
+    finish_event, finish_genotyped_events, genotype_trimmed_region_in, records_heap_bytes,
     AnnotationOptions, FinishedCall, GenotypedRegion, PendingRecord, RegionContext,
 };
 use crate::calling::CallingMode;
@@ -79,7 +88,7 @@ use crate::par::ResultBytes;
 use crate::phasing::phase_calls;
 use crate::reads::HcRead;
 use crate::refmodel::{
-    ref_confidence_items_in, ref_confidence_items_of, RefModelFlags, RefModelItem, RefSection,
+    ref_confidence_items_in, ref_confidence_items_of_in, RefModelFlags, RefModelItem, RefSection,
 };
 use crate::region_assembly::{
     assemble_region_keeping_reads, assemble_region_keeping_reads_with, filter_non_passing_reads_in,
@@ -166,9 +175,24 @@ pub struct DeferredGvcfRegion {
     /// None when a finished call already has one, so the fallback cannot be needed.
     fallback: Option<Result<Vec<GvcfPending>, HcError>>,
     variant_span: VariantSpan,
+    /// The run's reference-model flags ([`RefModelFlags::of`] its mode), for the variant span.
+    model: RefModelFlags,
 }
 
 impl DeferredGvcfRegion {
+    /// The reference-model flags the region's variant span is finished with: the run's
+    /// ([`RefModelFlags::of`] its mode).
+    pub fn model(&self) -> RefModelFlags {
+        self.model
+    }
+
+    /// The same region finished with the model's flags `model` (tests: a flow region finished
+    /// with [`RefModelFlags::NORMAL`] shows what the flags change).
+    #[doc(hidden)]
+    pub fn with_model(self, model: RefModelFlags) -> Self {
+        DeferredGvcfRegion { model, ..self }
+    }
+
     /// The rest of `callRegion` for the region, against the run's upstream-deletion queue
     /// `deletions` (in region order): per event in order, a finished call's deletions recorded,
     /// an event with `*` through `calculateGenotypes` with the live queue (its deletions
@@ -186,6 +210,7 @@ impl DeferredGvcfRegion {
             right_flank,
             fallback,
             variant_span,
+            model,
         } = self;
         let mut annotate = default_annotator(ploidy, options);
         let mut calls = Vec::new();
@@ -213,7 +238,7 @@ impl DeferredGvcfRegion {
             }),
             RegionTail::Calls(calls) => {
                 let mut items = left_flank?;
-                items.extend(variant_span_items(&variant_span, calls, ploidy)?);
+                items.extend(variant_span_items(&variant_span, calls, ploidy, model)?);
                 items.extend(right_flank?);
                 Ok(items)
             }
@@ -248,13 +273,14 @@ fn region_tail(
 }
 
 /// `calculateRefConfidence` over the variant span with `calls` (in order) inserted at their
-/// starts.
+/// starts, the model's flags `model`.
 fn variant_span_items(
     span: &VariantSpan,
     calls: Vec<FinishedCall>,
     ploidy: usize,
+    model: RefModelFlags,
 ) -> Result<Vec<GvcfPending>, HcError> {
-    let items_of_span = ref_confidence_items_of(&span.section(), &calls, ploidy)?;
+    let items_of_span = ref_confidence_items_of_in(&span.section(), &calls, ploidy, model)?;
     let starts: Vec<i32> = calls.iter().map(|c| c.vc.start).collect();
     let mut slots: Vec<Option<FinishedCall>> = calls.into_iter().map(Some).collect();
     let mut items = Vec::with_capacity(items_of_span.len());
@@ -370,7 +396,7 @@ pub fn call_region_gvcf_with(
         ));
     };
     if let Some(t) = ra.trimmed.take_if(|t| t.reaches_genotyping) {
-        return call_genotyped_region(region, ra, t, ploidy, options, ctx);
+        return call_genotyped_region(region, header, ra, t, ploidy, options, NORMAL_SECTIONS, ctx);
     }
     // Trimming found no variation; or no variation / no reads after the filters
     // (referenceModelForNoVariation(region, false): the region was finalised by assembleReads).
@@ -382,8 +408,11 @@ pub fn call_region_gvcf_with(
 /// (see the module documentation) an inactive region is finalised in flow mode and goes to
 /// [`reference_model_for_no_variation_in`]; an active one is assembled in flow mode (its
 /// read-group errors are raised there), and when trimming finds no variation, or none reaches
-/// genotyping, its finalised reads go to [`reference_model_for_no_variation_in`]. A region
-/// without reads gives [`no_read_output`], as in normal mode (every flag is moot without reads).
+/// genotyping, its finalised reads go to [`reference_model_for_no_variation_in`]. A region that
+/// reaches genotyping is genotyped with the flow likelihoods and `<NON_REF>` (FRD treating it as
+/// a full allele, allele filtering before it), and its sections (flanks, variant span, fallback,
+/// a deferred region's tail) all use the flow model. A region without reads gives
+/// [`no_read_output`], as in normal mode (every flag is moot without reads).
 pub fn call_region_gvcf_in(
     region: &AssemblyRegion,
     header: &sam::Header,
@@ -425,8 +454,14 @@ pub fn call_region_gvcf_in(
         .as_ref()
         .is_some_and(|f| f.pruner_tied_at_cut_off)
         .then_some((region.span.contig, region.span.start, region.span.end));
-    if ra.trimmed.as_ref().is_some_and(|t| t.reaches_genotyping) {
-        return Err(HcError::Internal("flow GVCF genotyping: Task 4".to_owned()));
+    if let Some(t) = ra.trimmed.take_if(|t| t.reaches_genotyping) {
+        let sections = SectionMode {
+            mode,
+            groups: Some(groups),
+        };
+        let mut out = call_genotyped_region(region, header, ra, t, ploidy, options, sections, ctx)?;
+        out.pruner_tied_at_cut_off = tied;
+        return Ok(out);
     }
     // Trimming found no variation; or no variation / no reads after the filters
     // (referenceModelForNoVariation(region, false): the region was finalised by assembleReads).
@@ -437,33 +472,59 @@ pub fn call_region_gvcf_in(
 }
 
 /// `callRegion` from the likelihoods on, for a region of assembly `ra` whose trimmed set `t`
-/// (taken out of `ra`) reaches genotyping. A region with an event carrying `*` is handed to the
-/// ordered stage ([`GvcfPending::Deferred`]); otherwise its first failure in event order is the
-/// error.
+/// (taken out of `ra`) reaches genotyping, in `sections.mode` (`header` is the reads header, the
+/// flow likelihoods' read groups). A region with an event carrying `*` is handed to the ordered
+/// stage ([`GvcfPending::Deferred`]); otherwise its first failure in event order is the error.
+/// Every section (flanks, variant span, whole-region fallback) runs in `sections`.
+#[allow(clippy::too_many_arguments)]
 fn call_genotyped_region(
     region: &AssemblyRegion,
+    header: &sam::Header,
     mut ra: RegionAssembly,
     t: TrimmedAssembly,
     ploidy: usize,
     options: AnnotationOptions,
+    sections: SectionMode<'_>,
     ctx: &RegionContext<'_>,
 ) -> Result<GvcfRegionOutput, HcError> {
+    let mode = sections.mode;
     // realigned: changeEvidence(realignReadsToTheirBestHaplotype(...)), the genotyping
-    // likelihoods' reads (without the poorly modelled ones) realigned; the variant span's
-    // pileups read these.
+    // likelihoods' reads (without the poorly modelled ones: PairHMM's, or the flow engine's
+    // disqualified reads) realigned; the variant span's pileups read these. A realigned read is
+    // a copy that keeps the finalised read's tags, `os`/`oe` among them.
     let GenotypedRegion {
         realigned,
         events,
         failed,
         event_maps,
+        ref_bases,
         ..
-    } = genotype_trimmed_region(region, &ra, &t, ploidy, CallingMode::Gvcf, ctx)?;
+    } = genotype_trimmed_region_in(
+        region,
+        header,
+        &ra,
+        &t,
+        ploidy,
+        CallingMode::Gvcf,
+        mode,
+        ctx,
+    )?;
+    // calculateRefConfidence(assemblyResult.getReferenceHaplotype(), calledHaplotypes, ...):
+    // the reference haplotype of the set genotyping used (flow mode's uncollapsed set keeps the
+    // trimmed reference's bases), which calledHaplotypes must contain
+    if ref_bases != t.haplotypes[t.ref_index].bases {
+        return Err(HcError::Internal(
+            "the genotyped haplotypes' reference differs from the trimmed reference haplotype"
+                .to_owned(),
+        ));
+    }
     let records = finish_genotyped_events(events, failed, ploidy, options)?.records;
+    let model = RefModelFlags::of(mode);
     let variant_span = VariantSpan {
         contig: region.span.contig,
         span: t.span,
         padded_span: t.padded_span,
-        ref_bases: t.haplotypes[t.ref_index].bases.clone(),
+        ref_bases,
         reads: realigned,
     };
     let trim = ra.trim;
@@ -474,7 +535,7 @@ fn call_genotyped_region(
         // GATK computes the flanks and the fallback after the events (errors kept for then)
         let finalised = &ra.untrimmed.region_reads;
         let flank = |f: Option<Flank>| match f {
-            Some(f) => flank_reference_model(region, finalised, f, ploidy, NORMAL_SECTIONS),
+            Some(f) => flank_reference_model(region, finalised, f, ploidy, sections),
             None => Ok(Vec::new()),
         };
         let (left_flank, right_flank) = (flank(trim.left_flank), flank(trim.right_flank));
@@ -484,7 +545,7 @@ fn call_genotyped_region(
         });
         let fallback = (!finished_call_is_called).then(|| {
             let reads = std::mem::take(&mut ra.untrimmed.region_reads);
-            reference_model_for_no_variation(region, reads, ploidy).map(|o| o.items)
+            reference_model_for_no_variation_in(region, reads, ploidy, mode).map(|o| o.items)
         });
         let deferred = DeferredGvcfRegion {
             records,
@@ -495,6 +556,7 @@ fn call_genotyped_region(
             right_flank,
             fallback,
             variant_span,
+            model,
         };
         return Ok(GvcfRegionOutput {
             items: vec![GvcfPending::Deferred(Box::new(deferred))],
@@ -527,7 +589,7 @@ fn call_genotyped_region(
                 })
                 .collect();
             let reads = std::mem::take(&mut ra.untrimmed.region_reads);
-            items.extend(reference_model_for_no_variation(region, reads, ploidy)?.items);
+            items.extend(reference_model_for_no_variation_in(region, reads, ploidy, mode)?.items);
             return Ok(GvcfRegionOutput {
                 items,
                 ..Default::default()
@@ -542,21 +604,13 @@ fn call_genotyped_region(
     // right flank
     if let Some(flank) = trim.left_flank {
         items.extend(flank_reference_model(
-            region,
-            finalised,
-            flank,
-            ploidy,
-            NORMAL_SECTIONS,
+            region, finalised, flank, ploidy, sections,
         )?);
     }
-    items.extend(variant_span_items(&variant_span, calls, ploidy)?);
+    items.extend(variant_span_items(&variant_span, calls, ploidy, model)?);
     if let Some(flank) = trim.right_flank {
         items.extend(flank_reference_model(
-            region,
-            finalised,
-            flank,
-            ploidy,
-            NORMAL_SECTIONS,
+            region, finalised, flank, ploidy, sections,
         )?);
     }
     Ok(GvcfRegionOutput {
@@ -934,6 +988,7 @@ mod tests {
                 ref_bases: b"A".repeat(30),
                 reads: Vec::new(),
             },
+            model: RefModelFlags::NORMAL,
         }
     }
 

@@ -202,17 +202,8 @@ pub fn ref_confidence_items_in(
     ref_confidence_items_of_in(section, calls, ploidy, flags)
 }
 
-/// [`ref_confidence_items`] over anything holding the calls (the region stage's finished calls,
+/// [`ref_confidence_items_in`] over anything holding the calls (the region stage's finished calls,
 /// without cloning their records).
-pub(crate) fn ref_confidence_items_of<C: AsRef<VariantContext>>(
-    section: &RefSection<'_>,
-    calls: &[C],
-    ploidy: usize,
-) -> Result<Vec<RefModelItem>, HcError> {
-    ref_confidence_items_of_in(section, calls, ploidy, RefModelFlags::NORMAL)
-}
-
-/// [`ref_confidence_items_in`] over anything holding the calls.
 pub(crate) fn ref_confidence_items_of_in<C: AsRef<VariantContext>>(
     section: &RefSection<'_>,
     calls: &[C],

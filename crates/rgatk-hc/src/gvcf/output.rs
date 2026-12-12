@@ -20,6 +20,7 @@ use noodles::sam;
 use super::region::{GvcfPending, GvcfRegionOutput};
 use super::{GvcfBlockCombiner, GvcfItem};
 use crate::error::HcError;
+use crate::flow::EngineMode;
 use crate::output_stage::UpstreamDeletions;
 use crate::variant::VariantContext;
 use crate::vcf_out::{RecordOutput, VcfHeader};
@@ -129,6 +130,35 @@ impl GvcfCaller {
         create_index: bool,
         writer_threads: usize,
     ) -> Result<GvcfCaller, HcError> {
+        GvcfCaller::create_in(
+            path,
+            reads_header,
+            reference_names,
+            ploidy,
+            partitions,
+            floor_blocks,
+            command_line,
+            create_index,
+            writer_threads,
+            &EngineMode::Normal,
+        )
+    }
+
+    /// [`GvcfCaller::create`] for a run in `mode`: under `Flow` the header has flow mode's lines
+    /// ([`VcfHeader::with_flow_lines`] at `ploidy`). `Normal` is [`GvcfCaller::create`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_in(
+        path: &Path,
+        reads_header: &sam::Header,
+        reference_names: &[String],
+        ploidy: usize,
+        partitions: Vec<(i32, i32)>,
+        floor_blocks: bool,
+        command_line: Option<&str>,
+        create_index: bool,
+        writer_threads: usize,
+        mode: &EngineMode,
+    ) -> Result<GvcfCaller, HcError> {
         let out = RecordOutput::create(
             path,
             reads_header,
@@ -137,13 +167,17 @@ impl GvcfCaller {
             create_index,
             writer_threads,
             |dict, sample, command_line_line| {
-                VcfHeader::haplotype_caller_gvcf(
+                let header = VcfHeader::haplotype_caller_gvcf(
                     dict,
                     sample,
                     command_line_line,
                     ploidy,
                     &partitions,
-                )
+                );
+                match mode.flow() {
+                    Some(cfg) => header.with_flow_lines(cfg, ploidy),
+                    None => header,
+                }
             },
         )?;
         Ok(GvcfCaller {

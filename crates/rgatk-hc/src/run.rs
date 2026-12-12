@@ -548,7 +548,7 @@ fn run_gvcf(
         check_reads_only_contigs(&mut source, &reference, &EngineMode::of(config.flow), true)?;
     }
     let unthreaded = observer.is_some() || config.threads.is_single();
-    let mut out = GvcfCaller::create(
+    let mut out = GvcfCaller::create_in(
         &config.output,
         &header,
         &names,
@@ -560,6 +560,7 @@ fn run_gvcf(
             .then_some(config.command_line.as_str()),
         config.create_index,
         writer_threads(config.threads, unthreaded),
+        &EngineMode::of(config.flow),
     )?;
     let bypass = |region: &AssemblyRegion| match custom_stage {
         GvcfStage::Every(_) => None,
