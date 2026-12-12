@@ -356,6 +356,12 @@ copy of the reference, not committed.
   naming the read and suggests BAM output (noodles' writer would panic; GATK writes it, golden
   `past_end.cram_out`). CRAM input of such reads is read as htsjdk reads it, the missing reference
   bases as `N` (vendored noodles-cram, `vendor/noodles-cram/RGATK-PATCHES.md`).
+- CRAM input, multi-reference slice, read starting past its contig's end (K9): GATK fails with
+  `Requested start … is beyond the sequence length` (`Slice.java:493-505` →
+  `CRAMReferenceRegion.java:166-170`); rgatk (vendored noodles-cram) decodes it with `N` bases and
+  exits 0. No corpus file and no known writer produces it.
+- CRAM input with an all-zero slice MD5 (K10, pre-existing): noodles skips the MD5 check, htsjdk
+  always checks it (`Slice.java:678-692`); with a wrong reference GATK fails and rgatk does not.
 - `CREATE_INDEX` with CRAM output: rgatk writes a CRAM index, `<out>.cram.crai`; GATK writes a BAI
   over the CRAM named `<out>.cram.bai` (`SAMFileWriterFactory.java:650-660`), which only htsjdk
   reads. samtools and noodles need the `.crai` (golden `basic.index_cram`).

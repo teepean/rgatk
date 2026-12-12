@@ -71,3 +71,15 @@ context (`cram/structure/AlignmentContext.java:125-127`).
 
 Both only let rgatk's tests (`crates/rgatk-common/tests/cram_decode.rs`) read a slice's reference
 sequence context; rgatk's code does not use them.
+
+## Known differences from htsjdk
+
+Both are recorded as K9 and K10 in `docs/superpowers/results/2026-12-hts-corpus.md`.
+
+- **Multi-reference slice, read past its contig's end (K9):** htsjdk fetches the reference per
+  record (`Slice.java:493-505` → `CRAMReferenceRegion.java:166-170`) and fails with `Requested
+  start … is beyond the sequence length`. This crate checks only the slice start, so it decodes
+  such a read with `N` bases. No corpus file and no known writer produces it.
+- **All-zero slice MD5 (K10, pre-existing in noodles):** the MD5 check is skipped when the stored
+  MD5 is all zeros (`src/io/reader/container/slice.rs:521-530`); htsjdk always checks it
+  (`Slice.java:678-692`). With a wrong reference GATK fails and rgatk does not.

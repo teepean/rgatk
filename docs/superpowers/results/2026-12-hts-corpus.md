@@ -7,7 +7,7 @@ against rgatk built with `cargo build --release`, macOS arm64: at `3a04d99` for 
 `data/hc/corpus/` (git-ignored).
 
 **Status after the fixes:** all eight rgatk bugs found here (B1–B8) are fixed. Every row that was
-SAME is still SAME, and every remaining DIFF row is an accepted divergence (K1–K8). The tables
+SAME is still SAME, and every remaining DIFF row is an accepted divergence (K1–K8; K9 and K10 have no corpus row). The tables
 below give the rerun's figures; the first run's are kept where they explain the change.
 
 ## Inputs
@@ -164,7 +164,7 @@ SAME, or both tools fail with GATK's message (see "What changed" under Totals).
 | B7 | hc 1, hcgvcf 1 DIFF_EXIT | `bcftools/test/mpileup/mpileup-SCR.bam` | HaplotypeCaller | `number too small to fit in target type`; GATK calls it | records with PNEXT `-155264056` and RNEXT `*`; noodles rejects a mate position below -1, htsjdk keeps `PNEXT + 1` | `38d39ee`: HC reads raw BAM blocks and takes PNEXT raw, as htsjdk does. Both rows SAME |
 | B8 | mdflow 1, hc 1, hcgvcf 1 DIFF_EXIT | `samtools/test/dat/view.003.expected.sam [bam]` | MarkDuplicates, HaplotypeCaller | a BAM CIGAR op code 9 (`B`) on an unmapped read. MarkDuplicates: rgatk exited 0 where GATK fails (`Unrecognized CigarOperator: 9`, `BinaryCigarCodec.java:87`). HaplotypeCaller: rgatk failed (`invalid kind`) where GATK calls the file | htsjdk decodes a BAM CIGAR lazily. **HaplotypeCaller path (traced):** the interval filter on the reads query computes `getAlignmentEnd` only for reads without the unmapped flag (`BAMQueryMultipleIntervalsIteratorFilter.java:42-49`, `SAMRecord.java:610-619`), and `MappedReadFilter` rejects unmapped reads before any filter that reads the CIGAR. So GATK's HaplotypeCaller never decodes an unmapped read's CIGAR, but fails (`Unrecognized CigarOperator: 9`, exit 3) on a mapped one. Picard MarkDuplicates decodes the CIGAR of every record it writes (`BAMRecordCodec.encode` → `getCigar()`). rgatk HC decoded every CIGAR with noodles; rgatk MarkDuplicates copied unmapped records raw and never checked | HC `38d39ee`: CIGAR op codes decoded as htsjdk does, skipped for unmapped reads, `Unrecognized CigarOperator: N` on a mapped read (exit 1). MarkDuplicates `ad46980`, `5acfd12`: a written record with an op code above 8 fails with that message. hc and hcgvcf rows SAME; the mdflow row is BOTH_FAIL with GATK's message |
 
-### Known or accepted divergences (8 kinds, 243 rows)
+### Known or accepted divergences (10 kinds, 243 rows; K9 and K10 have no row)
 
 | # | Rows | Inputs | Tool | Divergence | Why accepted |
 |---|---|---|---|---|---|
@@ -176,6 +176,8 @@ SAME, or both tools fail with GATK's message (see "What changed" under Totals).
 | K6 | hc 8 DIFF_EXIT | `htslib/test/xx#rg.sam [bam]` / `[cram2.1]` / `[cram3.0]` (x1, x2), `samtools/test/stat/11_target.{bam,sam [bam]}` (and `[refhdr]`), `samtools/test/mpileup/indels.sam [bam] [refhdr]` | HaplotypeCaller | rgatk refuses a header with 2 samples; GATK calls them jointly | documented (README: one sample). The `[cram2.1]` row was hidden by B3 in the first run. In GVCF mode GATK refuses them too (`-ERC` needs a single sample), so hcgvcf has no K6 row |
 | K7 | mdflow 2 DIFF_OUTPUT | `htslib/test/ce#tag_padded.sam [cram3.0]`, `ce#tag_depadded.sam [cram3.0]` | MarkDuplicates | CRAM reads stored with QNAME `*` come out named `5`, `6`, `7` (their record numbers); GATK keeps `*`. The headers now match (B1 is fixed); the records differ | documented (`2026-12-markdup-cram.md`, "Missing read name") |
 | K8 | none (the corpus writes BAM only) | a read that runs past the end of its contig, as in `indel-AD.1.cram` | MarkDuplicates | with CRAM output (`-O x.cram`), rgatk stops with an error naming the read and suggests BAM output; GATK writes it. CRAM input of such reads, and BAM output, work since B4 | documented (README, "CRAM"; `2026-12-markdup-cram.md`, "Known differences (CRAM)") |
+| K9 | none (no corpus row, no known writer) | a multi-reference CRAM slice holding a read that starts past its contig's end | HaplotypeCaller, MarkDuplicates | GATK fails with `Requested start … is beyond the sequence length`: htsjdk fetches the reference per record in a multi-ref slice (`Slice.java:493-505` → `CRAMReferenceRegion.java:166-170`). rgatk, through the vendored noodles-cram, checks only the slice start and decodes the read with `N` bases, exit 0 | documented here, in `vendor/noodles-cram/RGATK-PATCHES.md` and in `2026-12-markdup-cram.md`; a code fix is deferred (Follow-ups) |
+| K10 | none (pre-existing; no corpus row) | a CRAM slice whose stored MD5 is all zeros, read with a wrong reference | HaplotypeCaller, MarkDuplicates | htsjdk always checks the slice MD5 (`Slice.java:678-692`) and fails on a mismatch. noodles skips the check when the stored MD5 is all zeros (`vendor/noodles-cram/src/io/reader/container/slice.rs:521-530`), so rgatk decodes against the wrong reference without an error | documented here, in `vendor/noodles-cram/RGATK-PATCHES.md` and in `2026-12-markdup-cram.md`; predates the branch |
 
 The `expect_fail` rows are accepted as they are: all of them are BOTH_FAIL (md, mdflow) or SKIP
 (the HaplotypeCaller cases); see "By expectation" under Totals.
@@ -245,3 +247,31 @@ as the case defines it; mdflow's `SILENT` is what removes the STRICT families.
 
 Per-run logs, commands, exits and diffs are in `data/hc/corpus/runs/<case>/<id>/{gatk,rgatk}/`.
 The summary is `data/hc/corpus/summary.tsv`.
+
+## Follow-ups (deferred)
+
+Copied from the git-ignored review ledger so they survive the merge. None changes a result in the
+corpus; K9 and K10 above are the divergences they relate to.
+
+- T1: GO/SS header-line order is pinned only by a unit test; the golden covers VN/SO only.
+- T2: no unit case for a backslash-quote or a quote-only `@SQ AS` value (`vcf_out.rs`; the code handles it).
+- T3: golden `mate_neg.p2` does not pin the negative PNEXT value (needs a forward read with RNEXT = PNEXT < 0 and small TLEN); the unit test `pnext_below_minus_one_is_htsjdk_mate_start` does.
+- T3: first assert of `read_block_splits_on_block_size` is vacuous (`crates/rgatk-hc/src/reads.rs:1233`; the next two cover truncation).
+- T3: `scripts/oracle/sam-raw-pnext-bam.py:62` can leave `out.bam.part` in `tests/golden/hc/inputs/`; the file has a shebang but mode 644.
+- T3: raw POS below -1 is now accepted (`wrapping_add`), GATK behaviour unverified, no fixture; `-VS STRICT` is ignored (pre-existing).
+- T4: no test for a mapped secondary or supplementary read with CIGAR op 9 (same code path as the primary read).
+- T5: replace the 2 vendored visibility changes (`RGATK-PATCHES.md`, "Test access") with `cram::fs::index` in `cram_decode.rs`, at the next re-vendor.
+- T5: code fix for K9 (check the reference range per record in a multi-ref slice).
+- T5: "Requested start" uses the FASTA length, htsjdk uses `@SQ LN`; moot for HC (`validate_dictionaries` requires equal lengths), MarkDuplicates only.
+- T6: no direct test of `write_as_bam`'s fallback branches with an invalid `H` tag (`XZ:H:zz`) on a `cram::Record`.
+- T6: no golden for a non-hex CRAM `H` tag (GATK exit 3 claimed from htsjdk's `NumberFormatException`; needs an oracle run).
+- T7: `crates/rgatk-common/src/cram21.rs:8-9` gives the wrong reason; noodles keeps a 2.1 slice header's tail bytes as opaque `optional_tags` (`vendor/noodles-cram/.../slice/header.rs:40,85`) and never reads them.
+- T7: golden `synthetic.cram21.L` does not catch a seek that ignores its target (unit test `seek_to_any_container_offset` does); optionally add a real htsjdk issue-1452 file.
+- T7: `README.md:284`, the HC Input bullet, is not rewrapped.
+- Review M4: the "op code > 8 is `Unrecognized CigarOperator`" rule exists twice (`reads.rs:852-890`, `rgatk-markdup/src/record.rs:324`) and `read_up_to` three times (`reads.rs:476`, `cram21.rs:256`, `rgatk-hc/src/ggvcf/reader.rs:364`); move into rgatk-common.
+- Review M5: `CramInput::open` (`cram21.rs:225`) makes the caller detect the version; MarkDuplicates does not use `check_cram_version` (`rgatk-markdup/src/error.rs:17`) and prints `CRAM 2.x is not supported` instead of GATK's `CRAM version X.Y is not supported` (K3).
+- Review M6: `with_contig_assemblies` re-parses the length from the formatted `##contig` line (`crates/rgatk-hc/src/vcf_out.rs:318-336`); pass the assemblies into `finish` instead.
+- Review M7: the vendored crate's own unit tests never run in CI (`clone_into_vec` feature branches, `decode_take` 0-byte checks); run them in CI or re-check by hand at the next re-vendor.
+- Review M8: `NOTICE:186`, the noodles-cram entry lacks the `____` separator the other entries use.
+- Review M9: `scripts/oracle/hts-corpus.sh:57,59` default `HTS_REPOS` and `HTS_BIN` to `/Users/teemu/...`; make them required or relative.
+- Review M10: `scripts/oracle/hts-corpus.sh:380` reuses a GATK run when only the paths in the command line are unchanged (put a `cksum` of the input in `cmd`), and `park` (`:348`) overwrites an earlier `*.stale` with `mv -f`.
