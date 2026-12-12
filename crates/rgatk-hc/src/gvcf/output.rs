@@ -209,18 +209,21 @@ mod tests {
         let r1 = stage
             .emit_region(GvcfRegionOutput {
                 items: (1..=10).map(|p| site(p, 99, 30)).collect(),
+                ..Default::default()
             })
             .unwrap();
         assert!(r1.is_empty());
         let r2 = stage
             .emit_region(GvcfRegionOutput {
                 items: (11..=20).map(|p| site(p, 99, 30)).collect(),
+                ..Default::default()
             })
             .unwrap();
         assert!(r2.is_empty());
         let r3 = stage
             .emit_region(GvcfRegionOutput {
                 items: vec![site(21, 5, 2)],
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(r3.len(), 1);
@@ -235,6 +238,7 @@ mod tests {
                     site(1, 10, 3),
                     GvcfPending::Failed(Box::new(HcError::Internal("boom".into()))),
                 ],
+                ..Default::default()
             })
             .unwrap_err();
         assert!(e.to_string().contains("boom"));
@@ -275,7 +279,12 @@ mod tests {
             GvcfPending::Finished(Box::new(call)),
         ];
         items.extend((3..=8).map(|p| site(p, 50, 20)));
-        let out = stage.emit_region(GvcfRegionOutput { items }).unwrap();
+        let out = stage
+            .emit_region(GvcfRegionOutput {
+                items,
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].start, out[0].end), (1, 2));
         assert_eq!(out[1].start, 3);
@@ -296,7 +305,12 @@ mod tests {
             sizes: vec![1],
         }];
         items.extend((1..=8).map(|p| site(p, 50, 20)));
-        let out = stage.emit_region(GvcfRegionOutput { items }).unwrap();
+        let out = stage
+            .emit_region(GvcfRegionOutput {
+                items,
+                ..Default::default()
+            })
+            .unwrap();
         assert!(out.is_empty());
         assert_eq!(stage.deletions.len(), 1);
         let last = stage.finish();
