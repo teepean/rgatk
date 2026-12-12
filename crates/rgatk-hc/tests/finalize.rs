@@ -221,3 +221,22 @@ fn equal_reads_keep_their_arrival_order() {
     assert_eq!(out[0].bases, b.bases);
     assert_eq!(out[1].bases, a.bases);
 }
+
+/// A region's reads carry reads-header contig indices; the region's own contig is a
+/// reference-dictionary index. When the reads header orders its contigs differently (here the
+/// region's contig is reference contig 1 and reads-header contig 0), finalize keeps the reads
+/// that lie on the region's contig by name (`region.reads_contig`), as GATK's
+/// `adaptorClippedRead.overlaps(region.getPaddedSpan())` compares contig names.
+#[test]
+fn reads_are_matched_to_the_region_contig_by_name_not_index() {
+    let mut on_contig = read("on", 500, "5M", b"ACGTA", &[30; 5]);
+    on_contig.contig = 0;
+    let mut other = read("other", 500, "5M", b"ACGTA", &[30; 5]);
+    other.contig = 1;
+    let mut r = region(450, 550, vec![on_contig, other]);
+    r.span.contig = 1;
+    r.reads_contig = 0;
+    let out = finalize_region(&r).unwrap();
+    let names: Vec<&[u8]> = out.iter().map(|r| r.name.as_slice()).collect();
+    assert_eq!(names, [b"on".as_slice()]);
+}

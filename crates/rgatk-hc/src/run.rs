@@ -67,7 +67,7 @@ use crate::read_likelihood_engine::LikelihoodSplit;
 use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
 use crate::vcf_out::{flow_ploidy1_note_applies, FLOW_PLOIDY1_NOTE_TEXT};
 use crate::{
-    find_regions_in, par, parse_intervals, whole_contigs_in_reads_order_in, DownsampleEvent,
+    find_regions_in, par, parse_intervals, whole_contigs_in_reads_order_for, DownsampleEvent,
     HcError, ReadSource,
 };
 
@@ -419,7 +419,12 @@ fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
     let reference = reference::open_gatk(&config.reference)?;
     let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
     let intervals = if config.intervals.is_empty() {
-        whole_contigs_in_reads_order_in(&mut source, &reference, &EngineMode::of(config.flow))?
+        whole_contigs_in_reads_order_for(
+            &mut source,
+            &reference,
+            &EngineMode::of(config.flow),
+            config.gvcf.is_some(),
+        )?
     } else {
         parse_intervals(&config.intervals, &reference.dictionary())?
     };

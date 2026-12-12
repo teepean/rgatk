@@ -52,7 +52,15 @@ pub const MIN_BASE_QUALITY_SCORE: u8 = 10;
 /// An assembly region with its reads (GATK `AssemblyRegion` as the iterator hands it out).
 #[derive(Clone)]
 pub struct AssemblyRegion {
+    /// The active span; `span.contig` indexes the reference dictionary.
     pub span: RegionSpan,
+    /// The same contig as an index into the reads header, the index space of the reads'
+    /// `HcRead::contig` and `mate_contig`: the two differ when the reads header orders its
+    /// contigs unlike the reference dictionary or lacks some of them (GATK matches contigs by
+    /// name, SequenceDictionaryUtils.java:110-112). The reader sets it from
+    /// [`crate::reads::ReadSource::reads_contig`], the one place the two are matched;
+    /// [`AssemblyRegion::new`] sets `span.contig` (a reads header ordered as the reference).
+    pub reads_contig: usize,
     /// The span padded by 100 on both sides, clipped to the contig
     /// (`IntervalUtils.trimIntervalToContig`, AssemblyRegion.java:88-95).
     pub padded_start: i32,
@@ -71,6 +79,7 @@ impl std::fmt::Debug for AssemblyRegion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AssemblyRegion")
             .field("span", &self.span)
+            .field("reads_contig", &self.reads_contig)
             .field("padded_start", &self.padded_start)
             .field("padded_end", &self.padded_end)
             .field("reads", &self.reads)
@@ -85,6 +94,7 @@ impl AssemblyRegion {
     pub fn new(span: RegionSpan, contig_len: i32) -> Self {
         AssemblyRegion {
             span,
+            reads_contig: span.contig,
             padded_start: (span.start - ASSEMBLY_REGION_PADDING).max(1),
             padded_end: span
                 .end
@@ -150,6 +160,21 @@ pub fn whole_contigs_in_reads_order_in(
     reference: &Reference,
     mode: &EngineMode,
 ) -> Result<Vec<Interval>, HcError> {
+    whole_contigs_in_reads_order_for(source, reference, mode, false)
+}
+
+/// [`whole_contigs_in_reads_order_in`], in GVCF mode when `gvcf`. GVCF mode processes every
+/// region, inactive ones included, and fetches each one's reference
+/// (`AssemblyRegion.getAssemblyRegionReference`), so a reads-header contig the reference lacks
+/// fails even without reads ([`HcError::MissingContigInReference`]; oracle cases
+/// tests/golden/hc/dict/gvcf_*). A read there that passes the filters fails first, as in normal
+/// mode, when its pileup fetches the contig's bases.
+pub fn whole_contigs_in_reads_order_for(
+    source: &mut ReadSource,
+    reference: &Reference,
+    mode: &EngineMode,
+    gvcf: bool,
+) -> Result<Vec<Interval>, HcError> {
     let dict = reference.dictionary();
     let mut out = Vec::new();
     let contigs: Vec<(String, i32)> = source
@@ -169,6 +194,12 @@ pub fn whole_contigs_in_reads_order_in(
         let Some(contig) = dict.iter().position(|(n, _)| *n == name) else {
             if source.has_filtered_reads_in(id, mode.read_filter_min_mq())? {
                 return Err(HcError::ContigNotInReference {
+                    contig: name,
+                    dictionary: dict.iter().map(|(n, _)| n.clone()).collect(),
+                });
+            }
+            if gvcf {
+                return Err(HcError::MissingContigInReference {
                     contig: name,
                     dictionary: dict.iter().map(|(n, _)| n.clone()).collect(),
                 });
@@ -381,6 +412,8 @@ pub type RegionSink<'a> = crate::par::Sink<'a, AssemblyRegion>;
 /// the previous one to the sink (`AssemblyRegionIterator.next` / `fillNextAssemblyRegionWithReads`).
 struct RegionLoader<'s> {
     contig_len: i32,
+    /// The shard's contig in the reads header ([`AssemblyRegion::reads_contig`]).
+    reads_contig: usize,
     contig_ref: Arc<[u8]>,
     /// `readCache` plus `ReadCachingIterator`'s cache: every read the locus iterator has taken
     /// and no region has consumed yet, in arrival order.
@@ -396,6 +429,7 @@ struct RegionLoader<'s> {
 impl RegionLoader<'_> {
     fn load(&mut self, span: RegionSpan) -> Result<(), HcError> {
         let mut region = AssemblyRegion::new(span, self.contig_len);
+        region.reads_contig = self.reads_contig;
         region.contig_ref = Arc::clone(&self.contig_ref);
         if let Some(previous) = &self.previous_reads {
             for read in previous {
@@ -464,11 +498,13 @@ pub(crate) struct Cutter<'s> {
 }
 
 impl<'s> Cutter<'s> {
-    /// A cutter for the shard on `contig` (`contig_len` bases, from the reads header) whose
-    /// last interval locus is `last_locus`; `contig_ref` is the contig's reference, shared by its
-    /// regions.
+    /// A cutter for the shard on `contig` (a reference-dictionary index; `reads_contig` is the
+    /// same contig's reads-header index, [`AssemblyRegion::reads_contig`]; `contig_len` bases,
+    /// from the reads header) whose last interval locus is `last_locus`; `contig_ref` is the
+    /// contig's reference, shared by its regions.
     pub(crate) fn new(
         contig: usize,
+        reads_contig: usize,
         contig_len: i32,
         last_locus: i32,
         contig_ref: Arc<[u8]>,
@@ -482,6 +518,7 @@ impl<'s> Cutter<'s> {
             pending: VecDeque::new(),
             loader: RegionLoader {
                 contig_len,
+                reads_contig,
                 contig_ref,
                 cache: VecDeque::new(),
                 previous_reads: None,
@@ -765,6 +802,7 @@ fn run_shard(
         LocusIterator::new(&intervals).with_samples(ReadSamples::from_header(&header));
     let mut cutter = Cutter::new(
         contig,
+        reads_id,
         contig_len,
         last_locus,
         Arc::clone(&ref_bases),
