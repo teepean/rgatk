@@ -108,7 +108,7 @@ fn run_all() -> Vec<(String, Option<AssemblyResultSet>)> {
             end: c.e,
             active: true,
         };
-        let mut region = AssemblyRegion::new(span, c.l);
+        let mut region = AssemblyRegion::new(span, span.contig, c.l);
         region.reads = c.reads.iter().map(|r| Arc::new(build_read(r, i))).collect();
         region.contig_ref = Arc::from(contig_ref);
         match assemble_reads(&region, &header) {
@@ -587,7 +587,7 @@ fn region_with_reads(contig_ref: &[u8], start: i32, end: i32, haps: &[Vec<u8>]) 
         end,
         active: true,
     };
-    let mut region = AssemblyRegion::new(span, contig_ref.len() as i32);
+    let mut region = AssemblyRegion::new(span, span.contig, contig_ref.len() as i32);
     region.contig_ref = Arc::from(contig_ref);
     let mut reads = Vec::new();
     for (i, h) in haps.iter().enumerate() {

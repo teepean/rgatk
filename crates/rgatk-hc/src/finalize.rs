@@ -8,7 +8,10 @@
 //! (`cleanOverlappingReadPairs`, `FragmentUtils.adjustQualsOfOverlappingPairedFragments`).
 //!
 //! The reads header is not needed: the sort uses contig indices and the engine runs a single
-//! sample, so the per-sample split of `cleanOverlappingReadPairs` is one group.
+//! sample, so the per-sample split of `cleanOverlappingReadPairs` is one group. Read contigs
+//! (`HcRead::contig`, `mate_contig`) are reads-header indices, as the reads header orders GATK's
+//! sort (`ReadCoordinateComparator(readsHeader)`); a read is on the region's contig when its
+//! contig is [`AssemblyRegion::reads_contig`], the region's contig matched by name.
 //!
 //! [`finalize_region_in`] adds flow mode (`--flow-mode ADVANCED`), whose arguments differ:
 //! `minTailQuality` is the mode's (`-mbq` minus one, so the byte −1 by default) and
@@ -56,11 +59,13 @@ fn err(msg: impl Into<String>) -> HcError {
     HcError::ReadClipping(msg.into())
 }
 
-/// `AssemblyBasedCallerUtils.HardClipAndPossiblyAddToCollection`.
+/// `AssemblyBasedCallerUtils.HardClipAndPossiblyAddToCollection`. `reads_contig` is the
+/// region's contig as a reads-header index ([`AssemblyRegion::reads_contig`]): GATK's
+/// `overlaps(region.getPaddedSpan())` compares contig names.
 fn clip_and_collect(
     clipper: ReadClipper,
     out: &mut Vec<HcRead>,
-    contig: usize,
+    reads_contig: usize,
     padded_start: i32,
     padded_end: i32,
     read: HcRead,
@@ -71,7 +76,7 @@ fn clip_and_collect(
             let clipped =
                 clipper.hard_clip_to_region(&adaptor_clipped, padded_start, padded_end)?;
             let overlaps = !adaptor_clipped.is_unmapped()
-                && adaptor_clipped.contig == contig
+                && adaptor_clipped.contig == reads_contig
                 && read_start(&adaptor_clipped) <= padded_end
                 && padded_start <= read_end(&adaptor_clipped);
             if read_start(&clipped) <= read_end(&clipped) && !is_empty(&clipped) && overlaps {
@@ -87,7 +92,7 @@ fn clip_and_collect(
 /// sorted by `ReadCoordinateComparator`, with overlapping mates' base qualities corrected.
 pub fn finalize_region(region: &AssemblyRegion) -> Result<Vec<HcRead>, HcError> {
     let clipper = ReadClipper::NORMAL;
-    let contig = region.span.contig;
+    let reads_contig = region.reads_contig;
     let mut reads_to_use = Vec::with_capacity(region.reads.len());
     for original in &region.reads {
         let temp = if !has_well_defined_fragment_size(original) {
@@ -99,7 +104,7 @@ pub fn finalize_region(region: &AssemblyRegion) -> Result<Vec<HcRead>, HcError> 
         clip_and_collect(
             clipper,
             &mut reads_to_use,
-            contig,
+            reads_contig,
             region.padded_start,
             region.padded_end,
             read,
@@ -164,7 +169,7 @@ pub(crate) fn finalize_region_with(
     groups: &FlowOrderReadGroups,
 ) -> Result<Vec<HcRead>, HcError> {
     let min_tail_quality = mode.min_tail_quality();
-    let contig = region.span.contig;
+    let reads_contig = region.reads_contig;
     let mut reads_to_use = Vec::with_capacity(region.reads.len());
     for original in &region.reads {
         // every clip keeps RG, so the read group decides for all of this read's clips
@@ -176,7 +181,7 @@ pub(crate) fn finalize_region_with(
         clip_and_collect(
             clipper,
             &mut reads_to_use,
-            contig,
+            reads_contig,
             region.padded_start,
             region.padded_end,
             read,

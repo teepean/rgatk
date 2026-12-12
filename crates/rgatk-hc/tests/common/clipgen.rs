@@ -462,7 +462,7 @@ pub fn build_region(rs: &RegionSpec) -> AssemblyRegion {
         end: rs.span_end,
         active: true,
     };
-    let mut region = AssemblyRegion::new(span, 1_000_000);
+    let mut region = AssemblyRegion::new(span, span.contig, 1_000_000);
     region.reads = rs.reads.iter().map(|s| Arc::new(build(s))).collect();
     region
 }

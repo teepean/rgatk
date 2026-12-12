@@ -237,6 +237,7 @@ fn flow_finalize_matches_gatk() {
                 end,
                 active: true,
             },
+            0,
             CONTIG_LEN,
         );
         region.reads = read_rows

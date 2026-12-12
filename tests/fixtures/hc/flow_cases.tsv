@@ -55,3 +55,8 @@ err_tp_unsigned	err_tp_unsigned	flow/ref_flow.fa	bam	2	fail:Value for tag tp is 
 err_t0_type	err_t0_type	flow/ref_flow.fa	bam	2	fail:Value for tag t0 is not a String	--flow-mode ADVANCED
 err_rg_missing	err_rg_missing	flow/ref_flow.fa	bam	2	fail:Offered read with sample name null to SamplePartitioner but this sample wasn't provided as one of possible samples at construction	--flow-mode ADVANCED
 err_mc_text	err_mc_text	flow/ref_flow.fa	bam	2	fail:For input string: "x"	--flow-mode ADVANCED
+# flow_basic_rev: flow_basic's reads under a reads header that lists flowB before flowA
+# (scripts/oracle/make-hc-reorder-fixtures.sh; GATK matches contigs by name).
+flow_basic_rev	flow_basic_rev	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
+flow_basic_rev.cram	flow_basic_rev	flow/ref_flow.fa	cram	2	ok	--flow-mode ADVANCED
+flow_basic_rev.L	flow_basic_rev	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -L flowA:800-1200 -L flowB:500-700

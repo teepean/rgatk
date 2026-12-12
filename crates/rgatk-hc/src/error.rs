@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, FeatureDataSource.java, ReferenceContext.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java, Event.java, QualityUtils.java, IntToDoubleFunctionCache.java, FlowBasedReadUtils.java and SamplePartitioner.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 IntervalUtils.java, HaplotypeCallerEngine.java (makeVCFWriter), GVCFBlockCombiner.java, HomRefBlock.java, FeatureDataSource.java, ReferenceContext.java, BaseUtils.java, PositionalDownsampler.java, ReservoirDownsampler.java, AlignmentStateMachine.java, BaseGraph.java, SeqGraph.java, KBestHaplotypeFinder.java, Haplotype.java, ReadThreadingAssembler.java, AssemblyResultSet.java, EventMap.java, Event.java, QualityUtils.java, IntToDoubleFunctionCache.java, FlowBasedReadUtils.java, AssemblyRegion.java (getReference) and SamplePartitioner.java (error messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The BadArgument message reproduces Barclay 5.0.0 CommandLineException.BadArgumentValue (Copyright Broad Institute; BSD 3-Clause, see NOTICE).
 // The VcfInput message follows htsjdk 4.2.0 AbstractVCFCodec.java generateException (MIT licence, Copyright (c) The Broad Institute).
 // The GvcfMerge messages reproduce GATK 4.6.2.0 AlleleSubsettingUtils.java, RMSMappingQuality.java and UserException.java (Apache License 2.0, as above).
@@ -76,6 +76,19 @@ pub enum HcError {
     /// message when it fetches the contig (`dictionary` is the reference's names, in order).
     #[error("Contig {contig} not present in the sequence dictionary [{}]", dictionary.join(", "))]
     ContigNotInReference {
+        contig: String,
+        dictionary: Vec<String>,
+    },
+    /// A contig of the reads header is not in the reference dictionary, in GVCF mode: GATK's
+    /// `UserException.MissingContigInSequenceDictionary` when it fetches the reference of the
+    /// contig's first region (AssemblyRegion.java:353-366; `dictionary` is the reference's names,
+    /// in order, as `ReadUtils.prettyPrintSequenceRecords` lists them).
+    #[error(
+        "Contig: {contig} not found in reference dictionary.\nPlease check that you are using a \
+         compatible reference for your data.\nReference Contigs: [{}]",
+        dictionary.join(", ")
+    )]
+    MissingContigInReference {
         contig: String,
         dictionary: Vec<String>,
     },

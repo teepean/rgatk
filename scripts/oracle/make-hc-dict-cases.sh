@@ -105,7 +105,13 @@ bam_extra_reads|std/ref.fa|extrareads/reads.bam|
 bam_extra_reads_L|std/ref.fa|extrareads/reads.bam|-L chr1
 bam_extra_mq0|std/ref.fa|extramq0/reads.bam|
 bam_m5|std/ref.fa|m5/reads.bam|
-cram_extra|std/ref.fa|cramextra/reads.cram|'
+cram_extra|std/ref.fa|cramextra/reads.cram|
+gvcf_bam_extra|std/ref.fa|extra/reads.bam|-ERC GVCF
+gvcf_bam_extra_L|std/ref.fa|extra/reads.bam|-ERC GVCF -L chr1
+gvcf_bam_extra_reads|std/ref.fa|extrareads/reads.bam|-ERC GVCF
+gvcf_bam_extra_mq0|std/ref.fa|extramq0/reads.bam|-ERC GVCF
+gvcf_bam_extra_gqb|std/ref.fa|extra/reads.bam|-ERC GVCF -GQB 0
+gvcf_bam_extra_reads_gqb|std/ref.fa|extrareads/reads.bam|-ERC GVCF -GQB 0'
 
 if ! scripts/oracle/gatk --version </dev/null >/dev/null 2>&1; then
   echo "GATK oracle is not usable (scripts/oracle/gatk --version failed)" >&2

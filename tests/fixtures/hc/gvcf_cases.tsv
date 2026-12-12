@@ -112,3 +112,9 @@ spandel_queue.p1	gvcf_spandel_queue	ref_asm.fa	bam	1	ok	-ERC GVCF
 spandel_queue.p2	gvcf_spandel_queue	ref_asm.fa	bam	2	ok	-ERC GVCF
 spandel_queue.split.p1	gvcf_spandel_queue	ref_asm.fa	bam	1	ok	-ERC GVCF -L chrA:900-1050 -L chrA:1052-1400 -L chrA:2050-2400 -L chrA:2900-3005 -L chrA:3010-3500
 spandel_queue.split.p2	gvcf_spandel_queue	ref_asm.fa	bam	2	ok	-ERC GVCF -L chrA:900-1050 -L chrA:1052-1400 -L chrA:2050-2400 -L chrA:2900-3005 -L chrA:3010-3500
+# Reads headers ordered or subset unlike the reference dictionary (see vcf_cases.tsv).
+synthetic_rev.p2	synthetic_rev	ref.fa	bam	2	ok	-ERC GVCF
+synthetic_rev.L	synthetic_rev	ref.fa	bam	2	ok	-ERC GVCF -L chr1:600-1300 -L chr2:200-1000
+pairs_rev.p2	pairs_rev	ref_asm.fa	bam	2	ok	-ERC GVCF
+synthetic_extra.p2	synthetic_extra	ref.fa	bam	2	fail:Contig: chr0 not found in reference dictionary.	-ERC GVCF
+synthetic_chr2.p2	synthetic_chr2	ref.fa	bam	2	ok	-ERC GVCF

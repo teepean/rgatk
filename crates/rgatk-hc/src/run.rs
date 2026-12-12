@@ -67,8 +67,8 @@ use crate::read_likelihood_engine::LikelihoodSplit;
 use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
 use crate::vcf_out::{flow_ploidy1_note_applies, FLOW_PLOIDY1_NOTE_TEXT};
 use crate::{
-    find_regions_in, par, parse_intervals, whole_contigs_in_reads_order_in, DownsampleEvent,
-    HcError, ReadSource,
+    check_reads_only_contigs, find_regions_in, par, parse_intervals, reads_order_contigs,
+    DownsampleEvent, HcError, ReadSource,
 };
 
 /// What a HaplotypeCaller run reads, writes and how.
@@ -413,13 +413,18 @@ struct RunInputs {
 }
 
 /// Opens `config`'s inputs, after checking that its output type is supported: the reference,
-/// the reads, and the intervals (`-L`, or every contig of the reads).
+/// the reads, and the intervals (`-L`, or every contig of the reads). In GVCF mode the checks of
+/// a reads contig the reference lacks ([`check_reads_only_contigs`]) are left to `run_gvcf`,
+/// which runs them after the GQ bands, in GATK's order.
 fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
     crate::vcf_out::output_kind(&config.output)?;
     let reference = reference::open_gatk(&config.reference)?;
     let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
     let intervals = if config.intervals.is_empty() {
-        whole_contigs_in_reads_order_in(&mut source, &reference, &EngineMode::of(config.flow))?
+        if config.gvcf.is_none() {
+            check_reads_only_contigs(&mut source, &reference, &EngineMode::of(config.flow), false)?;
+        }
+        reads_order_contigs(&source, &reference)
     } else {
         parse_intervals(&config.intervals, &reference.dictionary())?
     };
@@ -530,7 +535,12 @@ fn run_gvcf(
         gvcf: true,
         ..config.annotations
     };
+    // GATK checks the bands in onTraversalStart, and meets a reads contig the reference lacks
+    // only in the traversal.
     let partitions = parse_partitions(&gvcf.bands)?;
+    if config.intervals.is_empty() {
+        check_reads_only_contigs(&mut source, &reference, &EngineMode::of(config.flow), true)?;
+    }
     let unthreaded = observer.is_some() || config.threads.is_single();
     let mut out = GvcfCaller::create(
         &config.output,
