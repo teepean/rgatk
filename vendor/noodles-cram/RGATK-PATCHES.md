@@ -3,13 +3,17 @@
 This directory is noodles-cram 0.104.0 from crates.io (noodles commit
 20e88c4a436a201d99c7ce22513fd9570992b7b6, `noodles-cram/`), Copyright (c) 2018 Michael Macias,
 licensed under the MIT License (`LICENSE`, the noodles repository's `LICENSE.txt` at that commit;
-the crates.io package ships none). The package's `.cargo-ok` marker was dropped; every other file
-is as published, except for the changes below.
+the crates.io package ships none). The package's `.cargo-ok` marker was dropped and its `Cargo.lock`
+is not tracked (git-ignored with `vendor/*/target/`, which building or testing this crate on its
+own writes; the rgatk workspace uses its own lockfile); every other file is as published, except
+for the changes below.
 
 MIT, modified by rgatk contributors 2026. rgatk uses it through `[patch.crates-io]` in the
 workspace `Cargo.toml`; the directory is excluded from the workspace (`exclude = ["vendor"]`), so
-rgatk's clippy and tests do not cover it. Upstream's own tests still pass:
-`cargo test --manifest-path vendor/noodles-cram/Cargo.toml --offline`.
+rgatk's clippy and tests do not run its unit tests; `crates/rgatk-common/tests/cram_decode.rs`
+covers the patched behaviour in CI. Upstream's own tests (and the new unit tests) still pass:
+`cargo test --manifest-path vendor/noodles-cram/Cargo.toml` (needs the crate's dev-dependencies,
+so not `--offline` on a machine that has not fetched them).
 
 Every change is marked `// rgatk:` in the source. They make noodles read what htsjdk (GATK 4.6.2.0,
 htsjdk 4.2.0) reads; file:line references are to htsjdk 4.2.0

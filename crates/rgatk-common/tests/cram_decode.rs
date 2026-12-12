@@ -107,9 +107,14 @@ fn bam_records<R: io::Read>(inner: R) -> Vec<DecodedRead> {
 /// `cram::Record`, as HaplotypeCaller (`rgatk_hc::reads`) and MarkDuplicates
 /// (`rgatk_markdup::input`) read CRAM.
 fn decode_cram(name: &str, reference: &str) -> Vec<DecodedRead> {
-    let reference = reference::open(&fixture(reference)).unwrap();
+    decode_cram_at(&input(name), &fixture(reference))
+}
+
+/// `decode_cram` of the CRAM at `cram` with the reference at `reference`.
+fn decode_cram_at(cram: &Path, reference: &Path) -> Vec<DecodedRead> {
+    let reference = reference::open(reference).unwrap();
     let repository = reference.new_repository().unwrap();
-    let mut reader = cram::io::Reader::new(File::open(input(name)).unwrap());
+    let mut reader = cram::io::Reader::new(File::open(cram).unwrap());
     let header: sam::Header = reader.read_header().unwrap();
     let mut writer = bam::io::Writer::new(Vec::new());
     writer.write_header(&header).unwrap();
@@ -135,6 +140,43 @@ fn decode_cram(name: &str, reference: &str) -> Vec<DecodedRead> {
     }
     let bytes = writer.into_inner().finish().unwrap();
     bam_records(&bytes[..])
+}
+
+/// (name, SEQ) of the records of the CRAM at `cram`, decoded with the reference at `reference`
+/// through `cram::io::Reader::records` (noodles' `RecordBuf` conversion, which takes the bases from
+/// `Sequence::clone_into_vec`).
+fn record_bufs_at(cram: &Path, reference: &Path) -> Vec<(String, String)> {
+    let reference = reference::open(reference).unwrap();
+    let mut reader = cram::io::reader::Builder::default()
+        .set_reference_sequence_repository(reference.new_repository().unwrap())
+        .build_from_path(cram)
+        .unwrap();
+    let header: sam::Header = reader.read_header().unwrap();
+    reader
+        .records(&header)
+        .map(|result| {
+            let record = result.unwrap();
+            let name = record
+                .name()
+                .map(|n| String::from_utf8_lossy(n).into_owned())
+                .unwrap_or_default();
+            let seq = String::from_utf8(record.sequence().as_ref().to_vec()).unwrap();
+            (name, seq)
+        })
+        .collect()
+}
+
+/// (name, SEQ) of the records of the SAM text at `path`.
+fn sam_sequences(path: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with('@'))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f[0].to_string(), f[9].to_string())
+        })
+        .collect()
 }
 
 /// The records of the BAM `name` (in the inputs directory).
@@ -173,6 +215,31 @@ fn reads_past_the_contig_end_decode_as_from_bam() {
         assert_eq!((&c.name, &c.cigar, &c.seq), (&b.name, &b.cigar, &b.seq));
     }
     assert!(cram.iter().any(|r| r.name == "pe12" && r.end > 1500));
+}
+
+/// A CRAM written by htsjdk (GATK MarkDuplicates' CRAM output of the markdup `past_end` fixture)
+/// stores the bases past the contig's end as substitutions against the reference base, which
+/// htsjdk takes to be `N` there; samtools stores them as read bases instead, so only such a file
+/// shows that the missing reference bases decode as `N`. Both noodles paths (`cram::Record` →
+/// BAM, and `RecordBuf`) must give the fixture's SEQ.
+#[test]
+fn htsjdk_substitutions_past_the_contig_end_decode_against_n() {
+    let cram = root().join("tests/golden/markdup/cases/past_end.cram_both.cram");
+    let reference = root().join("tests/fixtures/markdup/ref.fa");
+    let mut want = sam_sequences(&root().join("tests/fixtures/markdup/past_end.sam"));
+    want.sort();
+    assert_eq!(want.len(), 6);
+
+    let mut got: Vec<_> = decode_cram_at(&cram, &reference)
+        .into_iter()
+        .map(|r| (r.name, r.seq))
+        .collect();
+    got.sort();
+    assert_eq!(got, want, "cram::Record -> BAM");
+
+    let mut got = record_bufs_at(&cram, &reference);
+    got.sort();
+    assert_eq!(got, want, "RecordBuf");
 }
 
 #[test]
