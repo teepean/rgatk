@@ -1,4 +1,6 @@
-# HaplotypeCaller flow mode (plan 3c-1a) results: front end and assembly
+# HaplotypeCaller flow mode results: front end and assembly (plan 3c-1a), VCF (plan 3c-1b)
+
+The VCF gates of plan 3c-1b are in [their own section](#plan-3c-1b-flow-mode-vcf-gates) below.
 
 Date: 2026-12-11. rgatk at the commit that adds this file. GATK 4.6.2.0 (htsjdk 4.2.0, Java 17
 on the Mac, GKL not loaded), `--flow-mode ADVANCED -AX QualByDepth`, `GATK_XMX=16g`. Real data:
@@ -63,6 +65,104 @@ Aggregate numbers only.
 | Assembly (`rgatk-hc-regions`, 1 thread) | 132 s, 199 MiB | 319 s, 1,243 MiB (full HaplotypeCaller) |
 
 GATK's times are for its whole run, so they bound its assembly work from above.
+
+## Plan 3c-1b: flow-mode VCF gates
+
+Date: 2026-12-12. rgatk at the commit that adds this section (branch `flow-3c1b`). GATK 4.6.2.0
+on the Mac (Java 17, `GATK_XMX=16g`); its outputs are the 3c-1a oracle runs, reused with
+`SKIP_GATK=1`. Real data: the deep Ultima 10 Mb BAM (`data/ug_chr20_10mb.sorted.bam`, GRCh38,
+the 10 Mb bed) and its CRAM 3.0 copy. Aggregate numbers only.
+
+### Verdict: ALL GATES PASS
+
+`SKIP_GATK=1 scripts/gate/hc-flow.sh` (cases `ug10mb`, `ug10mb.cram`, `ploidy1-nofilter`;
+`--RGATK_THREADS` 1 and 10; `RGATK_HC_STATS=1`):
+
+```
+GATE PASS ug10mb t1
+GATE PASS ug10mb t10
+GATE PASS ug10mb.cram t1
+GATE PASS ug10mb.cram t10
+GATE PASS ploidy1-nofilter t1
+GATE PASS ploidy1-nofilter t10
+ALL GATES PASS
+```
+
+Every run's header (without `##GATKCommandLine`) and records are `cmp`-identical to GATK's,
+and the 10-thread run's to the 1-thread run's.
+
+| Case | Ploidy, options | GATK record md5 (pinned) | Records | SUSP | `XC=1` | `FILTERED_HAPS>0` | Tie cut-off regions |
+|---|---|---|---|---|---|---|---|
+| `ug10mb` | 2 | `e894f2d1ace52f2df999121e1afbf170` | 18,081 | 3,331 | 307 | 10,210 | 16 |
+| `ug10mb.cram` | 2 | `e894f2d1ace52f2df999121e1afbf170` (same as the BAM) | 18,081 | 3,331 | 307 | 10,210 | 16 |
+| `ploidy1-nofilter` | 1, `--flow-filter-alleles false`, a 500 kb interval | `074f820067407c111a1260b2e32c8bae` | 200 | 0 | 4 | 0 | 0 |
+
+The counts are the same on both sides (GATK and rgatk at 1 and 10 threads). SUSP is
+`SUSP_NOISY_ADJACENT_TP_VARIANT`.
+
+- **Pruner tie cut-offs.** rgatk reports 16 regions (`RGATK_HC_STATS flow pruner tie cut-off`)
+  where the adaptive pruner stopped at its cap with tied chains queued, the same 16 in the BAM
+  and the CRAM run and at 1 and 10 threads. Every record in them is identical to GATK's: **no
+  record difference had to be accepted** under the pruner-divergence rule (0 differing records,
+  0 of them outside a tie region).
+- **Threads.** The records and header are identical at 1 and 10 threads. The `.vcf.gz` files
+  differ only in their `##GATKCommandLine` line, which holds the run's own argv
+  (`--RGATK_THREADS`, the output path) and date.
+- **Ploidy 1 with filtering** (the rgatk-only `FlowModePloidy1` path) has no GATK truth; it is
+  covered by the `flow_basic.p1` golden row.
+
+### Timings (idle Mac, 10 cores)
+
+From `gatk.log` and the gate's `rgatk.t<N>.log` (BSD `time -l`; peak memory footprint).
+
+| Case | GATK | rgatk, 1 thread | rgatk, 10 threads |
+|---|---|---|---|
+| `ug10mb` | 328.2 s, 1,211 MiB | 200.9 s, 188 MiB | 35.6 s, 282 MiB |
+| `ug10mb.cram` | 324.2 s, 1,419 MiB | 204.6 s, 302 MiB | 36.4 s, 407 MiB |
+| `ploidy1-nofilter` | 18.4 s, 804 MiB | 10.3 s, 99 MiB | 1.8 s, 183 MiB |
+
+Against the aims (reported, not gated), all met on `ug10mb`:
+- 10 threads at least 5x faster than GATK's 328 s (about 65 s or less): 35.6 s, 9.2x;
+- 1 thread no slower than 328 s: 200.9 s, 1.6x faster;
+- peak footprint at most GATK's 1.2 GiB: 188 MiB (1 thread), 282 MiB (10 threads).
+
+No profile was needed.
+
+### ug.chr20: BAM and CRAM truths differ
+
+The full chromosome 20 cases (`ug.chr20`, `ug.chr20.cram`, and the spot interval
+`ug.chr20.spot`) are pinned in `scripts/gate/hc-flow.sh` and are run on the Linux box. Their
+GATK truth comes from Linux with `-XX:+UnlockDiagnosticVMOptions -XX:-UseLibmIntrinsic`, verified
+by reproducing the Mac md5s of `ug10mb`, `ploidy1-nofilter` and `ug.chr20.spot`. The BAM truth
+(127,067 records) and the CRAM truth (127,022 records) differ, although both files hold the same
+reads: GATK flow mode depends on the input order among reads with equal start positions, and the
+two files order some of those reads differently. rgatk reads each file in its own order and must
+match each truth.
+
+### Gate script fixes
+
+`scripts/gate/hc-flow.sh` (committed before the runs):
+- record md5 pins for `ug.chr20.spot` (Mac), `ug.chr20` and `ug.chr20.cram` (Linux truth);
+- any CRAM input without a `.crai` is indexed with `samtools index`, then checked for the
+  `tp:B:c` flow tag;
+- `split_vcf` returns non-zero on a failed decompression, and that is a gate failure;
+- `cram_ok` drops samtools' broken-pipe messages, and lets any other message through;
+- a GATK run records `GATK_JAVA_OPTS` and `GATK_XMX` in `gatk.jvm`. `gatk.cmd` is unchanged, so
+  existing GATK outputs stay reusable.
+
+### Normal mode unchanged: ALL GATES PASS on both gate sets
+
+Re-run with this branch's release build (`SKIP_GATK=1` against the existing normal-mode GATK
+outputs), every case except `myh.wg` (hours on the Mac; its code paths are covered by the
+chromosome, X and MT cases):
+- `scripts/gate/hc-gate-all.sh myh.chr20 myh.xnonpar myh.xpar ug10mb ug.chr20`: 12 runs, every
+  one `GATE PASS`, `ALL GATES PASS`. Records are byte-identical across thread counts: 38,092
+  (myh.chr20, 1, 2, 3 and 10 threads), 25,993 (myh.xnonpar, 10), 2,784 (myh.xpar, 10), 23,586
+  (ug10mb, 1 and 10) and 162,958 (ug.chr20, 1, 2, 3 and 10).
+- `scripts/gate/hc-gvcf-gate-all.sh myh.chr20 myh.xnonpar myh.mt ug10mb ug10mb.default`: 10
+  runs, every one `GATE PASS`, `ALL GATES PASS`. Records are byte-identical across thread
+  counts: 1,341,415 (myh.chr20, 1, 2 and 10 threads), 9,463,757 (myh.xnonpar, 1 and 10), 28
+  (myh.mt, 1 and 10), 309,193 (ug10mb, 1 and 10) and 1,369,873 (ug10mb.default, 10).
 
 ## Oracle answers that contradicted the recon
 
