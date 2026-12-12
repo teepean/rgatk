@@ -469,7 +469,7 @@ impl Editor<'_> {
         };
         // BAMRecordCodec.encode (BAMRecordCodec.java:110-121) writes the CIGAR through
         // BinaryCigarCodec, which throws "Unrecognized CigarOperator" for a code above 8
-        // (CigarOperator.java:130-145); a long CIGAR in CG is decoded the same way.
+        // (CigarOperator.java:130-145); a long CIGAR in CG is checked in `take_long_cigar`, only where htsjdk decodes it.
         let raw_cigar = block
             .get(32 + usize::from(block[8])..)
             .map(|b| {
@@ -479,15 +479,6 @@ impl Editor<'_> {
             .unwrap_or(&[]);
         let cigar_error = |c| record::cigar_code_error(record::read_name(rec), c);
         record::check_cigar_codes(raw_cigar).map_err(cigar_error)?;
-        if let Some(TagValue::Array {
-            width: 4,
-            float: false,
-            payload,
-            ..
-        }) = attrs.get(*b"CG")
-        {
-            record::check_cigar_codes(payload).map_err(cigar_error)?;
-        }
         let long_cigar = take_long_cigar(block, &mut attrs).map_err(tag_error)?;
         match new_pg {
             Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
@@ -1173,6 +1164,8 @@ fn take_long_cigar<'a>(
         }) => (*count, payload.clone()),
         _ => return Err("CG tag is not an integer array".to_string()),
     };
+    // CigarOperator.java:130-145: decoding the CG ops throws before any length check.
+    record::check_cigar_codes(&payload).map_err(|c| format!("Unrecognized CigarOperator: {c}"))?;
     let (mut read_len, mut ref_len) = (0u64, 0u64);
     for chunk in payload.as_chunks::<4>().0 {
         let v = u32::from_le_bytes(*chunk);
@@ -1769,6 +1762,34 @@ mod tests {
         assert!(!editor(true)
             .write(&b, data_start, &rec, rec.flags(), true, &mut out)
             .unwrap());
+    }
+
+    #[test]
+    fn write_ignores_junk_cg_on_ordinary_cigar_but_refuses_it_on_sentinel() {
+        // htsjdk decodes CG only for a sentinel CIGAR (BAMRecord.java:278-279): on 2M the tag
+        // is an ordinary attribute, whatever its codes.
+        let junk = cg(&[(9, 1), (0, 1)], true);
+        let write = |ops: &[(u32, u32)]| {
+            let mut b = block(ops, 2);
+            b.extend_from_slice(&[0x11, 30, 30]); // SEQ "AA", QUAL
+            let data_start = crate::input::data_offset(&b).unwrap();
+            b.extend_from_slice(&junk);
+            let rec = bam::RecordRef::new(&b).unwrap();
+            let editor = Editor {
+                edits: RecordEdits::default(),
+                chained: None,
+                reference_lengths: &[],
+            };
+            let mut out = Vec::new();
+            editor.write(&b, data_start, &rec, rec.flags(), false, &mut out)
+        };
+        assert!(write(&[(0, 2)]).unwrap());
+        // A sentinel CIGAR does decode CG: op 9 fails, with the same message.
+        let e = write(&[(4, 2), (3, 1)]).unwrap_err();
+        assert!(
+            e.to_string().contains("Unrecognized CigarOperator: 9"),
+            "{e}"
+        );
     }
 
     // ---- Chunked (parallel) pass 2 against the sequential loop ----
