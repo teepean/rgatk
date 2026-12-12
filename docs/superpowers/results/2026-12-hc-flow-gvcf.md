@@ -247,8 +247,10 @@ Date: 2026-12-12. Linux, Ryzen 9 9950X (32 threads), otherwise idle; rgatk on co
 - `scripts/oracle/jmath-math-check.sh` printed `JMATH MATH == STRICTMATH`.
 - `ug.chr20.spot.gvcf` on that JVM has the Mac pin's md5 (`60868e58...`; 40,182 records; 62.24 s,
   1,457 MiB), so the JVM is truth. Both ug.chr20 md5s are now pinned in `scripts/gate/hc-flow.sh`.
-- **Part 2 is pending.** The 32-thread rgatk runs (`hc-flow.sh` and `ggvcf.sh`) and their `cmp`
-  against the 1-thread runs are not in yet: 32-thread results pending (Linux run).
+- **Part 2 (main `ffa03e6`):** `THREADS=32 hc-flow.sh` and `FLOW_CHR20_THREADS=32 ggvcf.sh` on both
+  ug.chr20 cases: `ALL GATES PASS`. In every case the 32-thread header and records are `cmp`-identical
+  to the 1-thread output and to GATK's. 1 tree-bin region (emulated) and 168 (BAM) / 170 (CRAM) tie
+  cut-off regions, as at 1 thread; 0 tree-bin errors.
 
 ### HaplotypeCaller GVCF (`scripts/gate/hc-flow.sh ug.chr20.gvcf ug.chr20.cram.gvcf`)
 
@@ -274,10 +276,10 @@ thread: `GATE PASS` on both.
 
 | Run | GATK | rgatk, 1 thread | rgatk, 32 threads |
 |---|---:|---:|---|
-| `ug.chr20.gvcf` | 1,877.65 s, 3,011 MiB | 1,631.43 s (1.15x), 326 MiB | pending |
-| `ug.chr20.cram.gvcf` | 2,043.65 s, 3,855 MiB | 1,684.18 s (1.21x), 386 MiB | pending |
-| GenotypeGVCFs, BAM gVCF | 9.24 s, 1,393 MiB | 2.24 s (4.1x), about 10 MiB | pending |
-| GenotypeGVCFs, CRAM gVCF | 9.39 s, 1,332 MiB | 2.21 s (4.2x), about 10 MiB | pending |
+| `ug.chr20.gvcf` | 1,877.65 s, 3,011 MiB | 1,631.43 s (1.15x), 326 MiB | 120.52 s (15.6x), 2,469 MiB |
+| `ug.chr20.cram.gvcf` | 2,043.65 s, 3,855 MiB | 1,684.18 s (1.21x), 386 MiB | 133.91 s (15.3x), 2,592 MiB |
+| GenotypeGVCFs, BAM gVCF | 9.24 s, 1,393 MiB | 2.24 s (4.1x), about 10 MiB | 0.54 s (17.1x), 326 MiB |
+| GenotypeGVCFs, CRAM gVCF | 9.39 s, 1,332 MiB | 2.21 s (4.2x), about 10 MiB | 0.49 s (19.2x), 345 MiB |
 
 Max RSS. The 10 MiB for GenotypeGVCFs was checked twice on Linux: GNU `time` on rgatk directly,
 and `/proc` `VmHWM`.
@@ -290,6 +292,6 @@ and `/proc` `VmHWM`.
 | ug10mb ploidy 1, `--flow-filter-alleles false` GVCF (Mac) | `GATE PASS ploidy1-nofilter.gvcf` at 1 and 10 threads; 2,651 records |
 | ug10mb ploidy 1 with filtering, GVCF (no truth) | Task 8 indirect gate: PASS (50,359 records, identical at 1, 2, 3, 8, 10 threads) |
 | GenotypeGVCFs on the flow gVCFs (Mac) | `ALL GATES PASS`, 10 runs; 18,081 records on the four 10 Mb cases, 200 on `flow.ploidy1-nofilter.gvcf` |
-| ug.chr20 BAM GVCF, ploidy 2 (Linux) | `GATE PASS` at 1 thread; 1,408,835 records. 32 threads: pending |
-| ug.chr20 CRAM GVCF, ploidy 2 (Linux) | `GATE PASS` at 1 thread; 1,408,782 records. 32 threads: pending |
-| GenotypeGVCFs on the ug.chr20 gVCFs (Linux) | `GATE PASS` at 1 thread; 127,031 and 127,024 records. 32 threads: pending |
+| ug.chr20 BAM GVCF, ploidy 2 (Linux) | `GATE PASS` at 1 thread; 1,408,835 records. `GATE PASS` at 32 threads, identical to 1 thread |
+| ug.chr20 CRAM GVCF, ploidy 2 (Linux) | `GATE PASS` at 1 thread; 1,408,782 records. `GATE PASS` at 32 threads, identical to 1 thread |
+| GenotypeGVCFs on the ug.chr20 gVCFs (Linux) | `GATE PASS` at 1 thread; 127,031 and 127,024 records. `GATE PASS` at 32 threads, identical to 1 thread |
