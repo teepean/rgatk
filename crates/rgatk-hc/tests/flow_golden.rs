@@ -27,6 +27,7 @@ use std::fs;
 use common::flowcases::{
     active_regions, first_difference, flow_case, flow_cases, flow_config_of, flow_exit,
     flow_golden, flow_gvcf_cases, flow_gvcf_ok_cases, flow_run_config, gvcf_locus, records,
+    PLOIDY1_NOTE,
 };
 use rgatk_hc::flow::FlowConfig;
 use rgatk_hc::gvcf::{gvcf_block_header_line, parse_partitions, DEFAULT_GQ_BANDS};
@@ -177,9 +178,6 @@ fn flow_goldens_answer_recon() {
         "flow_collapse: no XC=1 record"
     );
 }
-
-/// rgatk's ploidy-1 note (the flow-mode design, "Ploidy 1").
-const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
 
 /// The records of GATK's 35 `ok` VCF goldens, in all (137, 2 for each of the three legacy
 /// `kr`/`ti` rows, and fg_calls's 5).

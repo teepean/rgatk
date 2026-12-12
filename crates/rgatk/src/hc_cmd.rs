@@ -85,7 +85,7 @@ fn quality(s: &str) -> Result<u8, String> {
 
 /// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.6.2.0
 /// HaplotypeCaller in normal mode: one sample, VCF or GVCF output; with --flow-mode ADVANCED, for
-/// Ultima flow-based reads, VCF output).
+/// Ultima flow-based reads, VCF or GVCF output).
 ///
 /// Every GATK HaplotypeCaller option is accepted with its GATK spelling (`--name value`, short
 /// names such as `-I`, `-ploidy`, `-AX`, `-OVI`, `-VS`) or from `--arguments_file`; options
@@ -134,7 +134,7 @@ pub struct HaplotypeCallerArgs {
     /// GVCF: write each block's band lower bound as its GQ (no PL or MIN_DP).
     #[arg(long = "floor-blocks", action = ArgAction::Set, value_parser = parse_bool, default_value = "false")]
     floor_blocks: bool,
-    /// NONE, or ADVANCED for Ultima flow-based reads (VCF output only); STANDARD is refused.
+    /// NONE, or ADVANCED for Ultima flow-based reads (VCF or -ERC GVCF); STANDARD is refused.
     /// ADVANCED sets the options below to its values unless they are given; each accepts
     /// GATK's default or the mode's value.
     #[arg(long = "flow-mode", action = ArgAction::Set, value_parser = parse_flow_mode, default_value = "NONE")]
@@ -316,13 +316,8 @@ impl HaplotypeCallerArgs {
         if !self.flow_mode {
             return Ok(None);
         }
-        // Design calls: the GVCF reference model in flow mode is plan 3c-2; PairHMM likelihoods
-        // through flow mode's allele filtering are not reproduced.
-        if self.emit_ref_confidence {
-            return Err(format!(
-                "{SUPPORTS_ONLY} --emit-ref-confidence NONE with --flow-mode ADVANCED"
-            ));
-        }
+        // Design call: PairHMM likelihoods through flow mode's allele filtering are not
+        // reproduced. `-ERC GVCF` is checked as in normal mode (ploidy, then the bands in the run).
         if self.likelihood_calculation_engine.as_deref() == Some("PairHMM") {
             return Err(format!(
                 "{SUPPORTS_ONLY} --likelihood-calculation-engine FlowBased with --flow-mode \

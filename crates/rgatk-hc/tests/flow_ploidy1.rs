@@ -19,14 +19,13 @@ mod common;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 
-use common::flowcases::{first_difference, flow_case, flow_golden, flow_run_config, FlowCase};
+use common::flowcases::{
+    first_difference, flow_case, flow_golden, flow_run_config, FlowCase, PLOIDY1_NOTE,
+};
 use common::vcfcases::{case as vcf_case, config as vcf_config};
 use rgatk_hc::call_region::flow_filter_digest;
 use rgatk_hc::run::{run_haplotype_caller, run_with_observer};
 use rgatk_hc::HcRunConfig;
-
-/// rgatk's ploidy-1 note, verbatim.
-const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
 
 /// One row of a filter digest: `contig \t start \t end \t reads \t haplotypes \t suspicious \t
 /// filtered \t events`.

@@ -1,13 +1,18 @@
 //! HaplotypeCaller `--flow-mode ADVANCED -ERC GVCF` (plan 3c-2) against GATK 4.6.2.0's goldens
 //! (`tests/golden/hc/flow/<case>.g.vcf`, written by `scripts/oracle/make-hc-flow-cases.sh`).
 //!
-//! - `flow_gvcf_records_match_gatk` runs every `-ERC GVCF` row of
-//!   `tests/fixtures/hc/flow_cases.tsv` that GATK ran to the end (exit 0, `ok` and `ok+note`),
-//!   flow rows and their `.normal` twins alike, through [`call_region_gvcf_in`] as the region
-//!   stage, on one thread: inactive regions, regions without reads, active regions without
-//!   variation, genotyped regions (flanks, variant spans, `<NON_REF>` with FRD, alleles removed
-//!   by filtering, regions whose calls all vanish) and deferred `*` regions. Their records are
-//!   GATK's; the header is compared once the run writes the flow GVCF header (Task 5).
+//! - `flow_gvcf_matches_gatk_goldens` runs every `-ERC GVCF` row of
+//!   `tests/fixtures/hc/flow_cases.tsv`, flow rows and their `.normal` twins alike, through
+//!   `run_haplotype_caller` at 1, 2, 3 and 8 threads, with the default likelihood split and with
+//!   every region's likelihoods split into one read per unit. The rows cover inactive regions,
+//!   regions without reads, active regions without variation, genotyped regions (flanks, variant
+//!   spans, `<NON_REF>` with FRD, alleles removed by filtering, regions whose calls all vanish),
+//!   deferred `*` regions, CRAM input, `-L`, GATK's default bands and a reads header ordered
+//!   unlike the reference. An `ok` row's gVCF is GATK's byte for byte, header included (`##ALT
+//!   NON_REF`, the `##GVCFBlock` lines, `XC`, the filtering lines exactly when filtering is
+//!   effective); an `ok+note` row's is GATK's with rgatk's ploidy-1 note before `##source`; a
+//!   `gatk-crash` row (ploidy 1 with allele filtering, where GATK stops) runs, with the note,
+//!   the same bytes in every run.
 //! - `deferred_region_keeps_the_flow_model`: `fg_calls.g`'s deferred `*` region (sub-fixture d)
 //!   at 1 and 8 threads, and the same region finished with the normal model, which differs.
 //! - `os_oe_survive_realignment_and_flank_trim`: `os`/`oe` through realignment, the unrealigned
@@ -15,6 +20,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,15 +38,17 @@ use rgatk_hc::finalize::{
 use rgatk_hc::flow::{EngineMode, FlowConfig};
 use rgatk_hc::gvcf::region::{call_region_gvcf_in, GvcfPending, GvcfRegionOutput};
 use rgatk_hc::haplotype::Haplotype;
+use rgatk_hc::read_likelihood_engine::LikelihoodSplit;
 use rgatk_hc::realign::create_read_aligned_to_ref;
 use rgatk_hc::refmodel::{ref_confidence_items_in, RefModelFlags, RefModelItem, RefSection};
 use rgatk_hc::region_assembly::trim_region_reads_in;
-use rgatk_hc::run::run_gvcf_with_region_stage;
+use rgatk_hc::run::{run_gvcf_with_region_stage, run_haplotype_caller};
 use rgatk_hc::sw::ALIGNMENT_TO_BEST_HAPLOTYPE;
 use rgatk_hc::{AssemblyRegion, HcRead, ReadSource, RegionSpan};
 
 use common::flowcases::{
-    flow_case, flow_golden, flow_gvcf_ok_cases, flow_gvcf_run_config, gvcf_locus, records, FlowCase,
+    first_difference, flow_case, flow_golden, flow_gvcf_cases, flow_gvcf_expected,
+    flow_gvcf_run_config, gvcf_locus, records, FlowCase, PLOIDY1_NOTE,
 };
 
 /// `case`'s gVCF from `run_gvcf_with_region_stage` with [`call_region_gvcf_in`] in the row's mode
@@ -79,11 +87,6 @@ fn region_stage_gvcf_with(
     Ok(fs::read(&config.output).unwrap())
 }
 
-/// [`region_stage_gvcf_with`] with the region stage's output as it is.
-fn region_stage_gvcf(case: &FlowCase, dir: &Path, threads: usize) -> Result<Vec<u8>, String> {
-    region_stage_gvcf_with(case, dir, threads, |_, out| out)
-}
-
 /// The first record where `rgatk`'s differ from `gatk`'s, if any.
 fn record_difference(gatk: &[u8], rgatk: &[u8]) -> Option<String> {
     let (g, r) = (records(gatk), records(rgatk));
@@ -101,27 +104,68 @@ fn record_difference(gatk: &[u8], rgatk: &[u8]) -> Option<String> {
         })
 }
 
+/// The records of GATK's 34 exit-0 GVCF goldens, in all.
+const GVCF_GOLDEN_RECORDS: usize = 2961;
+
 #[test]
-fn flow_gvcf_records_match_gatk() {
+fn flow_gvcf_matches_gatk_goldens() {
+    let cases = flow_gvcf_cases();
     let dir = tempfile::tempdir().unwrap();
-    let mut ran = Vec::new();
+    let every_read = LikelihoodSplit {
+        min_work: 0,
+        unit_work: 1,
+    };
     let mut failures = Vec::new();
-    for case in flow_gvcf_ok_cases() {
-        let golden = flow_golden(&case.name, "g.vcf");
-        assert!(
-            !records(&golden).is_empty(),
-            "{}: no golden records",
-            case.name
-        );
-        match region_stage_gvcf(&case, dir.path(), 1) {
-            Ok(gvcf) => {
-                if let Some(d) = record_difference(&golden, &gvcf) {
-                    failures.push(format!("{}: {d}", case.name));
+    // each gatk-crash row's output of its first run, which every other run must equal
+    let mut crash_first: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut ran = Vec::new();
+    for threads in [1, 2, 3, 8] {
+        for split in [LikelihoodSplit::default(), every_read] {
+            let mut total_records = 0;
+            for case in &cases {
+                let mut config = flow_gvcf_run_config(case, dir.path(), "g.vcf", threads);
+                config.tuning.split = split;
+                let name = format!("{} ({threads} threads, split {split:?})", case.name);
+                if case.expect == "ok" || case.expects_note() {
+                    total_records += records(&flow_gvcf_expected(case)).len();
+                }
+                match (case.expect.as_str(), run_haplotype_caller(&config)) {
+                    ("ok" | "ok+note", Ok(_)) => {
+                        let want = flow_gvcf_expected(case);
+                        let ours = fs::read(&config.output).unwrap();
+                        if ours != want {
+                            failures.push(format!(
+                                "{name}: gVCF differs at {}",
+                                first_difference(&want, &ours)
+                            ));
+                        }
+                    }
+                    (expect, Ok(_)) if expect.starts_with("gatk-crash:") => {
+                        let ours = fs::read(&config.output).unwrap();
+                        let text = String::from_utf8(ours.clone()).unwrap();
+                        let notes = text.lines().filter(|l| *l == PLOIDY1_NOTE).count();
+                        if notes != 1 {
+                            failures.push(format!("{name}: {notes} ploidy-1 notes"));
+                        }
+                        let first = crash_first
+                            .entry(case.name.clone())
+                            .or_insert_with(|| ours.clone());
+                        if ours != *first {
+                            failures.push(format!(
+                                "{name}: differs from its first run at {}",
+                                first_difference(first, &ours)
+                            ));
+                        }
+                    }
+                    (expect, ran) => failures.push(format!("{name} ({expect}): {ran:?}")),
+                }
+                let _ = fs::remove_file(&config.output);
+                if threads == 1 && split == LikelihoodSplit::default() {
+                    ran.push(case.name.clone());
                 }
             }
-            Err(e) => failures.push(format!("{}: {e}", case.name)),
+            assert_eq!(total_records, GVCF_GOLDEN_RECORDS, "golden records");
         }
-        ran.push(case.name);
     }
     for fixture in ["fg_delqual", "fg_softclip", "fg_lowmq_tails"] {
         for suffix in ["g", "g.normal", "g.p1"] {
@@ -137,10 +181,20 @@ fn flow_gvcf_records_match_gatk() {
         "fg_delins.g",
         "flow_weak.g",
         "flow_basic.g.p1nf",
+        "flow_basic_rev.g",
+        "flow_basic.g.cram",
+        "flow_basic.g.L",
+        "flow_basic.g.default",
     ] {
         assert!(ran.iter().any(|n| n == name), "{name} did not run");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        crash_first.len(),
+        2,
+        "gatk-crash rows run: {:?}",
+        crash_first.keys()
+    );
 }
 
 /// The active region of GATK's `--assembly-region-out` file `igv` holding `contig:pos`, 1-based

@@ -489,7 +489,38 @@ mod tests {
             &["--likelihood-calculation-engine", "FlowBased"],
             "--likelihood-calculation-engine",
         );
-        refused(&fm(&["-ERC", "GVCF"]), "--emit-ref-confidence");
+    }
+
+    /// `--flow-mode ADVANCED -ERC GVCF` with wgsextract-cli's bands: the mode and the bands; the
+    /// ploidy is limited as in normal GVCF mode.
+    #[test]
+    fn flow_gvcf_config() {
+        let wgse = [
+            "--flow-mode",
+            "ADVANCED",
+            "-ERC",
+            "GVCF",
+            "-GQB",
+            "10",
+            "-GQB",
+            "20",
+            "-GQB",
+            "30",
+            "-GQB",
+            "60",
+        ];
+        let c = hc_config_for(&wgse).unwrap();
+        assert_eq!(c.flow, Some(FlowConfig::ADVANCED));
+        assert_eq!(c.gvcf.unwrap().bands, [10, 20, 30, 60]);
+        let mut p3 = wgse.to_vec();
+        p3.extend(["--sample-ploidy", "3"]);
+        let normal = hc_config_for(&p3[2..]).unwrap_err();
+        let flow = hc_config_for(&p3).unwrap_err();
+        assert!(
+            flow.contains("-ERC GVCF at --sample-ploidy 1 or 2"),
+            "{flow}"
+        );
+        assert_eq!(flow, normal);
     }
 
     /// Without the mode, a hidden mode option at its default changes nothing.

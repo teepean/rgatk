@@ -210,6 +210,25 @@ pub fn flow_gvcf_run_config(case: &FlowCase, dir: &Path, ext: &str, threads: usi
     }
 }
 
+/// rgatk's ploidy-1 note (the flow-mode design, "Ploidy 1").
+pub const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
+
+/// The gVCF rgatk writes for an exit-0 GVCF row (`ok`, `ok+note`) under
+/// [`flow_gvcf_run_config`]: GATK's `<case>.g.vcf`, and for an `ok+note` row with
+/// [`PLOIDY1_NOTE`] as the line before `##source`.
+pub fn flow_gvcf_expected(case: &FlowCase) -> Vec<u8> {
+    let golden = flow_golden(&case.name, "g.vcf");
+    if !case.expects_note() {
+        assert_eq!(case.expect, "ok", "{}: not an exit-0 GVCF row", case.name);
+        return golden;
+    }
+    let text = String::from_utf8(golden).unwrap();
+    let at = text
+        .find("\n##source=")
+        .unwrap_or_else(|| panic!("{}: no ##source line", case.name));
+    format!("{}\n{PLOIDY1_NOTE}{}", &text[..at], &text[at..]).into_bytes()
+}
+
 /// The number of active regions in GATK's `--assembly-region-out` file: rows whose feature is
 /// `size=<n>` with a positive value (an inactive region's value is negative). Only exit-0 rows
 /// have one ([`flow_gvcf_ok_cases`]).
