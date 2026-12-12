@@ -370,6 +370,7 @@ fn pipeline_failure_leaves_no_files() {
         let e = run_with_region_stage(&c, |r| match order[&(r.span.contig, r.span.start)] {
             2 => Ok(RegionCalls {
                 records: vec![PendingRecord::Finished(call_with_a_bad_allele(r))],
+                ..Default::default()
             }),
             5 => Err(HcError::Internal("later".into())),
             _ => Ok(RegionCalls::default()),

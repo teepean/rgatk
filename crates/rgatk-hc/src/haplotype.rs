@@ -2,10 +2,11 @@
 //! GATK's `Haplotype`: bases, the reference flag, the CIGAR against the padded reference
 //! haplotype, the offset into the reference array, the genome location and the k-best score.
 //!
-//! Equality is GATK's `equals` (bases and the reference flag; the uniqueness value is always 0
-//! outside flow mode) and hashing GATK's `hashCode` (the bases), so a `HashSet<Haplotype>` or the
-//! assembler's `LinkedHashSet` behave as GATK's. Not ported: the event map (`crate::events` keeps
-//! events beside the haplotypes), `insertAllele` and the flow-mode collapsing state.
+//! Equality is GATK's `equals` (the uniqueness value, the reference flag and the bases; the
+//! uniqueness value is always 0 outside flow mode's uncollapse) and hashing GATK's `hashCode` (the
+//! bases), so a `HashSet<Haplotype>` or the assembler's `LinkedHashSet` behave as GATK's. Equal
+//! haplotypes have equal bases, so equal haplotypes hash alike. Not ported: the event map
+//! (`crate::events` keeps events beside the haplotypes).
 
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -27,6 +28,13 @@ pub struct Haplotype {
     pub location: Option<(usize, i32, i32)>,
     /// The k-best path score; `NaN` unless set.
     pub score: f64,
+    /// `uniquenessValue`: tells apart haplotypes of the same bases and reference flag (flow
+    /// mode's uncollapse sets it to the haplotype's index; 0 otherwise). Part of equality, not of
+    /// the hash.
+    pub uniqueness: i32,
+    /// `isCollapsed`: flow mode's uncollapse filled a homopolymer back in; the haplotype's SNP
+    /// and MNP events then carry `XC` ([`crate::events::Event::xc`]). Not part of equality.
+    pub collapsed: bool,
 }
 
 impl Haplotype {
@@ -39,6 +47,8 @@ impl Haplotype {
             alignment_start_hap_wrt_ref: 0,
             location: None,
             score: f64::NAN,
+            uniqueness: 0,
+            collapsed: false,
         }
     }
 
@@ -83,6 +93,64 @@ impl Haplotype {
         })
     }
 
+    /// `insertAllele(refAllele, altAllele, insertLocation)` (Haplotype.java:258-292): a new
+    /// non-reference haplotype with `alt_allele` in place of the `ref_allele` bases at genome
+    /// position `ref_start`, found through the CIGAR from the location's start
+    /// (`ReadUtils.getReadIndexForReferenceCoordinate`). A deletion starting one base before the
+    /// haplotype drops its first `|ref| - |alt|` bases instead. `Ok(None)` (GATK's `null`) when the
+    /// position is outside the haplotype or inside a deletion, or the reference allele would run
+    /// past the end. GATK's exceptions are `HcError::Flow` with their text: no location or no
+    /// CIGAR (`NullPointerException`), and a result without bases (`new Haplotype(new byte[0])`,
+    /// "Null alleles are not supported").
+    pub fn insert_allele(
+        &self,
+        ref_allele: &[u8],
+        alt_allele: &[u8],
+        ref_start: i32,
+    ) -> Result<Option<Haplotype>, HcError> {
+        let npe = || HcError::Flow("java.lang.NullPointerException".into());
+        let start = self.location.map(|(_, s, _)| s).ok_or_else(npe)?;
+        let my_bases = &self.bases;
+        // the zeroth-base deletion: the common base is outside the haplotype
+        if ref_allele.len() > alt_allele.len() && ref_start == start - 1 {
+            let del_size = ref_allele.len() - alt_allele.len();
+            if del_size > my_bases.len() {
+                return Ok(None);
+            }
+            return Self::new_non_ref(&my_bases[del_size..]).map(Some);
+        }
+        if self.cigar.is_empty() {
+            return Err(npe());
+        }
+        let Some((index, op)) =
+            crate::read_order::read_index_for_reference_coordinate(start, &self.cigar, ref_start)
+        else {
+            return Ok(None);
+        };
+        if !crate::cigar::consumes_read(op) {
+            return Ok(None);
+        }
+        let index = index as usize;
+        if index + ref_allele.len() > my_bases.len() {
+            return Ok(None);
+        }
+        let mut bases = Vec::with_capacity(my_bases.len() + alt_allele.len());
+        bases.extend_from_slice(&my_bases[..index]);
+        bases.extend_from_slice(alt_allele);
+        bases.extend_from_slice(&my_bases[index + ref_allele.len()..]);
+        Self::new_non_ref(&bases).map(Some)
+    }
+
+    /// `new Haplotype(bases)`: htsjdk's `Allele` refuses no bases.
+    fn new_non_ref(bases: &[u8]) -> Result<Haplotype, HcError> {
+        if bases.is_empty() {
+            return Err(HcError::Flow(
+                "java.lang.IllegalArgumentException: Null alleles are not supported".into(),
+            ));
+        }
+        Ok(Haplotype::new(bases, false))
+    }
+
     /// `SIZE_AND_BASE_ORDER`: by length, then by the base string (`String.compareTo`, the
     /// bytes as unsigned for ASCII bases).
     pub fn size_and_base_cmp(a: &Haplotype, b: &Haplotype) -> Ordering {
@@ -93,16 +161,19 @@ impl Haplotype {
     }
 }
 
-/// `equals`: same reference flag and bases.
+/// `equals`: same uniqueness value, reference flag and bases.
 impl PartialEq for Haplotype {
     fn eq(&self, other: &Self) -> bool {
-        self.is_ref == other.is_ref && self.bases == other.bases
+        self.uniqueness == other.uniqueness
+            && self.is_ref == other.is_ref
+            && self.bases == other.bases
     }
 }
 
 impl Eq for Haplotype {}
 
-/// `hashCode`: the bases only (consistent with [`PartialEq`]).
+/// `hashCode`: the bases only (consistent with [`PartialEq`], whose equal haplotypes have equal
+/// bases).
 impl Hash for Haplotype {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.bases.hash(state);

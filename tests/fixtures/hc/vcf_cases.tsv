@@ -48,3 +48,6 @@ handoff.p2	handoff	ref_asm.fa	bam	2	ok	-
 lookahead.p2	lookahead	ref_asm.fa	bam	2	ok	-
 partial.fail	partial	ref_asm.fa	bam	2	fail:Contig chrB not present in reads sequence dictionary	-L chrB
 ghost.fail	ghost	ref_asm.fa	bam	2	fail:Contig ghost not present in the sequence dictionary [chrA, chrB, str1, edge1, edge2, nref]	-
+# rg_missing.sam is haploid.sam with read hp0250's RG changed to rg9, a read group the header lacks:
+# GATK fails when LocusIteratorByState's SamplePartitioner is offered the read (sample name null).
+rg_missing.fail	rg_missing	ref_asm.fa	bam	2	fail:Offered read with sample name null to SamplePartitioner but this sample wasn't provided as one of possible samples at construction	-

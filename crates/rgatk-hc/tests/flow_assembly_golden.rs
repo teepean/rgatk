@@ -146,7 +146,7 @@ fn flow_assembly_matches_gatk_goldens() {
         .into_iter()
         .filter(|c| flow_exit(&c.name) == 0)
         .collect();
-    assert_eq!(cases.len(), 28, "exit-0 rows of flow_cases.tsv");
+    assert_eq!(cases.len(), 31, "exit-0 rows of flow_cases.tsv");
     let mut failures = Vec::new();
     let mut filter_blocks = 0;
     for case in &cases {
@@ -250,11 +250,12 @@ fn run_config(case: &FlowCase, dir: &Path, threads: usize) -> HcRunConfig {
     }
 }
 
-/// Under flow mode the region stage stops once assembly is done: the flow likelihoods are plan
-/// 3c-1b. A run fails there at the first assembled region, on one thread and on several, and
-/// never falls back to normal-mode likelihoods.
+/// Under flow mode the region stage goes on from assembly with the flow likelihoods (plan 3c-1b
+/// Task 2; the flow steps after them are later tasks): no region fails, some give records, and a
+/// run gives the same bytes on one thread and on several. It never falls back to normal-mode
+/// likelihoods (`flow_likelihood.rs` checks the engine against GATK).
 #[test]
-fn flow_region_stage_stops_at_the_likelihoods() {
+fn flow_region_stage_runs_the_flow_likelihoods() {
     let case = flow_case("flow_basic");
     let mode = EngineMode::Flow(flow_config_of(&case.args));
     let (reference, mut source, intervals) = open_case(&case, &mode).unwrap();
@@ -281,24 +282,24 @@ fn flow_region_stage_stops_at_the_likelihoods() {
         },
     )
     .unwrap();
-    let stopped = results
-        .iter()
-        .filter(|r| matches!(r, Err(HcError::Internal(m)) if m == "flow likelihoods: plan 3c-1b"))
-        .count();
-    assert!(stopped > 0);
     assert!(
-        results
-            .iter()
-            .all(|r| matches!(r, Ok(c) if c.records.is_empty()) || r.is_err()),
-        "a flow region gave records"
+        results.iter().all(Result::is_ok),
+        "a flow region failed: {:?}",
+        results.iter().find(|r| r.is_err())
     );
+    assert!(results
+        .iter()
+        .any(|r| matches!(r, Ok(c) if !c.records.is_empty())));
     let dir = tempfile::tempdir().unwrap();
-    for threads in [1, 3] {
-        match run_haplotype_caller(&run_config(&case, dir.path(), threads)) {
-            Err(HcError::Internal(m)) if m == "flow likelihoods: plan 3c-1b" => {}
-            other => panic!("{threads} threads: {other:?}"),
-        }
-    }
+    let outputs: Vec<Vec<u8>> = [1, 3]
+        .into_iter()
+        .map(|threads| {
+            let config = run_config(&case, dir.path(), threads);
+            run_haplotype_caller(&config).unwrap();
+            std::fs::read(&config.output).unwrap()
+        })
+        .collect();
+    assert!(outputs[0] == outputs[1], "1 and 3 threads differ");
 }
 
 /// `rgatk-hc-regions --flow-mode ADVANCED --debug-assembly-region-state` writes GATK's state up

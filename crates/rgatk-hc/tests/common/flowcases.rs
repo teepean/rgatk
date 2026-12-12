@@ -4,9 +4,14 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use rgatk_common::cancel::CancelFlag;
+use rgatk_common::threads::Threads;
+use rgatk_hc::call_region::AnnotationOptions;
 use rgatk_hc::flow::FlowConfig;
+use rgatk_hc::run::Tuning;
+use rgatk_hc::HcRunConfig;
 
 use super::vcfcases::root;
 // re-exported for the flow tests (unused in the other test binaries, which include `common`)
@@ -101,6 +106,29 @@ pub fn flow_input(case: &FlowCase) -> PathBuf {
         "bam" => inputs.join(format!("{}.bam", case.fixture)),
         "cram" => inputs.join(format!("{}.cram", case.fixture)),
         other => panic!("{}: unknown input kind {other}", case.name),
+    }
+}
+
+/// `case` as `rgatk HaplotypeCaller` runs it (its row's flow configuration, `-L` and ploidy),
+/// writing `<dir>/<case>.<ext>` (`ext` `vcf`, or `vcf.gz` for BGZF with a `.tbi`) on `threads`
+/// threads, with no `##GATKCommandLine` line (GATK's goldens have none).
+pub fn flow_run_config(case: &FlowCase, dir: &Path, ext: &str, threads: usize) -> HcRunConfig {
+    HcRunConfig {
+        reference: root().join("tests/fixtures/hc").join(&case.reference),
+        input: flow_input(case),
+        read_index: None,
+        intervals: intervals_of(&case.args),
+        ploidy: case.ploidy,
+        output: dir.join(format!("{}.{ext}", case.name)),
+        create_index: true,
+        annotations: AnnotationOptions::default(),
+        command_line: String::new(),
+        add_output_vcf_command_line: true,
+        threads: Threads::new(threads).unwrap(),
+        cancel: CancelFlag::new(),
+        gvcf: None,
+        tuning: Tuning::default(),
+        flow: Some(flow_config_of(&case.args)),
     }
 }
 

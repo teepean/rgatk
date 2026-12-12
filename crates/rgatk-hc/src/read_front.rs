@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 PushToPullIterator.java, LocusIteratorByState.java, IntervalAlignmentContextIterator.java and ReadsDownsamplingIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 PushToPullIterator.java, LocusIteratorByState.java, ReadStateManager.java, SamplePartitioner.java, IntervalAlignmentContextIterator.java and ReadsDownsamplingIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The read front: for one shard, the point of the sequential reader's loop (`run_shard` in
 //! `regions.rs`) at which each input read is submitted to the positional downsampler, and at
 //! which a malformed read is collected, computed from the reads alone.
@@ -50,6 +50,10 @@
 //!   a read starting after s first), `u64::MAX` for the shard's last group. At the last locus the
 //!   rest of the stream is drained past LIBS, so a read LIBS has not collected by the iteration
 //!   before is never collected, and the sequential reader reports no error for it.
+//! - A read whose sample is not the header's ([`ReadSamples::check`], with
+//!   [`ReadFront::with_samples`]) fails at the same point: `SamplePartitioner.submitRead` runs as
+//!   LIBS collects the group, for every read of it before any is stepped, so the group's first
+//!   such read gives the error, before any malformed read of the group.
 //!
 //! The rules are checked against a trace of the sequential reader on every fixture
 //! (`tests/read_front.rs`, `read_front_predicts_sequential_submits`).
@@ -58,7 +62,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::downsample::MAX_READS_PER_ALIGNMENT_START;
-use crate::pileup::{context_span, first_step_error};
+use crate::pileup::{context_span, first_step_error, ReadSamples};
 use crate::regions::RunRandom;
 use crate::{DownsampleEvent, HcError, HcRead, Interval, PositionalDownsampler};
 
@@ -179,6 +183,8 @@ pub struct ReadFront {
     /// The start of the last read submitted (the open group's).
     open: Option<i32>,
     finished: bool,
+    /// `SamplePartitioner`'s check ([`ReadFront::with_samples`]); none: every read is taken.
+    samples: Option<ReadSamples>,
 }
 
 impl ReadFront {
@@ -210,7 +216,15 @@ impl ReadFront {
             out: Vec::new(),
             open: None,
             finished: false,
+            samples: None,
         }
+    }
+
+    /// The front of a sequential reader whose locus iterator checks the reads' samples
+    /// ([`crate::pileup::LocusIterator::with_samples`]).
+    pub fn with_samples(mut self, samples: ReadSamples) -> Self {
+        self.samples = Some(samples);
+        self
     }
 
     /// Where the sequential reader submits the next input read, or raises the next input
@@ -273,16 +287,34 @@ impl ReadFront {
         let after = self.arrived + group.len() as u64;
         // LIBS collects a read once a read starting after it is in: the next group's first.
         let collect_pull = if more { after } else { u64::MAX };
+        // submitRead runs for the whole group before any read is stepped: the group's first read
+        // of an unknown sample fails first, and then nothing else of the group is reported
+        let sample_error = self.samples.as_ref().and_then(|samples| {
+            group
+                .iter()
+                .enumerate()
+                .find_map(|(k, read)| samples.check(read).err().map(|e| (k, e)))
+        });
+        let mut sample_error = sample_error.map(|(k, e)| (k, Some(e)));
         let mut malformed = Vec::new();
-        for read in group {
-            let error = first_step_error(&read);
-            if error.is_none() {
+        for (k, read) in group.into_iter().enumerate() {
+            let step_error = first_step_error(&read);
+            let unknown_sample = self
+                .samples
+                .as_ref()
+                .is_some_and(|samples| samples.check(&read).is_err());
+            let fails = unknown_sample || step_error.is_some();
+            let error = match sample_error.as_mut() {
+                Some((at, e)) if *at == k => e.take(),
+                Some(_) => None,
+                None => step_error,
+            };
+            if !fails {
                 if let Some((lo, hi)) = context_span(&read) {
                     self.spans.add(lo, hi);
                 }
             }
             self.last_starts = [self.last_starts[1], Some(read.start)];
-            let fails = error.is_some();
             malformed.push(error);
             self.out.push(Arrived {
                 read: Arc::new(read),

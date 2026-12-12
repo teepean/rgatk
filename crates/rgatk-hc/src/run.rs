@@ -13,6 +13,12 @@
 //! a quarter of the threads, 1 to 4, as compressors), the same bytes; when the run fails, the
 //! pipeline's error (of a record written earlier) is the one returned.
 //!
+//! With `--flow-mode ADVANCED` ([`HcRunConfig::flow`], VCF output) the reader, the region stage
+//! ([`call_region_in`]) and the header ([`VcfCaller::create_in`]: the flow INFO lines, and at
+//! ploidy 1 with allele filtering rgatk's note, also logged once as a warning) run in flow mode;
+//! with `RGATK_HC_STATS=1` the run then names, in region order, the regions where the adaptive
+//! pruner stopped at its cap with tied chains (`report_pruner_ties`).
+//!
 //! In GVCF mode ([`HcRunConfig::gvcf`]) the region stage is
 //! [`crate::gvcf::region::call_region_gvcf`] for every region, inactive ones included (only a
 //! region without reads bypasses the workers: its output is the constant no-read sites); the
@@ -59,6 +65,7 @@ use crate::help::Helpers;
 use crate::par::PoolStats;
 use crate::read_likelihood_engine::LikelihoodSplit;
 use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
+use crate::vcf_out::{flow_ploidy1_note_applies, FLOW_PLOIDY1_NOTE_TEXT};
 use crate::{
     find_regions_in, par, parse_intervals, whole_contigs_in_reads_order_in, DownsampleEvent,
     HcError, ReadSource,
@@ -261,8 +268,9 @@ fn run(
         header,
     } = open_inputs(config)?;
     let (ploidy, options) = (config.ploidy, config.annotations);
+    let mode = EngineMode::of(config.flow);
     let unthreaded = observer.is_some() || config.threads.is_single();
-    let mut vcf = VcfCaller::create(
+    let mut vcf = VcfCaller::create_in(
         &config.output,
         &header,
         &names,
@@ -273,9 +281,18 @@ fn run(
             .then_some(config.command_line.as_str()),
         config.create_index,
         writer_threads(config.threads, unthreaded),
+        &mode,
     )?;
+    if mode
+        .flow()
+        .is_some_and(|cfg| flow_ploidy1_note_applies(cfg, ploidy))
+    {
+        eprintln!("rgatk HaplotypeCaller: warning: {FLOW_PLOIDY1_NOTE_TEXT}");
+    }
+    // Flow mode: the regions where the adaptive pruner stopped at its cap with tied chains, in
+    // region order (RGATK_HC_STATS).
+    let mut pruner_ties: Vec<(usize, i32, i32)> = Vec::new();
     let split = config.tuning.split;
-    let mode = EngineMode::of(config.flow);
     // A replacement stage ignores the helpers.
     let stage = |region: &AssemblyRegion, helpers: &Helpers<'_>| {
         if let Some(empty) = custom_stage.bypass(region) {
@@ -287,6 +304,7 @@ fn run(
                 let ctx = RegionContext {
                     helpers: *helpers,
                     split,
+                    reference_names: &names,
                 };
                 call_region_in(region, &header, ploidy, options, &mode, &ctx)
             }
@@ -307,6 +325,7 @@ fn run(
             observer,
             &stage,
             &mut |calls| {
+                pruner_ties.extend(calls.pruner_tied_at_cut_off);
                 let records = vcf.emit(calls, &mut rng.borrow_mut())?;
                 vcf.write(records)
             },
@@ -341,6 +360,7 @@ fn run(
             |region: &AssemblyRegion| custom_stage.bypass(region),
             stage,
             |calls, turn| {
+                pruner_ties.extend(calls.pruner_tied_at_cut_off);
                 let records = turn.draw(|rng| vcf.emit(calls, rng))?;
                 vcf.write(records)
             },
@@ -357,7 +377,29 @@ fn run(
     if let Some((_, chunks)) = &pool {
         report_chunks(chunks);
     }
+    if mode.flow().is_some() {
+        report_pruner_ties(&pruner_ties, &names);
+    }
     Ok(summary(stats, records))
+}
+
+/// Under `RGATK_HC_STATS=1`, for a flow-mode run, on stderr: `RGATK_HC_STATS flow pruner tie
+/// cut-off regions <n>`, then `RGATK_HC_STATS flow pruner tie cut-off at <contig>:<start>-<end>`
+/// for each region where the adaptive pruner stopped at its variant cap with tied chains queued
+/// (`ties`, in region order; contigs index `names`, the reference dictionary): the only regions
+/// where GATK's assembly may differ (its order there follows the JVM's identity hashes).
+fn report_pruner_ties(ties: &[(usize, i32, i32)], names: &[String]) {
+    if !stats_wanted() {
+        return;
+    }
+    eprintln!(
+        "RGATK_HC_STATS flow pruner tie cut-off regions {}",
+        ties.len()
+    );
+    for &(contig, start, end) in ties {
+        let name = names.get(contig).map_or("?", String::as_str);
+        eprintln!("RGATK_HC_STATS flow pruner tie cut-off at {name}:{start}-{end}");
+    }
 }
 
 /// What a run reads: the reference, the reads, the intervals to traverse, the reference
@@ -518,6 +560,7 @@ fn run_gvcf(
                 let ctx = RegionContext {
                     helpers: *helpers,
                     split,
+                    reference_names: &names,
                 };
                 call_region_gvcf_with(region, &header, ploidy, options, &ctx)
             }

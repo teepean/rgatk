@@ -214,6 +214,19 @@ impl<A> AlleleLikelihoods<A> {
         }
     }
 
+    /// The same collection with each allele replaced by `f(allele)` (GATK's `changeAlleles`, a
+    /// positional replacement): the values, the evidence, the reference index and the filtered
+    /// list (shared) are kept.
+    pub fn map_alleles<B>(self, f: impl FnMut(A) -> B) -> AlleleLikelihoods<B> {
+        AlleleLikelihoods {
+            alleles: self.alleles.into_iter().map(f).collect(),
+            reference_index: self.reference_index,
+            evidence: self.evidence,
+            values: self.values,
+            filtered: self.filtered,
+        }
+    }
+
     /// The number of reads in [`AlleleLikelihoods::filtered_evidence`].
     pub fn filtered_evidence_count(&self) -> usize {
         self.filtered_lock().len()

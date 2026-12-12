@@ -651,6 +651,11 @@ fn expand(t: &str, dir: &Path) -> String {
             "{GVCF_BED}",
             &s(&root().join("tests/fixtures/hc/gvcf_allref.bed")),
         )
+        .replace(
+            "{FLOW_REF}",
+            &s(&root().join("tests/fixtures/hc/flow/ref_flow.fa")),
+        )
+        .replace("{FLOW_BAM}", &s(&hc_input("flow_basic.bam")))
         .replace("{TMP}", &format!("{d}/tmp"))
         .replace("{BED}", &s(&cli_fixture("wgse.bed")))
         .replace("{INTERVALS}", &s(&cli_fixture("wgse.intervals")))
@@ -1237,12 +1242,109 @@ fn reference_without_a_fasta_extension_is_refused() {
     );
 }
 
-/// Plan 3c-1a: `--flow-mode ADVANCED` parses with GATK's precedence, but the run is refused
-/// until the flow-mode calling path is complete (plan 3c-1b).
+/// `gatk HaplotypeCaller --flow-mode ADVANCED` on the synthetic Ultima fixture `flow_basic`:
+/// GATK's VCF (tests/golden/hc/flow/flow_basic.vcf), plus one `##GATKCommandLine` line recording
+/// the command line, placed as GATK places it.
 #[test]
-fn flow_mode_not_yet_available() {
-    assert_usage_error(
-        &["--flow-mode", "ADVANCED"],
-        "--flow-mode ADVANCED is not available in this build",
+fn flow_mode_runs() {
+    let bins = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.vcf");
+    let args = strs(&[
+        "HaplotypeCaller",
+        "-R",
+        &s(&root().join("tests/fixtures/hc/flow/ref_flow.fa")),
+        "-I",
+        &s(&hc_input("flow_basic.bam")),
+        "-O",
+        &s(&out),
+        "--flow-mode",
+        "ADVANCED",
+    ]);
+    let o = run_in(dir.path(), &bin_as(bins.path(), "gatk"), &args);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    let vcf = std::fs::read(&out).unwrap();
+    let golden = std::fs::read(root().join("tests/golden/hc/flow/flow_basic.vcf")).unwrap();
+    assert!(
+        without_command_line(&vcf) == golden,
+        "the VCF differs from GATK's flow_basic"
     );
+    let lines = command_lines(&vcf);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(&format!("CommandLine=\"{}", args.join(" ")))
+            || lines[0].contains(&format!(" {}\"", args[1..].join(" "))),
+        "{}",
+        lines[0]
+    );
+    // GATK's place: after the last ##FORMAT line, before the first ##INFO line
+    let text = String::from_utf8(vcf).unwrap();
+    let header: Vec<&str> = text.lines().take_while(|l| l.starts_with("##")).collect();
+    let at = header
+        .iter()
+        .position(|l| l.starts_with("##GATKCommandLine"))
+        .unwrap();
+    assert!(header[at - 1].starts_with("##FORMAT") && header[at + 1].starts_with("##INFO"));
+}
+
+/// `--flow-mode ADVANCED --sample-ploidy 1` with allele filtering (GATK stops there): the run
+/// completes with rgatk's ploidy-1 note in the header and the warning printed once; with
+/// `--flow-filter-alleles false` (GATK's haploid run) neither. `RGATK_HC_STATS=1` names the
+/// pruner's tie cut-off regions (none on this fixture).
+#[test]
+fn flow_mode_ploidy1_note_and_warning() {
+    const TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 \
+                        equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele \
+                        filtering at ploidy 2 and everything else at ploidy 1.";
+    let bins = tempfile::tempdir().unwrap();
+    for (extra, noted) in [
+        (&[][..], true),
+        (&["--flow-filter-alleles", "false"][..], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.vcf");
+        let mut args = strs(&[
+            "HaplotypeCaller",
+            "-R",
+            &s(&root().join("tests/fixtures/hc/flow/ref_flow.fa")),
+            "-I",
+            &s(&hc_input("flow_basic.bam")),
+            "-O",
+            &s(&out),
+            "--flow-mode",
+            "ADVANCED",
+            "--sample-ploidy",
+            "1",
+            "--RGATK_THREADS",
+            "3",
+        ]);
+        args.extend(strs(extra));
+        let o = Command::new(bin_as(bins.path(), "gatk"))
+            .args(&args)
+            .current_dir(dir.path())
+            .env("RGATK_HC_STATS", "1")
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+        let err = stderr(&o);
+        let warning = format!("rgatk HaplotypeCaller: warning: {TEXT}\n");
+        assert_eq!(err.matches(&warning).count(), usize::from(noted), "{err}");
+        assert!(
+            err.contains("RGATK_HC_STATS flow pruner tie cut-off regions 0\n"),
+            "{err}"
+        );
+        let vcf = String::from_utf8(std::fs::read(&out).unwrap()).unwrap();
+        let note = format!("##rgatkNote=<ID=FlowModePloidy1,Description=\"{TEXT}\">");
+        let header: Vec<&str> = vcf.lines().take_while(|l| l.starts_with('#')).collect();
+        assert_eq!(header.contains(&note.as_str()), noted, "{extra:?}");
+        if noted {
+            let at = header.iter().position(|l| *l == note).unwrap();
+            assert!(header[at - 1].starts_with("##contig="));
+            assert_eq!(header[at + 1], "##source=HaplotypeCaller");
+        } else {
+            let golden =
+                std::fs::read(root().join("tests/golden/hc/flow/flow_basic.p1nf.vcf")).unwrap();
+            assert!(without_command_line(vcf.as_bytes()) == golden);
+        }
+    }
 }

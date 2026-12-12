@@ -10,7 +10,8 @@ no Java or C library dependency, using every core.
 | Tool | State |
 |---|---|
 | `MarkDuplicates` (flow mode, BAM and CRAM) | **Done.** Same duplicate flags, records and metrics as GATK on the test corpus and real Ultima data; GATK/Picard command lines accepted. |
-| `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The real-data gate passed at 1, 2, 3 and 10 threads on 6 cases, the whole genome included (1,777,261 identical records; rgatk 3,927 s at 10 threads against GATK's 18,962 s, peak footprint 974 MiB against 4,078 MiB; timings on a shared machine): `docs/superpowers/results/2026-12-hc-threads-gate.md`. Not ported: `--flow-mode ADVANCED`. |
+| `HaplotypeCaller` (normal mode, VCF) | **Done.** `rgatk HaplotypeCaller` runs normal mode (see Usage). The whole normal-mode pipeline is built and gives GATK's VCF: the same header (apart from `##GATKCommandLine`) and the same records (plans 1–4; the BGZF and `.tbi` bytes are not reproduced). It covers the Java-behaviour layer (`rgatk-java`), the read pipeline and assembly-region cutting, and local assembly. It also covers the PairHMM read likelihoods, genotyping (QUAL, genotypes, the spanning-deletion queue), the default annotations and VCF/BGZF output. Plan 5 added threads (`--RGATK_THREADS`) with GATK's exact random-number order. The real-data gate passed at 1, 2, 3 and 10 threads on 6 cases, the whole genome included (1,777,261 identical records; rgatk 3,927 s at 10 threads against GATK's 18,962 s, peak footprint 974 MiB against 4,078 MiB; timings on a shared machine): `docs/superpowers/results/2026-12-hc-threads-gate.md`. Flow mode: next row. |
+| `HaplotypeCaller --flow-mode ADVANCED` (Ultima flow-based reads, VCF) | **Done.** The Mac and Linux gates pass. `rgatk HaplotypeCaller --flow-mode ADVANCED` (see Usage) runs GATK's flow mode: the mode's option values with GATK's precedence, the flow read front end (`tp` reads, and legacy `kr`/`ti` reads as GATK reads them), the flow likelihood engine with read disqualification, the adaptive pruner, homopolymer uncollapsing (`XC`), allele filtering (`ASSEMBLED_HAPS`, `FILTERED_HAPS`, `SUSP_NOISY_ADJACENT_TP_VARIANT`) and FRD genotyping (plans 3c-1a and 3c-1b). On the synthetic Ultima goldens the VCF equals GATK's, header and records, at 1, 2, 3 and 8 threads (31 cases, 130 records), and GATK's errors on bad flow input are reproduced. On real Ultima data (Mac gates, 1 and 10 threads) the header and records equal GATK's: the 10 Mb BAM and its CRAM copy (18,081 records each) and a 500 kb ploidy-1 run with `--flow-filter-alleles false` (200 records); rgatk took 35.6 s at 10 threads against GATK's 328 s on the 10 Mb BAM. At `--sample-ploidy 1` with allele filtering GATK stops; rgatk runs the filter at ploidy 2 and everything else at ploidy 1, with a header note (`##rgatkNote=<ID=FlowModePloidy1,...>`) and a warning, and its indirect gate passed on the 10 Mb BAM (7,205 records, identical at 1, 2, 3, 8 and 10 threads; the filter's outcome equal to the ploidy-2 run's in every region). On Linux (Ryzen 9 9950X, 32 threads) the full Ultima chromosome 20 BAM (127,067 records) and CRAM (127,022 records) also equal GATK's, header and records, at 1 and 32 threads. Results: `docs/superpowers/results/2026-12-hc-flow-vcf.md`. Not ported: `-ERC GVCF` with flow mode (plan 3c-2), `--flow-mode STANDARD`. |
 | `HaplotypeCaller -ERC GVCF` (wgsextract-cli's gVCF) | **Done.** `rgatk HaplotypeCaller -ERC GVCF` (see Usage) gives GATK's GVCF: the same header (apart from `##GATKCommandLine`) and the same records, reference blocks included, at any thread count (plan 6). It covers the reference-confidence model, `<NON_REF>` genotyping and annotations, the block combiner with `-GQB` bands and `--floor-blocks`, physical phasing and the spanning-deletion queue. Checked on 89 synthetic goldens and 71.2 million real-data records, the whole genome included (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). Ploidy 1 and 2 only. |
 | `GenotypeGVCFs` (single-sample HaplotypeCaller gVCF) | **Done.** `rgatk GenotypeGVCFs` / `gatk GenotypeGVCFs` (see Usage) gives GATK's VCF from a single-sample HaplotypeCaller gVCF: the same header (apart from its own `##GATKCommandLine`) and the same records, at any thread count (plan 7). It covers the merger, re-genotyping, the spanning-deletion queue across records, the annotations with the QD fix-ups in GATK's random-number order, and GATK's errors. Checked on the synthetic oracle goldens at 1, 2, 3 and 8 threads and on 6 real-data gVCFs at 1 and 10 threads, the whole genome included (1,777,249 identical records; rgatk 5.5 s at 10 threads against GATK's 130 s): `docs/superpowers/results/2026-12-ggvcf-gate.md`. Tested at ploidy 1 and 2; not ported: multi-sample input, `gendb://`, `-all-sites` and the interval options. |
 
@@ -133,6 +134,17 @@ conservative. Peak footprint is macOS's "peak memory footprint" (max RSS overcou
 | Private WGS CRAM, whole genome (1,777,261 records) | 18,962 s | 11,187 s | **3,927 s** (4.8x) | 4,078 / 974 MiB |
 | Private WGS CRAM, chr20 (38,092 records) | 372 s (328 s alone) | 155 s | **35.1 s** (10.6x) | 3,845 / 428 MiB |
 | Ultima HG002 chr20 (~30-40x, 162,958 records) | 5,578 s | 5,974 s | **1,519 s** (3.7x) | 2,770 / 261 MiB |
+
+**HaplotypeCaller, flow mode, VCF** (`docs/superpowers/results/2026-12-hc-flow-vcf.md`).
+`--flow-mode ADVANCED` on Ultima reads, VCF; the header and records are identical to GATK's at every
+thread count. Mac: wall time and peak memory footprint, idle machine. Linux: GATK with
+`-XX:-UseLibmIntrinsic` (the truth), wall time and max RSS, idle machine:
+
+| Run | Records | GATK HaplotypeCaller | rgatk, 1 thread | rgatk, all threads |
+|---|---:|---:|---:|---:|
+| Mac, Ultima HG002 chr20:1-10 Mb BAM (~30-40x) | 18,081 | 328.2 s, 1,211 MiB | 200.9 s, 188 MiB | **35.6 s** (9.2x), 282 MiB (10 threads) |
+| Linux, Ultima HG002 chr20 BAM | 127,067 | 1,523.8 s, 2,952 MiB | 1,313.4 s, 314 MiB | **111.1 s** (13.7x), 1,996 MiB (32 threads) |
+| Linux, Ultima HG002 chr20 CRAM | 127,022 | 1,592.0 s, 2,816 MiB | 1,339.1 s, 380 MiB | **128.3 s** (12.4x), 2,139 MiB (32 threads) |
 
 **HaplotypeCaller, GVCF** (`docs/superpowers/results/2026-12-hc-gvcf-gate.md`). `-ERC GVCF` with
 wgsextract-cli's bands (`-GQB 10 -GQB 20 -GQB 30 -GQB 60`); the output is identical. Provisional:
@@ -273,17 +285,38 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   block's band floor as its GQ (GATK's error without `-ERC GVCF`). Ploidy 1 and 2 only; `-ERC
   BP_RESOLUTION` is refused. The records and the header equal GATK's (apart from
   `##GATKCommandLine`), reference blocks and calls alike, at any `--RGATK_THREADS`.
+- **Flow mode** (`--flow-mode ADVANCED`, Ultima reads with flow tags): wgsextract-cli adds the
+  flag to the same command for flow-aware input, and that works unchanged:
+
+      gatk --java-options -Xmx4g HaplotypeCaller -R hs38.fa -I ultima.cram --read-index ultima.cram.crai \
+        -O out.vcf.gz --tmp-dir tmpdir --sample-ploidy 2 -L regions.bed \
+        --native-pair-hmm-threads 4 --native-pair-hmm-use-double-precision true --flow-mode ADVANCED
+
+  The mode sets GATK's 15 option values; a visible one given at GATK's default (for example
+  `-mbq 10`, `--apply-frd false`, `--flow-filter-alleles false`) wins over the mode's value, as in
+  GATK, and the hidden ones are accepted only at the mode's values. VCF output only (`-ERC GVCF`
+  with the mode is refused), and `--likelihood-calculation-engine PairHMM` with the mode is
+  refused. The header has the mode's INFO lines (`XC`, and with allele filtering
+  `ASSEMBLED_HAPS`, `FILTERED_HAPS`, `SUSP_NOISY_ADJACENT_TP_VARIANT`). At `--sample-ploidy 1`
+  with allele filtering, where GATK 4.6.2.0 stops with an exception, rgatk runs allele filtering
+  at ploidy 2 and everything else at ploidy 1, writes `##rgatkNote=<ID=FlowModePloidy1,...>` and
+  prints a warning; with `--flow-filter-alleles false` GATK completes the haploid run and rgatk
+  gives its VCF (the synthetic goldens and the real-data gate). Reads with the legacy `kr` or
+  `ti` flow tags instead of `tp` are read as GATK reads them. Bad flow input (no flow tags
+  (`tp`, `kr` or `ti`), a non-Ultima read group, no or a short `FO`, a malformed `tp`/`t0`, a
+  read group missing from the header) fails with GATK's message.
 - **Options**: GATK syntax (`--name value`, short names such as `-I`, `-L`, `-ploidy`, `-AX`,
   `--arguments_file`; GATK tools have no Picard `NAME=value` syntax; rgatk also takes
   `--name=value`). Implemented: `-R`, `-I`, `--read-index`, `-O`, `-L` (repeatable; `contig`,
   `contig:start-end`, `.bed`, `.intervals`, `.list`, `.interval_list`), `--sample-ploidy`,
   `-AX QualByDepth`, `--create-output-variant-index`, `--add-output-vcf-command-line`,
-  `-ERC NONE|GVCF`, `-GQB`, `--floor-blocks`. Accepted
+  `-ERC NONE|GVCF`, `-GQB`, `--floor-blocks`, `--flow-mode NONE|ADVANCED` and the options the
+  mode sets. Accepted
   with no effect on the output: `--tmp-dir` (must exist, as in GATK), both
   `--native-pair-hmm-*` options, `--verbosity`, `--QUIET`, `--use-jdk-deflater`,
   `--use-jdk-inflater`, `--read-validation-stringency`, `--seconds-between-progress-updates`.
   Every other GATK HaplotypeCaller option is accepted at its default value and refused by name
-  otherwise (`-ERC BP_RESOLUTION`, `--flow-mode`, `-bamout`, `--dbsnp`, `--alleles`, `-A`, `-RF`, the
+  otherwise (`-ERC BP_RESOLUTION`, `--flow-mode STANDARD`, `-bamout`, `--dbsnp`, `--alleles`, `-A`, `-RF`, the
   Smith-Waterman penalties, ...); a read-filter or annotation argument whose filter or annotation
   is not one of HaplotypeCaller's defaults is refused, as GATK refuses it. `rgatk
   HaplotypeCaller --help` lists the options.
@@ -297,7 +330,10 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
   GVCF mode, the ordered stage's busy time and share of the run (combiner and writer); for any
   run with N > 1, what the helpers did and how long the reader waited at downsampler draws, and
   how often the workers slept (and how many of those wake-ups found nothing to do), and how often
-  and how long the reader and the ordered stage waited for room and for results.
+  and how long the reader and the ordered stage waited for room and for results; in flow mode, the
+  regions where the adaptive pruner stopped at its variant cap with tied chains
+  (`RGATK_HC_STATS flow pruner tie cut-off regions <n>`, then one `... at <contig>:<start>-<end>`
+  line each), the only places GATK's own assembly order depends on the JVM's identity hashes.
 - **Errors and Ctrl-C**: the VCF is written to a hidden `.<name>.XXXXXX.tmp` beside `-O` and
   renamed into place on success; on an error or a signal nothing is left behind (except when `-O` is written directly, to a pipe
   or device, and after a second Ctrl-C, which ends the process at once and can leave the output
