@@ -40,6 +40,12 @@
 // Section "pruner" -> crates/rgatk-hc/tests/data/flow_pruner.tsv (Rust side:
 // crates/rgatk-hc/tests/flow_pruner.rs): AdaptiveChainPruner on built ReadThreadingGraphs; the
 // format is described at the section.
+//
+// Section "reads" (plan 3c-1b) -> crates/rgatk-hc/tests/data/flow_reads.tsv (Rust side:
+// crates/rgatk-hc/tests/flow_read.rs): FlowBasedKeyCodec, FlowBasedRead's tp path and
+// FlowBasedHaplotype; the format is described at the section.
+//
+// FLOW_FIXTURE_SECTIONS=reads (comma-separated section names) runs only the sections named.
 import java.nio.file.*;
 import java.util.*;
 import htsjdk.samtools.*;
@@ -632,11 +638,287 @@ void writePruner() throws Exception {
 }
 
 // ---------------------------------------------------------------------------------------------
+// reads: the flow keys, FlowBasedRead (the tp path) and FlowBasedHaplotype (plan 3c-1b Task 1)
+// ---------------------------------------------------------------------------------------------
+// Every read is a SAM text line parsed by FLOW_PARSER against FLOW_HEADER (read group rg1, FO
+// TGCA), then new FlowBasedRead(record, "TGCA", mc, new FlowBasedArgumentCollection()) (the
+// defaults: fill 0.001, boundary flows spread, no matrix mods), once per mc in RD_MCS (tp_big
+// also at mc 0, -1 and -2).
+//
+// -> crates/rgatk-hc/tests/data/flow_reads.tsv (Rust side: crates/rgatk-hc/tests/flow_read.rs):
+//   header\t<SAM header line>
+//   read\t<case>\t<SAM line>                       a read case
+//   new\t<case>\t<mc>\t<state|ERR>                 after the constructor
+//   align\t<case>\t<mc>\t<state>|<probs>           after applyAlignment()
+//   clip\t<case>\t<mc>\t<l>\t<r>\t<state|ERR>      a fresh read, applyAlignment(), then
+//                                                  applyBaseClipping(l, r, true), for 6 (l, r)
+//   key\t<bases>\t<key|ERR>\t<flow2base|ERR|->     FlowBasedKeyCodec.baseArrayToKey(bases, "TGCA"),
+//                                                  then getKeyToBase of that key (- if no key)
+//   hap\t<name>\t<bases>\t<start>\t<cigar>\t<key>|<flowOrder>|<start>|<end>
+//                                                  new FlowBasedHaplotype(h, "TGCA"), h at 1:<start>
+//   hclip\t<name>\t<c>\t<l0>,<l1>\t<r0>,<r1>       its findLeftClipping(c), findRightClipping(c)
+// <state> = key|flow2base|flowOrder|valid|baseClipped|trimmedStart|trimmedEnd|length|matrix,
+// matrix = rows 0..mc ';'-joined, each row's cells (flows in order) as raw bits hex, ','-joined,
+// a run of n > 1 equal cells written once as <hex>*<n>;
+// <probs> = per flow (';'-joined) getProb(flow, h) for h = 0..mc+1, written as a row is.
+// ERR <class>: <message> marks a call that throws.
+import org.broadinstitute.hellbender.tools.FlowBasedArgumentCollection;
+import org.broadinstitute.hellbender.utils.read.FlowBasedRead;
+import org.broadinstitute.hellbender.utils.read.FlowBasedKeyCodec;
+import org.broadinstitute.hellbender.utils.haplotype.Haplotype;
+import org.broadinstitute.hellbender.utils.haplotype.FlowBasedHaplotype;
+
+java.lang.reflect.Field RD_MATRIX, RD_F2B;
+{
+    RD_MATRIX = FlowBasedRead.class.getDeclaredField("flowMatrix"); RD_MATRIX.setAccessible(true);
+    RD_F2B = FlowBasedRead.class.getDeclaredField("flow2base"); RD_F2B.setAccessible(true);
+}
+int[] RD_MCS = {12, 20};
+
+String rdInts(int[] a) { StringBuilder sb = new StringBuilder(); for (int i = 0; i < a.length; i++) { if (i > 0) sb.append(','); sb.append(a[i]); } return sb.toString(); }
+String rdErr(Throwable e) { return "ERR " + e.getClass().getName() + ": " + e.getMessage(); }
+
+// Doubles as raw-bits hex, ','-joined, a run of n > 1 equal values written once as <hex>*<n>.
+String rdRun(double[] v) {
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < v.length; ) {
+        int j = i;
+        while (j < v.length && Double.doubleToRawLongBits(v[j]) == Double.doubleToRawLongBits(v[i])) j++;
+        if (i > 0) sb.append(',');
+        sb.append(hex(v[i]));
+        if (j - i > 1) sb.append('*').append(j - i);
+        i = j;
+    }
+    return sb.toString();
+}
+
+String rdState(FlowBasedRead r) throws Exception {
+    double[][] m = (double[][]) RD_MATRIX.get(r);
+    StringBuilder sb = new StringBuilder();
+    sb.append(rdInts(r.getKey())).append('|').append(rdInts((int[]) RD_F2B.get(r))).append('|')
+      .append(new String(r.getFlowOrderArray())).append('|').append(r.isValid()).append('|').append(r.isBaseClipped()).append('|')
+      .append(r.getTrimmedStart()).append('|').append(r.getTrimmedEnd()).append('|').append(r.getLength()).append('|');
+    for (int i = 0; i < m.length; i++) {
+        if (i > 0) sb.append(';');
+        sb.append(rdRun(m[i]));
+    }
+    return sb.toString();
+}
+
+String rdProbs(FlowBasedRead r) {
+    StringBuilder sb = new StringBuilder();
+    for (int f = 0; f < r.getKeyLength(); f++) {
+        if (f > 0) sb.append(';');
+        double[] p = new double[r.getMaxHmer() + 2];
+        for (int h = 0; h <= r.getMaxHmer() + 1; h++) p[h] = r.getProb(f, h);
+        sb.append(rdRun(p));
+    }
+    return sb.toString();
+}
+
+// Bases in homopolymer runs (mostly 1-2, sometimes up to 6), the first base `first` if given.
+String rdBases(FlowGen g, int n, char first) {
+    StringBuilder sb = new StringBuilder();
+    char prev = 0;
+    while (sb.length() < n) {
+        char b;
+        if (sb.length() == 0 && first != 0) b = first;
+        else do { b = "ACGT".charAt(g.nextInt(4)); } while (b == prev);
+        int run = g.nextInt(10) < 7 ? 1 + g.nextInt(2) : 1 + g.nextInt(6);
+        for (int i = 0; i < run && sb.length() < n; i++) sb.append(b);
+        prev = b;
+    }
+    return sb.toString();
+}
+
+// tp values: density% of the bases get one of vals, the rest 0.
+int[] rdTp(FlowGen g, int n, int density, int[] vals) {
+    int[] t = new int[n];
+    for (int i = 0; i < n; i++) t[i] = g.nextInt(100) < density ? vals[g.nextInt(vals.length)] : 0;
+    return t;
+}
+
+// Qualities: "hi" 20..40; "q0" a quarter 0..2, the rest 20..40.
+int[] rdQuals(FlowGen g, int n, String kind) {
+    int[] q = new int[n];
+    for (int i = 0; i < n; i++) q[i] = kind.equals("q0") && g.nextInt(4) == 0 ? g.nextInt(3) : 20 + g.nextInt(21);
+    return q;
+}
+
+String rdBc(String tag, int[] v) { return tag + ":B:c," + rdInts(v); }
+
+// A SAM line of read group rg1: RNAME 1 unless the flag has 0x4 (then RNAME *, POS 0, CIGAR *).
+String rdLine(String name, int flag, int pos, String cigar, String bases, int[] quals, String... tags) {
+    boolean unmapped = (flag & 4) != 0;
+    var f = new ArrayList<String>(List.of(name, Integer.toString(flag), unmapped ? "*" : "1", Integer.toString(unmapped ? 0 : pos),
+            "60", unmapped ? "*" : cigar, "*", "0", "0", bases));
+    if (quals == null) f.add("*");
+    else { StringBuilder q = new StringBuilder(); for (int x : quals) q.append((char) (x + 33)); f.add(q.toString()); }
+    f.addAll(Arrays.asList(tags));
+    f.add("RG:Z:rg1");
+    return String.join("\t", f);
+}
+
+String[][] rdCases() {
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0x7EAD);
+    var cs = new ArrayList<String[]>();
+    int[] pm12 = {-2, -1, 1, 2};
+    int[] pm1 = {-1, 1};
+    java.util.function.BiConsumer<String, String> add = (n, l) -> cs.add(new String[] {n, l});
+    // forward and reverse
+    { String b = rdBases(g, 60, 'T'); add.accept("fwd", rdLine("fwd", 0, 1000, "60M", b, rdQuals(g, 60, "hi"), rdBc("tp", rdTp(g, 60, 30, pm12)))); }
+    { String b = rdBases(g, 60, 'T'); add.accept("rev", rdLine("rev", 16, 1000, "60M", b, rdQuals(g, 60, "hi"), rdBc("tp", rdTp(g, 60, 30, pm12)))); }
+    { String b = rdBases(g, 45, 'C'); add.accept("rev_c", rdLine("rev_c", 16, 2000, "45M", b, rdQuals(g, 45, "q0"), rdBc("tp", rdTp(g, 45, 40, pm12)), "t0:Z:" + "5".repeat(45))); }
+    // q≈0 bases with dense tp: cells summed above 1
+    { String b = rdBases(g, 40, 'T'); add.accept("q0_sum", rdLine("q0_sum", 0, 1100, "40M", b, rdQuals(g, 40, "q0"), rdBc("tp", rdTp(g, 40, 80, pm1)))); }
+    { int[] q = new int[30]; String b = "TTTTTGGGGGCCCCCAAAAATTTTTGGGGG";
+      add.accept("q0_all", rdLine("q0_all", 0, 1150, "30M", b, q, rdBc("tp", rdTp(g, 30, 90, pm12)))); }
+    // hard clips: left, right, both, none (the soft-clipped one has none)
+    { String b = rdBases(g, 50, 'T'); add.accept("hclip_left", rdLine("hclip_left", 0, 1200, "5H50M", b, rdQuals(g, 50, "hi"), rdBc("tp", rdTp(g, 50, 30, pm12)))); }
+    { String b = rdBases(g, 50, 'G'); add.accept("hclip_right", rdLine("hclip_right", 16, 1200, "50M4H", b, rdQuals(g, 50, "hi"), rdBc("tp", rdTp(g, 50, 30, pm12)))); }
+    { String b = rdBases(g, 45, 'T'); add.accept("hclip_both", rdLine("hclip_both", 0, 1200, "3H45M2H", b, rdQuals(g, 45, "q0"), rdBc("tp", rdTp(g, 45, 30, pm12)))); }
+    { String b = rdBases(g, 47, 'A'); add.accept("sclip", rdLine("sclip", 0, 1300, "4S40M3S", b, rdQuals(g, 47, "hi"), rdBc("tp", rdTp(g, 47, 30, pm12)))); }
+    { String b = rdBases(g, 44, 'T'); add.accept("hs_clip", rdLine("hs_clip", 16, 1300, "2H3S36M5S1H", b, rdQuals(g, 44, "hi"), rdBc("tp", rdTp(g, 44, 30, pm12)))); }
+    // a leading zero flow (non-T first base)
+    { String b = rdBases(g, 35, 'G'); add.accept("lead_g", rdLine("lead_g", 0, 1400, "35M", b, rdQuals(g, 35, "hi"), rdBc("tp", rdTp(g, 35, 30, pm12)))); }
+    { String b = rdBases(g, 35, 'A'); add.accept("lead_a", rdLine("lead_a", 16, 1400, "35M", b, rdQuals(g, 35, "hi"), rdBc("tp", rdTp(g, 35, 30, pm12)))); }
+    // N bases (joining runs, at the start, in a row)
+    { StringBuilder b = new StringBuilder(rdBases(g, 40, 'T')); b.setCharAt(5, 'N'); b.setCharAt(6, 'N'); b.setCharAt(20, 'N'); b.setCharAt(39, 'N');
+      add.accept("n_bases", rdLine("n_bases", 0, 1500, "40M", b.toString(), rdQuals(g, 40, "hi"), rdBc("tp", rdTp(g, 40, 30, pm12)))); }
+    { String b = "N" + rdBases(g, 29, 'C'); add.accept("n_first", rdLine("n_first", 0, 1500, "30M", b, rdQuals(g, 30, "hi"), rdBc("tp", rdTp(g, 30, 30, pm12)))); }
+    { String b = "NNNNNNNNNNNN" + rdBases(g, 18, 'A'); add.accept("n_run", rdLine("n_run", 0, 1500, "30M", b, rdQuals(g, 30, "hi"), rdBc("tp", rdTp(g, 30, 30, pm12)))); }
+    // 130-base homopolymers
+    { add.accept("poly_a130", rdLine("poly_a130", 0, 1600, "130M", "A".repeat(130), rdQuals(g, 130, "hi"), rdBc("tp", rdTp(g, 130, 20, pm1)))); }
+    { add.accept("poly_t130", rdLine("poly_t130", 16, 1600, "130M", "T".repeat(130), rdQuals(g, 130, "q0"), rdBc("tp", rdTp(g, 130, 30, pm12)))); }
+    { String b = "TT" + "G".repeat(125) + "CAA"; add.accept("poly_g125", rdLine("poly_g125", 0, 1600, "130M", b, rdQuals(g, 130, "hi"), rdBc("tp", rdTp(g, 130, 10, pm12)))); }
+    // short reads: a 12-base one (clips below 10 bases invalidate it) and a 10-base one
+    { String b = rdBases(g, 12, 'T'); add.accept("short12", rdLine("short12", 0, 1700, "12M", b, rdQuals(g, 12, "hi"), rdBc("tp", rdTp(g, 12, 30, pm12)))); }
+    { String b = rdBases(g, 10, 'G'); add.accept("short10", rdLine("short10", 0, 1700, "10M", b, rdQuals(g, 10, "hi"), rdBc("tp", rdTp(g, 10, 30, pm12)))); }
+    // large tp values (clamped to 0 and mc), tp as H, all-zero tp, no t0, indels, unmapped
+    { String b = rdBases(g, 40, 'T'); add.accept("tp_big", rdLine("tp_big", 0, 1800, "40M", b, rdQuals(g, 40, "q0"), rdBc("tp", rdTp(g, 40, 50, new int[] {5, -5, 9, -9, 30, 127, -128})))); }
+    { String b = rdBases(g, 30, 'T'); int[] t = rdTp(g, 30, 40, pm12); StringBuilder h = new StringBuilder("tp:H:");
+      for (int x : t) h.append(String.format("%02X", x & 0xff));
+      add.accept("tp_hex", rdLine("tp_hex", 0, 1800, "30M", b, rdQuals(g, 30, "hi"), h.toString())); }
+    { String b = rdBases(g, 30, 'T'); add.accept("tp_zero", rdLine("tp_zero", 0, 1800, "30M", b, rdQuals(g, 30, "hi"), rdBc("tp", new int[30]))); }
+    { String b = rdBases(g, 50, 'T'); add.accept("indels", rdLine("indels", 0, 1900, "20M2D10M3I15M2N2M", b, rdQuals(g, 50, "hi"), rdBc("tp", rdTp(g, 50, 30, pm12)), "t0:Z:" + "+".repeat(50))); }
+    { String b = rdBases(g, 30, 'T'); add.accept("unmapped", rdLine("unmapped", 4, 0, "*", b, rdQuals(g, 30, "hi"), rdBc("tp", rdTp(g, 30, 30, pm12)))); }
+    { String b = rdBases(g, 30, 'A'); add.accept("paired", rdLine("paired", 99, 2100, "30M", b, rdQuals(g, 30, "q0"), rdBc("tp", rdTp(g, 30, 30, pm12)), "t0:Z:")); }
+    // a few random reads
+    for (int i = 0; i < 6; i++) {
+        int n = 20 + g.nextInt(100);
+        String b = rdBases(g, n, (char) 0);
+        int flag = g.nextInt(2) == 0 ? 0 : 16;
+        String cig = g.nextInt(2) == 0 ? n + "M" : (g.nextInt(3) + 1) + "H" + n + "M" + (g.nextInt(3) + 1) + "H";
+        add.accept("rand" + i, rdLine("rand" + i, flag, 3000 + 100 * i, cig, b, rdQuals(g, n, i % 2 == 0 ? "hi" : "q0"), rdBc("tp", rdTp(g, n, 35, pm12))));
+    }
+    // errors
+    { String b = rdBases(g, 20, 'T'); int[] q = rdQuals(g, 20, "hi"); int[] t = rdTp(g, 20, 30, pm12);
+      add.accept("err_no_tp", rdLine("err_no_tp", 0, 4000, "20M", b, q));
+      add.accept("err_no_tp_pair1", rdLine("err_no_tp_pair1", 67, 4000, "5H15M", b.substring(0, 15), Arrays.copyOf(q, 15)));
+      add.accept("err_no_tp_pair2", rdLine("err_no_tp_pair2", 131, 4000, "20M", b, q));
+      add.accept("err_no_tp_unmapped", rdLine("err_no_tp_unmapped", 4, 0, "*", b, q));
+      add.accept("err_tp_unsigned", rdLine("err_tp_unsigned", 0, 4000, "20M", b, q, "tp:B:C," + rdInts(new int[20])));
+      add.accept("err_tp_short_type", rdLine("err_tp_short_type", 0, 4000, "20M", b, q, "tp:B:s," + rdInts(t)));
+      add.accept("err_tp_int_type", rdLine("err_tp_int_type", 0, 4000, "20M", b, q, "tp:B:i," + rdInts(t)));
+      add.accept("err_tp_string", rdLine("err_tp_string", 0, 4000, "20M", b, q, "tp:Z:abc"));
+      add.accept("err_tp_scalar", rdLine("err_tp_scalar", 0, 4000, "20M", b, q, "tp:i:3"));
+      add.accept("err_t0_int", rdLine("err_t0_int", 0, 4000, "20M", b, q, rdBc("tp", t), "t0:i:5"));
+      add.accept("err_t0_char", rdLine("err_t0_char", 0, 4000, "20M", b, q, rdBc("tp", t), "t0:A:x"));
+      add.accept("err_t0_array", rdLine("err_t0_array", 0, 4000, "20M", b, q, rdBc("tp", t), rdBc("t0", t)));
+      add.accept("err_t0_space", rdLine("err_t0_space", 0, 4000, "20M", b, q, rdBc("tp", t), "t0:Z:AB CD"));
+      add.accept("err_bad_base", rdLine("err_bad_base", 0, 4000, "20M", b.substring(0, 7) + "R" + b.substring(8), q, rdBc("tp", t)));
+      add.accept("err_bad_base_and_type", rdLine("err_bad_base_and_type", 0, 4000, "20M", b.substring(0, 7) + "R" + b.substring(8), q, "tp:B:C," + rdInts(new int[20])));
+      add.accept("err_no_seq", rdLine("err_no_seq", 0, 4000, "20M", "*", null, rdBc("tp", t)));
+      add.accept("err_tp_short", rdLine("err_tp_short", 0, 4000, "20M", b, q, rdBc("tp", Arrays.copyOf(t, 15))));
+      add.accept("err_no_qual", rdLine("err_no_qual", 0, 4000, "20M", b, null, rdBc("tp", t)));
+      add.accept("no_qual_zero_tp", rdLine("no_qual_zero_tp", 0, 4000, "20M", b, null, rdBc("tp", new int[20])));
+      add.accept("err_all_clipped", rdLine("err_all_clipped", 0, 4000, "4H20S", b, q, rdBc("tp", t)));
+      add.accept("err_one_clip", rdLine("err_one_clip", 0, 4000, "20S", b, q, rdBc("tp", t)));
+      add.accept("err_no_cigar", rdLine("err_no_cigar", 0, 4000, "*", b, q, rdBc("tp", t)));
+    }
+    return cs.toArray(new String[0][]);
+}
+
+FlowBasedRead rdRead(String line, int mc) {
+    return new FlowBasedRead(FLOW_PARSER.parseLine(line), "TGCA", mc, new FlowBasedArgumentCollection());
+}
+
+void writeReads() throws Exception {
+    var out = new ArrayList<String>();
+    for (String h : FLOW_HEADER) out.add("header\t" + h);
+    for (String[] c : rdCases()) {
+        out.add("read\t" + c[0] + "\t" + c[1]);
+        int[] mcs = c[0].equals("tp_big") ? new int[] {12, 20, 0, -1, -2} : RD_MCS;
+        for (int mc : mcs) {
+            FlowBasedRead r;
+            try { r = rdRead(c[1], mc); }
+            catch (RuntimeException e) { out.add("new\t" + c[0] + "\t" + mc + "\t" + rdErr(e)); continue; }
+            out.add("new\t" + c[0] + "\t" + mc + "\t" + rdState(r));
+            r.applyAlignment();
+            out.add("align\t" + c[0] + "\t" + mc + "\t" + rdState(r) + "|" + rdProbs(r));
+            int n = r.getLength();
+            int[][] pairs = {{0, 0}, {1 + n / 7, 2 + n / 9}, {n / 3, Math.max(0, n - n / 3 - 10)}, {n / 3, Math.max(0, n - n / 3 - 9)}, {0, 1 + n / 5}, {3, 0}};
+            for (int[] p : pairs) {
+                String s;
+                try {
+                    FlowBasedRead x = rdRead(c[1], mc);
+                    x.applyAlignment();
+                    x.applyBaseClipping(p[0], p[1], true);
+                    s = rdState(x);
+                } catch (RuntimeException e) { s = rdErr(e); }
+                out.add("clip\t" + c[0] + "\t" + mc + "\t" + p[0] + "\t" + p[1] + "\t" + s);
+            }
+        }
+    }
+    // keys of byte arrays
+    String[] keyCases = {"", "T", "G", "A", "N", "NNNN", "NNNNNNNNN", "ACGT", "TGCA", "TTTTGGA", "GGAAT", "TNGA", "ANNT",
+        "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", "R", "TGCAR", "AAAAAAAAN", "acgt", "TTTt", "AC-GT", "TTGGXX"};
+    for (String k : keyCases) {
+        String key, f2b;
+        int[] kk = null;
+        try { kk = FlowBasedKeyCodec.baseArrayToKey(k.getBytes(), "TGCA"); key = rdInts(kk); } catch (RuntimeException e) { key = rdErr(e); }
+        if (kk == null) f2b = "-";
+        else try { f2b = rdInts(FlowBasedKeyCodec.getKeyToBase(kk)); } catch (RuntimeException e) { f2b = rdErr(e); }
+        out.add("key\t" + k + "\t" + key + "\t" + f2b);
+    }
+    // haplotypes
+    var g = new FlowGen(0x9E3779B97F4A7C15L ^ 0x4A9E);
+    var haps = new ArrayList<String[]>();
+    haps.add(new String[] {"plain", rdBases(g, 50, 'T')});
+    haps.add(new String[] {"lead_c", rdBases(g, 40, 'C')});
+    haps.add(new String[] {"hmer20", rdBases(g, 15, 'T') + "A".repeat(20) + rdBases(g, 15, 'C')});
+    haps.add(new String[] {"hmer260", "TG" + "C".repeat(260) + "AT"});
+    haps.add(new String[] {"n_mid", rdBases(g, 20, 'G') + "NN" + rdBases(g, 20, 'T')});
+    haps.add(new String[] {"one", "A"});
+    for (int i = 0; i < 4; i++) haps.add(new String[] {"rand" + i, rdBases(g, 10 + g.nextInt(60), (char) 0)});
+    for (String[] h : haps) {
+        byte[] bases = h[1].getBytes();
+        Haplotype hap = new Haplotype(bases, h[0].equals("plain"));
+        int start = 500 + bases.length;
+        hap.setGenomeLocation(new SimpleInterval("1", start, start + bases.length - 1));
+        hap.setCigar(TextCigarCodec.decode(bases.length + "M"));
+        FlowBasedHaplotype fh = new FlowBasedHaplotype(hap, "TGCA");
+        out.add("hap\t" + h[0] + "\t" + h[1] + "\t" + start + "\t" + TextCigarCodec.encode(fh.getCigar()) + "\t"
+            + rdInts(fh.getKey()) + "|" + new String(fh.getFlowOrderArray()) + "|" + fh.getStart() + "|" + fh.getEnd());
+        for (int c = 0; c <= bases.length + 2; c++) {
+            out.add("hclip\t" + h[0] + "\t" + c + "\t" + rdInts(fh.findLeftClipping(c)) + "\t" + rdInts(fh.findRightClipping(c)));
+        }
+    }
+    Files.write(Paths.get(OUT_DIR + "flow_reads.tsv"), out);
+    System.out.println("flow_reads.tsv lines: " + out.size());
+}
+
+// ---------------------------------------------------------------------------------------------
 // Driver
 // ---------------------------------------------------------------------------------------------
+// FLOW_FIXTURE_SECTIONS (comma-separated: quality, clipping, pruner, reads) runs only those
+// sections; unset, every section runs.
+String SECTIONS_ENV = System.getenv("FLOW_FIXTURE_SECTIONS");
+Set<String> SECTIONS = SECTIONS_ENV == null ? null : new HashSet<>(Arrays.asList(SECTIONS_ENV.split(",")));
+boolean runs(String section) { return SECTIONS == null || SECTIONS.contains(section); }
 Files.createDirectories(Paths.get(OUT_DIR));
-writeQuality();
-writeClipping();
-writeFinalizeFlow();
-writePruner();
+if (runs("quality")) writeQuality();
+if (runs("clipping")) { writeClipping(); writeFinalizeFlow(); }
+if (runs("pruner")) writePruner();
+if (runs("reads")) writeReads();
 /exit

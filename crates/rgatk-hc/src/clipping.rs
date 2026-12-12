@@ -257,7 +257,7 @@ pub const HARD_CLIPPED_TAGS: [Tag; 7] = [
 
 /// htsjdk's `byte[]` of an `H` value (`StringUtil.hexStringToBytes`); `None` for text htsjdk
 /// would not have parsed.
-fn hex_to_bytes(hex: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn hex_to_bytes(hex: &[u8]) -> Option<Vec<u8>> {
     if !hex.len().is_multiple_of(2) {
         return None;
     }
