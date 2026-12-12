@@ -118,3 +118,4 @@ synthetic_rev.L	synthetic_rev	ref.fa	bam	2	ok	-ERC GVCF -L chr1:600-1300 -L chr2
 pairs_rev.p2	pairs_rev	ref_asm.fa	bam	2	ok	-ERC GVCF
 synthetic_extra.p2	synthetic_extra	ref.fa	bam	2	fail:Contig: chr0 not found in reference dictionary.	-ERC GVCF
 synthetic_chr2.p2	synthetic_chr2	ref.fa	bam	2	ok	-ERC GVCF
+as_tag.gvcf	as_tag	ref.fa	bam	2	ok	-ERC GVCF

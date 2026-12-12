@@ -23,7 +23,7 @@ fn gvcf_matches_gatk_goldens() {
     let cases = gvcf_cases();
     // 88 `ok` cases (32 without calls, 6 with `*` alleles), 6 `fail:` cases (malformed bands, a
     // reads contig the reference lacks; no output file is left behind)
-    assert_eq!(cases.len(), 94, "gvcf_cases.tsv");
+    assert_eq!(cases.len(), 95, "gvcf_cases.tsv");
     let dir = tempfile::tempdir().unwrap();
     for threads in [1, 2, 3, 8] {
         let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
@@ -39,7 +39,7 @@ fn gvcf_matches_gatk_goldens() {
 }
 
 /// The records of all `ok` goldens.
-const GOLDEN_RECORDS: usize = 12170;
+const GOLDEN_RECORDS: usize = 12920;
 
 /// The fixtures of the cases with `*` alleles (`spandel`, `gvcf_spandel_queue`).
 fn with_span_deletions(case: &common::vcfcases::Case) -> bool {
@@ -176,9 +176,9 @@ fn call_goldens_cover_the_designed_features() {
         total_calls += calls(&g).len();
     }
     assert!(total_calls > 100, "{total_calls}");
-    // 20, and 2 in each of synthetic_rev.p2, synthetic_rev.L and synthetic_chr2.p2 (the reordered
+    // 20, and 2 in each of synthetic_rev.p2, synthetic_rev.L, synthetic_chr2.p2 and as_tag.gvcf (the reordered
     // and subset reads headers)
-    assert_eq!(phased_calls, 26);
+    assert_eq!(phased_calls, 28);
     phasing_goldens_cover_the_designed_features();
 
     let flanks = gvcf_golden("flanks.p2", "g.vcf");

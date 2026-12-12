@@ -64,3 +64,4 @@ pairs_rev.p2	pairs_rev	ref_asm.fa	bam	2	ok	-
 synthetic_extra.p2	synthetic_extra	ref.fa	bam	2	ok	-
 synthetic_chr2.p2	synthetic_chr2	ref.fa	bam	2	ok	-
 synthetic_chr2.cram	synthetic_chr2	ref.fa	cram	2	ok	-
+as_tag.p2	as_tag	ref.fa	bam	2	ok	-
