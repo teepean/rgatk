@@ -391,7 +391,8 @@ fn gvcf_variant_failures(r: &Record<'_>) -> Vec<String> {
     out
 }
 
-/// The checks of one ploidy-1 reference block: GT `0`, two PLs with `PL[0] == 0`,
+/// The checks of one ploidy-1 reference block: GT `0`, two PLs with `PL[0] == 0`, GQ
+/// `min(99, PL[1] - PL[0])` (GATK's `calculateGQFromPLs` of the block's min PLs),
 /// `MIN_DP <= DP`, and GQ inside one of the header's `bands`.
 fn gvcf_block_failures(r: &Record<'_>, bands: &[(i64, i64)]) -> Vec<String> {
     let at = r.label();
@@ -399,11 +400,24 @@ fn gvcf_block_failures(r: &Record<'_>, bands: &[(i64, i64)]) -> Vec<String> {
     if r.sample.get("GT") != Some(&"0") {
         out.push(format!("{at}: block GT {:?}, not 0", r.sample.get("GT")));
     }
-    match r.sample.get("PL").map(|pl| ints(pl)) {
-        Some(Ok(pl)) if pl.len() == 2 && pl[0] == 0 => {}
-        pl => out.push(format!("{at}: block PL {pl:?}, not two with PL[0] 0")),
-    }
+    let pl = r.sample.get("PL").map(|pl| ints(pl));
+    // GATK's block GQ is calculateGQFromPLs of its min PLs (HomRefBlock), capped at 99
+    let want_gq = match &pl {
+        Some(Ok(pl)) if pl.len() == 2 && pl[0] == 0 => Some((pl[1] - pl[0]).min(99)),
+        pl => {
+            out.push(format!("{at}: block PL {pl:?}, not two with PL[0] 0"));
+            None
+        }
+    };
     let int = |key: &str| r.sample.get(key).and_then(|v| v.parse::<i64>().ok());
+    if let Some(want) = want_gq {
+        if int("GQ") != Some(want) {
+            out.push(format!(
+                "{at}: block GQ {:?}, not min(99, PL[1] - PL[0]) = {want}",
+                int("GQ")
+            ));
+        }
+    }
     match (int("MIN_DP"), int("DP")) {
         (Some(min), Some(dp)) if min <= dp => {}
         (min, dp) => out.push(format!("{at}: block MIN_DP {min:?}, DP {dp:?}")),
@@ -425,8 +439,9 @@ fn gvcf_block_failures(r: &Record<'_>, bands: &[(i64, i64)]) -> Vec<String> {
 ///   rows are equal at ploidy 1 and 2, `ASSEMBLED_HAPS`, `FILTERED_HAPS` and
 ///   `SUSP_NOISY_ADJACENT_TP_VARIANT` equal those of `p2_gvcf`'s variant record at the same
 ///   position (as [`haploid_record_checks`] does);
-/// - every block passes [`gvcf_block_failures`] (GT `0`, two PLs with `PL[0] == 0`,
-///   `MIN_DP <= DP`, GQ inside one of the header's `##GVCFBlock` bands).
+/// - every block passes [`gvcf_block_failures`] (GT `0`, two PLs with `PL[0] == 0`, GQ
+///   `min(99, PL[1] - PL[0])`, `MIN_DP <= DP`, GQ inside one of the header's `##GVCFBlock`
+///   bands).
 ///
 /// No failures means pass; `info_compared` counts the ploidy-1 variant records whose three INFO
 /// values were compared.
@@ -1072,6 +1087,22 @@ fn haploid_gvcf_checks_catch_broken_records() {
     let br = Record::parse(&block).unwrap();
     let dp: i64 = br.sample["DP"].parse().unwrap();
     let pos = vr.pos;
+    // another GQ inside the block's own band
+    let block_gq: i64 = br.sample["GQ"].parse().unwrap();
+    let in_band_gq = gvcf_bands(&p1)
+        .unwrap()
+        .into_iter()
+        .find(|&(lo, hi)| lo <= block_gq && block_gq < hi)
+        .map(|(lo, hi)| {
+            if block_gq + 1 < hi {
+                block_gq + 1
+            } else {
+                lo.max(block_gq - 1)
+            }
+        })
+        .expect("the block's band")
+        .to_string();
+    assert_ne!(in_band_gq, block_gq.to_string(), "a one-value band");
     let broken: Vec<(&str, &str, String)> = vec![
         (
             "GT two alleles",
@@ -1134,6 +1165,11 @@ fn haploid_gvcf_checks_catch_broken_records() {
             "a no-call without a PL tie",
             &variant,
             with_sample(&variant, "GT", "."),
+        ),
+        (
+            "block GQ inside its band",
+            &block,
+            with_sample(&block, "GQ", &in_band_gq),
         ),
     ];
     // GATK's haploid no-call (GT `.`, two PLs 0, GQ 0) passes
