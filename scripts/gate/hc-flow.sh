@@ -26,13 +26,13 @@
 #   ug10mb.cram.gvcf.default  data/hc/flow/ug10mb.cram/input.cram    data/hc/regions/ug10mb/regions.bed   2  default                             15feb3e9c45d03a1367dfd61ffa0dd4d
 #   ploidy1-nofilter.gvcf     data/ug_chr20_10mb.sorted.bam          chr20:5000000-5500000                1  --flow-filter-alleles false wgse    ddb33319f2926ea5cde15f4cddb628fc
 #   ug.chr20.spot.gvcf        data/ug_chr20.sorted.bam               chr20:30000000-31000000              2  wgse                                60868e589437c3850a14f4d735e511e3
-#   ug.chr20.gvcf             data/ug_chr20.sorted.bam               chr20                                2  wgse                                - (Linux truth)
-#   ug.chr20.cram.gvcf        data/ug_chr20.cram                     chr20                                2  wgse                                - (Linux truth)
+#   ug.chr20.gvcf             data/ug_chr20.sorted.bam               chr20                                2  wgse                                c4dc2456823826a7f4ff015467753985
+#   ug.chr20.cram.gvcf        data/ug_chr20.cram                     chr20                                2  wgse                                600328095cf1908ba295e8676781569d
 # A GVCF case writes gatk.g.vcf.gz and rgatk.t<N>.g.vcf.gz instead of gatk.vcf.gz and
 # rgatk.t<N>.vcf.gz, and its counts line adds `blocks <b>` (records with END=). The CRAM pins equal
 # the BAM pins (the CRAM is a copy of the BAM in the same record order).
 #
-# The ug.chr20 and ug.chr20.cram pins are Linux GATK truth (run with the libm flags below and
+# The ug.chr20, ug.chr20.cram, ug.chr20.gvcf and ug.chr20.cram.gvcf pins are Linux GATK truth (run with the libm flags below and
 # checked against the Mac pins). They differ although the reads are the same: GATK flow mode
 # depends on the input order among reads with equal starts, and the BAM and the CRAM order those
 # reads differently.
@@ -123,8 +123,8 @@ case_row() {
       printf '%s\t%s\t2\t%s\t60868e589437c3850a14f4d735e511e3\n' data/ug_chr20.sorted.bam \
         chr20:30000000-31000000 "$WGSE"
       ;;
-    ug.chr20.gvcf) printf '%s\t%s\t2\t%s\t-\n' data/ug_chr20.sorted.bam chr20 "$WGSE" ;;
-    ug.chr20.cram.gvcf) printf '%s\t%s\t2\t%s\t-\n' data/ug_chr20.cram chr20 "$WGSE" ;;
+    ug.chr20.gvcf) printf '%s\t%s\t2\t%s\tc4dc2456823826a7f4ff015467753985\n' data/ug_chr20.sorted.bam chr20 "$WGSE" ;;
+    ug.chr20.cram.gvcf) printf '%s\t%s\t2\t%s\t600328095cf1908ba295e8676781569d\n' data/ug_chr20.cram chr20 "$WGSE" ;;
     *) return 1 ;;
   esac
 }
