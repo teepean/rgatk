@@ -113,6 +113,8 @@ When an insertion appends a new key to a bin that already held 8 or more keys (s
   is not modelled. rgatk reports this case as unsupported (`TreeBin` / `TREE` in the fixtures) at
   the moment it happens, regardless of what later operations would do.
 
+Tree-bin iteration order is specified separately in [hashmap-tree-bins.md](hashmap-tree-bins.md).
+
 Re-inserting an existing key never triggers the rule (no append happens). Removals never trigger
 it.
 
