@@ -467,6 +467,27 @@ impl Editor<'_> {
             Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(rec)?)),
             _ => None,
         };
+        // BAMRecordCodec.encode (BAMRecordCodec.java:110-121) writes the CIGAR through
+        // BinaryCigarCodec, which throws "Unrecognized CigarOperator" for a code above 8
+        // (CigarOperator.java:130-145); a long CIGAR in CG is decoded the same way.
+        let raw_cigar = block
+            .get(32 + usize::from(block[8])..)
+            .map(|b| {
+                let n = usize::from(u16::from_le_bytes([block[12], block[13]]));
+                &b[..(4 * n).min(b.len())]
+            })
+            .unwrap_or(&[]);
+        let cigar_error = |c| record::cigar_code_error(record::read_name(rec), c);
+        record::check_cigar_codes(raw_cigar).map_err(cigar_error)?;
+        if let Some(TagValue::Array {
+            width: 4,
+            float: false,
+            payload,
+            ..
+        }) = attrs.get(*b"CG")
+        {
+            record::check_cigar_codes(payload).map_err(cigar_error)?;
+        }
         let long_cigar = take_long_cigar(block, &mut attrs).map_err(tag_error)?;
         match new_pg {
             Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
@@ -1718,6 +1739,36 @@ mod tests {
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
         let mut attrs = Attributes::parse(b"CGZx\0").unwrap();
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
+    }
+
+    #[test]
+    fn write_refuses_cigar_op_9_unless_removed() {
+        // 1M2B1M: op 9 is not a CigarOperator htsjdk can encode.
+        let mut b = block(&[(0, 1), (9, 2), (0, 1)], 2);
+        b[14..16].copy_from_slice(&0x4u16.to_le_bytes());
+        b.extend_from_slice(&[0x11, 30, 30]); // SEQ "AA", QUAL
+        let rec = bam::RecordRef::new(&b).unwrap();
+        let data_start = crate::input::data_offset(&b).unwrap();
+        let editor = |remove_duplicates| Editor {
+            edits: RecordEdits {
+                remove_duplicates,
+                ..RecordEdits::default()
+            },
+            chained: None,
+            reference_lengths: &[],
+        };
+        let mut out = Vec::new();
+        let e = editor(false)
+            .write(&b, data_start, &rec, rec.flags(), false, &mut out)
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("Unrecognized CigarOperator: 9"),
+            "{e}"
+        );
+        assert!(out.is_empty());
+        assert!(!editor(true)
+            .write(&b, data_start, &rec, rec.flags(), true, &mut out)
+            .unwrap());
     }
 
     // ---- Chunked (parallel) pass 2 against the sequential loop ----
