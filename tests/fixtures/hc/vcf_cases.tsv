@@ -2,7 +2,8 @@
 # tests/golden/hc/vcf/<case>.{exit,vcf}; crates/rgatk-hc/tests/vcf_golden.rs checks rgatk.
 # case	fixture	ref	input	ploidy	expect	args
 # Columns as in cases.tsv. input: bam (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram
-#   + .crai, CRAM 3.0, multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
+#   + .crai, CRAM 3.0, multi_seq_per_slice=1), bam-raw (inputs/<fixture>.raw.bam + .bai, built by
+#   scripts/oracle/sam-raw-pnext-bam.py: a PNEXT below 0 stored raw), all in tests/golden/hc/inputs/.
 # expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text> and
 #   leaves no output file; GATK's own message is in vcf/<case>.error).
 # args: `-`, or -L tokens (files relative to the repository root) and `-AX QualByDepth`.
@@ -65,3 +66,6 @@ synthetic_extra.p2	synthetic_extra	ref.fa	bam	2	ok	-
 synthetic_chr2.p2	synthetic_chr2	ref.fa	bam	2	ok	-
 synthetic_chr2.cram	synthetic_chr2	ref.fa	cram	2	ok	-
 as_tag.p2	as_tag	ref.fa	bam	2	ok	-
+cigar_b.p2	cigar_b	ref.fa	bam	2	ok	-
+cigar_b_mapped.fail	cigar_b_mapped	ref.fa	bam	2	fail:Unrecognized CigarOperator: 9	-
+mate_neg.p2	mate_neg	ref.fa	bam-raw	2	ok	-

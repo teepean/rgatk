@@ -50,7 +50,7 @@ fn root() -> PathBuf {
 /// generator swapped in per region) at commit c4aaed4: the records written, then the run
 /// generator's seed and the bits of its next `nextGaussian` after the last region. The
 /// `lookahead.p2` row comes from Task 3's code (that case was added then, not at c4aaed4).
-const PLAN4_STATES: [(&str, usize, i64, u64); 48] = [
+const PLAN4_STATES: [(&str, usize, i64, u64); 50] = [
     ("deep_qd.p1", 6, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("deep_qd.p2", 7, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("spandel.p1", 1, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
@@ -103,6 +103,10 @@ const PLAN4_STATES: [(&str, usize, i64, u64); 48] = [
     ("synthetic_chr2.p2", 4, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
     ("synthetic_chr2.cram", 4, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
     ("as_tag.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    // synthetic.sam plus an unmapped read with CIGAR op 9, and with raw mate starts below -1
+    // (hts-corpus B7, B8): synthetic.p2's records and generator.
+    ("cigar_b.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("mate_neg.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
 ];
 
 struct Case {
@@ -154,12 +158,20 @@ fn cases() -> Vec<Case> {
         .collect()
 }
 
+/// The reads file of `case` in `inputs` (kind `bam-raw`: `<fixture>.raw.bam`).
+fn input_path(inputs: &Path, case: &Case) -> PathBuf {
+    match case.input.as_str() {
+        "bam-raw" => inputs.join(format!("{}.raw.bam", case.fixture)),
+        kind => inputs.join(format!("{}.{kind}", case.fixture)),
+    }
+}
+
 /// A run of `case`: every region through `call_region` (kept for inspection) and
 /// `emit_region`, in traversal order. Returns the region-stage outputs, the record lines and
 /// the run generator after the last region.
 fn run_case(case: &Case) -> (Vec<Vec<Seen>>, Vec<String>, JavaRandom) {
     let inputs = root().join("tests/golden/hc/inputs");
-    let input = inputs.join(format!("{}.{}", case.fixture, case.input));
+    let input = input_path(&inputs, case);
     let reference =
         reference::open(&root().join("tests/fixtures/hc").join(&case.reference)).unwrap();
     let mut source = ReadSource::open(&input, None, &reference).unwrap();
@@ -233,7 +245,7 @@ fn run_case_on_threads(
     chunking: rgatk_hc::chunked::Chunking,
 ) -> (Vec<String>, JavaRandom) {
     let inputs = root().join("tests/golden/hc/inputs");
-    let input = inputs.join(format!("{}.{}", case.fixture, case.input));
+    let input = input_path(&inputs, case);
     let reference =
         reference::open(&root().join("tests/fixtures/hc").join(&case.reference)).unwrap();
     let mut source = ReadSource::open(&input, None, &reference).unwrap();

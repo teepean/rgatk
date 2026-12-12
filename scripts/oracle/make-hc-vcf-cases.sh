@@ -7,9 +7,11 @@
 # Inputs live in tests/golden/hc/inputs/ and are built exactly as
 # scripts/oracle/make-hc-assembly-cases.sh builds them (BAM: `samtools view -b --no-PG` +
 # `samtools index`; CRAM: CRAM 3.0, `multi_seq_per_slice=1`, `UR` removed from every @SQ, +
-# .crai). An input of a fixture that cases.tsv or assembly_cases.tsv also uses belongs to those
-# goldens and is only built if missing; the inputs of the VCF-only fixtures are rebuilt on a full
-# run. Per case, GATK runs from the repository root:
+# .crai). Input kind bam-raw: <fixture>.raw.bam, built by scripts/oracle/sam-raw-pnext-bam.py
+# (PNEXT values below 0, which SAM text cannot carry) + `samtools index`. An input of a fixture
+# that cases.tsv or assembly_cases.tsv also uses belongs to those goldens and is only built if
+# missing; the inputs of the VCF-only fixtures are rebuilt on a full run. Per case, GATK runs
+# from the repository root:
 #   scripts/oracle/gatk HaplotypeCaller -R tests/fixtures/hc/<ref> -I <input> -O <tmp>/out.vcf
 #     --sample-ploidy <ploidy> [args]
 # and writes vcf/<case>.exit (GATK's exit code); on exit 0 vcf/<case>.vcf, GATK's plain-text VCF
@@ -56,7 +58,7 @@ if [ "${#WANT[@]}" -eq 0 ]; then
   for fx in $(grep -v '^#' "$FIX/vcf_cases.tsv" | cut -f2 | sort -u); do
     case "$OTHER_FIXTURES" in *" $fx "*) continue ;; esac
     rm -f "${INPUTS:?}/${fx:?}".bam "${INPUTS:?}/${fx:?}".bam.bai "${INPUTS:?}/${fx:?}".cram \
-      "${INPUTS:?}/${fx:?}".cram.crai
+      "${INPUTS:?}/${fx:?}".cram.crai "${INPUTS:?}/${fx:?}".raw.bam "${INPUTS:?}/${fx:?}".raw.bam.bai
   done
 else
   for c in "${WANT[@]}"; do
@@ -74,6 +76,14 @@ input_for() { # fixture kind ref -> input path (built if missing)
           { echo "BAM build failed: $fx" >&2; return 1; }
       fi
       echo "$INPUTS/$fx.bam"
+      ;;
+    bam-raw)
+      if [ ! -f "$INPUTS/$fx.raw.bam" ]; then
+        python3 -I scripts/oracle/sam-raw-pnext-bam.py "$FIX/$fx.sam" "$INPUTS/$fx.raw.bam" &&
+          samtools index "$INPUTS/$fx.raw.bam" ||
+          { echo "raw BAM build failed: $fx" >&2; return 1; }
+      fi
+      echo "$INPUTS/$fx.raw.bam"
       ;;
     cram)
       local out="$INPUTS/$fx.cram"
