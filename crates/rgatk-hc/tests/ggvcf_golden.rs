@@ -100,20 +100,20 @@ fn ggvcf_matches_gatk_goldens() {
             ..GgvcfTuning::default()
         };
         let written = check_ggvcf_cases(&[1, 2, 3, 8], tuning);
-        // the records of the 101 ok goldens
-        assert_eq!(written, 259, "chunks of {chunk_records}");
+        // the records of the 105 ok goldens
+        assert_eq!(written, 307, "chunks of {chunk_records}");
     }
 }
 
 #[test]
 fn goldens_are_complete() {
     let cases = ggvcf_cases();
-    // 23 cases of cases.tsv (15 fixtures, 2 more ok runs, 6 failures) and the 84 ok rows of
+    // 23 cases of cases.tsv (15 fixtures, 2 more ok runs, 6 failures) and the 88 ok rows of
     // gvcf_cases.tsv
-    assert_eq!(cases.len(), 107, "cases");
+    assert_eq!(cases.len(), 111, "cases");
     assert_eq!(
         cases.iter().filter(|c| c.name.starts_with("hc.")).count(),
-        84
+        88
     );
     for case in &cases {
         let exit = ggvcf_golden_exit(case);

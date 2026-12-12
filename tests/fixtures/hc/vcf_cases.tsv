@@ -51,3 +51,16 @@ ghost.fail	ghost	ref_asm.fa	bam	2	fail:Contig ghost not present in the sequence 
 # rg_missing.sam is haploid.sam with read hp0250's RG changed to rg9, a read group the header lacks:
 # GATK fails when LocusIteratorByState's SamplePartitioner is offered the read (sample name null).
 rg_missing.fail	rg_missing	ref_asm.fa	bam	2	fail:Offered read with sample name null to SamplePartitioner but this sample wasn't provided as one of possible samples at construction	-
+# Reads headers whose @SQ lines are ordered or subset unlike the reference dictionary (fixtures from
+# scripts/oracle/make-hc-reorder-fixtures.sh; GATK matches contigs by name). synthetic_rev and
+# pairs_rev reverse the order (pairs_rev: mates on the other contig); synthetic_extra adds a first
+# contig the reference lacks (no reads there); synthetic_chr2 keeps chr2 only (the reference has
+# chr1 too). Without -L GATK traverses the reads header's contigs in its order; -L intervals follow
+# the reference dictionary.
+synthetic_rev.p2	synthetic_rev	ref.fa	bam	2	ok	-
+synthetic_rev.L	synthetic_rev	ref.fa	bam	2	ok	-L chr1:600-1300 -L chr2:200-1000
+synthetic_rev.cram	synthetic_rev	ref.fa	cram	2	ok	-
+pairs_rev.p2	pairs_rev	ref_asm.fa	bam	2	ok	-
+synthetic_extra.p2	synthetic_extra	ref.fa	bam	2	ok	-
+synthetic_chr2.p2	synthetic_chr2	ref.fa	bam	2	ok	-
+synthetic_chr2.cram	synthetic_chr2	ref.fa	cram	2	ok	-

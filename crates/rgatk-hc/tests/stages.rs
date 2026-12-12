@@ -50,7 +50,7 @@ fn root() -> PathBuf {
 /// generator swapped in per region) at commit c4aaed4: the records written, then the run
 /// generator's seed and the bits of its next `nextGaussian` after the last region. The
 /// `lookahead.p2` row comes from Task 3's code (that case was added then, not at c4aaed4).
-const PLAN4_STATES: [(&str, usize, i64, u64); 40] = [
+const PLAN4_STATES: [(&str, usize, i64, u64); 47] = [
     ("deep_qd.p1", 6, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("deep_qd.p2", 7, 0xf58dd8172c55, 0xbfd54fbce0eabde1),
     ("spandel.p1", 1, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
@@ -93,6 +93,15 @@ const PLAN4_STATES: [(&str, usize, i64, u64); 40] = [
     // Added with Task 3 (plan-4 flow plus GATK's one-locus read look-ahead): the plan-4 code
     // pulled the 1452 start one locus late here and wrote other QD values.
     ("lookahead.p2", 3, 0x50936f195379, 0xbfd54fbce0eabde1),
+    // Reads headers ordered or subset unlike the reference (fix-contig-order): the generator
+    // ends as for the original fixture (synthetic.p2, pairs.p2) where the run draws the same.
+    ("synthetic_rev.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("synthetic_rev.L", 17, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
+    ("synthetic_rev.cram", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("pairs_rev.p2", 4, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
+    ("synthetic_extra.p2", 23, 0x7a05d2af5a46, 0xbfe3367d05f6e7cd),
+    ("synthetic_chr2.p2", 4, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
+    ("synthetic_chr2.cram", 4, 0x0005dc3fe712, 0xbff8b9c69032bfb4),
 ];
 
 struct Case {

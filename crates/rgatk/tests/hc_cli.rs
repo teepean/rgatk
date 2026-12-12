@@ -1152,6 +1152,32 @@ const DICT_CASES: &[(&str, &str, &str, &[&str])] = &[
     ("bam_extra_mq0", "std/ref.fa", "extramq0/reads.bam", &[]),
     ("bam_m5", "std/ref.fa", "m5/reads.bam", &[]),
     ("cram_extra", "std/ref.fa", "cramextra/reads.cram", &[]),
+    // GVCF mode fetches the reference of every region, inactive ones included: a reads contig
+    // the reference lacks fails there even without reads.
+    (
+        "gvcf_bam_extra",
+        "std/ref.fa",
+        "extra/reads.bam",
+        &["-ERC", "GVCF"],
+    ),
+    (
+        "gvcf_bam_extra_L",
+        "std/ref.fa",
+        "extra/reads.bam",
+        &["-ERC", "GVCF", "-L", "chr1"],
+    ),
+    (
+        "gvcf_bam_extra_reads",
+        "std/ref.fa",
+        "extrareads/reads.bam",
+        &["-ERC", "GVCF"],
+    ),
+    (
+        "gvcf_bam_extra_mq0",
+        "std/ref.fa",
+        "extramq0/reads.bam",
+        &["-ERC", "GVCF"],
+    ),
 ];
 
 /// `msg` with the repository root removed as the oracle script removes it from GATK's output
@@ -1163,55 +1189,72 @@ fn dict_relative(msg: &str, root: &Path) -> String {
 }
 
 /// GATK accepts or refuses each reads/reference pair; rgatk does the same, with GATK's message
-/// (runtime errors exit 1, rgatk's convention) and, when accepted, GATK's records.
+/// (runtime errors exit 1, rgatk's convention) and, when accepted, GATK's records, at 1, 2, 3
+/// and 8 threads.
 #[test]
 fn reference_and_dictionary_checks_follow_gatk() {
     let root = root().canonicalize().unwrap();
     let fix = root.join("tests/fixtures/hc/dict");
-    for &(case, reference, input, extra) in DICT_CASES {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out.vcf");
-        let mut args = strs(&[
-            "-R",
-            &s(&fix.join(reference)),
-            "-I",
-            &s(&fix.join(input)),
-            "-O",
-            &s(&out),
-        ]);
-        args.extend(strs(extra));
-        let o = rgatk_hc(dir.path(), &args);
-        let gatk_exit: i32 =
-            std::fs::read_to_string(root.join(format!("tests/golden/hc/dict/{case}.exit")))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-        if gatk_exit == 0 {
-            assert_eq!(o.status.code(), Some(0), "{case}: {}", stderr(&o));
-            let golden =
-                std::fs::read(root.join(format!("tests/golden/hc/dict/{case}.vcf"))).unwrap();
-            assert_eq!(
-                without_command_line(&std::fs::read(&out).unwrap()),
-                without_command_line(&golden),
-                "{case}"
-            );
-        } else {
-            assert_eq!(o.status.code(), Some(1), "{case}: {}", stderr(&o));
-            let error =
-                std::fs::read_to_string(root.join(format!("tests/golden/hc/dict/{case}.error")))
-                    .unwrap();
-            let message = error
-                .trim_end_matches('\n')
-                .strip_prefix("A USER ERROR has occurred: ")
-                .unwrap();
-            assert!(
-                dict_relative(&stderr(&o), &root).contains(message),
-                "{case}: rgatk said\n{}\nGATK said\n{message}",
-                stderr(&o)
-            );
-            assert!(names_in(dir.path()).is_empty(), "{case}");
+    for threads in ["1", "2", "3", "8"] {
+        for &(case, reference, input, extra) in DICT_CASES {
+            check_dict_case(&root, &fix, threads, case, reference, input, extra);
         }
+    }
+}
+
+fn check_dict_case(
+    root: &Path,
+    fix: &Path,
+    threads: &str,
+    case: &str,
+    reference: &str,
+    input: &str,
+    extra: &[&str],
+) {
+    let label = format!("{case} ({threads} threads)");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.vcf");
+    let mut args = strs(&[
+        "-R",
+        &s(&fix.join(reference)),
+        "-I",
+        &s(&fix.join(input)),
+        "-O",
+        &s(&out),
+        "--RGATK_THREADS",
+        threads,
+    ]);
+    args.extend(strs(extra));
+    let o = rgatk_hc(dir.path(), &args);
+    let gatk_exit: i32 =
+        std::fs::read_to_string(root.join(format!("tests/golden/hc/dict/{case}.exit")))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+    if gatk_exit == 0 {
+        assert_eq!(o.status.code(), Some(0), "{label}: {}", stderr(&o));
+        let golden = std::fs::read(root.join(format!("tests/golden/hc/dict/{case}.vcf"))).unwrap();
+        assert_eq!(
+            without_command_line(&std::fs::read(&out).unwrap()),
+            without_command_line(&golden),
+            "{label}"
+        );
+    } else {
+        assert_eq!(o.status.code(), Some(1), "{label}: {}", stderr(&o));
+        let error =
+            std::fs::read_to_string(root.join(format!("tests/golden/hc/dict/{case}.error")))
+                .unwrap();
+        let message = error
+            .trim_end_matches('\n')
+            .strip_prefix("A USER ERROR has occurred: ")
+            .unwrap();
+        assert!(
+            dict_relative(&stderr(&o), root).contains(message),
+            "{label}: rgatk said\n{}\nGATK said\n{message}",
+            stderr(&o)
+        );
+        assert!(names_in(dir.path()).is_empty(), "{label}");
     }
 }
 

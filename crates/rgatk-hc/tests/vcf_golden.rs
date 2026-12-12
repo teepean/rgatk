@@ -12,7 +12,7 @@ mod common;
 
 use std::fs;
 
-use common::vcfcases::{cases, check_cases, golden, records};
+use common::vcfcases::{cases, check_cases, golden, gvcf_golden, records, root};
 use rgatk_hc::run_haplotype_caller;
 
 /// A record line without its `QD=...;` INFO entry.
@@ -29,8 +29,8 @@ fn without_qd(record: &str) -> String {
 #[test]
 fn vcf_matches_gatk_goldens() {
     let cases = cases();
-    // 40 `ok` cases, 3 `fail:` cases (no output file is left behind)
-    assert_eq!(cases.len(), 43, "vcf_cases.tsv");
+    // 47 `ok` cases, 3 `fail:` cases (no output file is left behind)
+    assert_eq!(cases.len(), 50, "vcf_cases.tsv");
     let dir = tempfile::tempdir().unwrap();
     for threads in [1, 4] {
         let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
@@ -38,7 +38,7 @@ fn vcf_matches_gatk_goldens() {
             Ok(fs::read(&config.output).unwrap())
         });
         assert!(failures.is_empty(), "{}", failures.join("\n"));
-        assert_eq!(total_records, 213, "golden records");
+        assert_eq!(total_records, 311, "golden records");
         for case in cases.iter().filter(|c| c.expect.starts_with("fail:")) {
             assert!(!dir.path().join(format!("{}.vcf", case.name)).exists());
         }
@@ -117,4 +117,103 @@ fn goldens_cover_the_designed_features() {
     assert_eq!(same, records(&deep).len() - 1);
     let mq = golden("mq.p2", "vcf");
     assert!(records(&mq).iter().any(|r| !r.contains("MQ=60.00")));
+}
+
+/// The `##contig` IDs of a VCF header, in order.
+fn header_contigs(vcf: &[u8]) -> Vec<&str> {
+    std::str::from_utf8(vcf)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("##contig=<ID="))
+        .map(|l| l.split(',').next().unwrap())
+        .collect()
+}
+
+/// The record lines of a VCF, sorted.
+fn sorted_records(vcf: &[u8]) -> Vec<&str> {
+    let mut r = records(vcf);
+    r.sort_unstable();
+    r
+}
+
+/// The record contigs of a VCF, each run once, in file order.
+fn record_contigs(vcf: &[u8]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for r in records(vcf) {
+        let c = r.split('\t').next().unwrap();
+        if out.last() != Some(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// GATK matches the reads header to the reference by contig name (SequenceDictionaryUtils.java:
+/// 110-112): a reads header that orders its contigs unlike the reference, adds one the reference
+/// lacks or lacks one gives the original's records (the oracle's goldens, made from the fixtures
+/// of scripts/oracle/make-hc-reorder-fixtures.sh). The output header lists the reads header's
+/// contigs in its order; without -L the records follow that order (GATK traverses the reads
+/// dictionary), with -L the reference's. GenotypeGVCFs keeps its input's order. The exceptions:
+/// GVCF mode fails on a reads contig the reference lacks (gvcf/synthetic_extra.p2.error).
+#[test]
+fn gatk_matches_reads_contigs_by_name() {
+    for (rev, orig, suite) in [
+        ("synthetic_rev.p2", "synthetic.p2", "vcf"),
+        ("synthetic_rev.cram", "synthetic.p2", "vcf"),
+        ("pairs_rev.p2", "pairs.p2", "vcf"),
+        ("synthetic_rev.p2", "synthetic.p2", "gvcf"),
+        ("pairs_rev.p2", "pairs.p2", "gvcf"),
+    ] {
+        let (a, b) = if suite == "vcf" {
+            (golden(rev, "vcf"), golden(orig, "vcf"))
+        } else {
+            (gvcf_golden(rev, "g.vcf"), gvcf_golden(orig, "g.vcf"))
+        };
+        assert_eq!(sorted_records(&a), sorted_records(&b), "{suite} {rev}");
+        assert_ne!(header_contigs(&a), header_contigs(&b), "{suite} {rev}");
+    }
+    let rev = golden("synthetic_rev.p2", "vcf");
+    assert_eq!(header_contigs(&rev), ["chr2", "chr1"]);
+    assert_eq!(record_contigs(&rev), ["chr2", "chr1"]);
+    let rev_l = golden("synthetic_rev.L", "vcf");
+    assert_eq!(header_contigs(&rev_l), ["chr2", "chr1"]);
+    assert_eq!(record_contigs(&rev_l), ["chr1", "chr2"]);
+    let pairs = golden("pairs_rev.p2", "vcf");
+    assert_eq!(
+        header_contigs(&pairs),
+        ["nref", "edge2", "edge1", "str1", "chrB", "chrA"]
+    );
+    assert_eq!(record_contigs(&pairs), ["chrB", "chrA"]);
+
+    let extra = golden("synthetic_extra.p2", "vcf");
+    let orig = golden("synthetic.p2", "vcf");
+    assert_eq!(records(&extra), records(&orig));
+    assert_eq!(header_contigs(&extra), ["chr0", "chr1", "chr2"]);
+    let gvcf_error = String::from_utf8(gvcf_golden("synthetic_extra.p2", "error")).unwrap();
+    assert!(gvcf_error.contains("Contig: chr0 not found in reference dictionary."));
+
+    // chr2 only: chr2's records, and in GVCF mode no block on chr1
+    for case in ["synthetic_chr2.p2", "synthetic_chr2.cram"] {
+        let only = golden(case, "vcf");
+        let want: Vec<&str> = records(&orig)
+            .into_iter()
+            .filter(|r| r.starts_with("chr2\t"))
+            .collect();
+        assert_eq!(records(&only), want, "{case}");
+        assert_eq!(header_contigs(&only), ["chr2"], "{case}");
+    }
+    let only = gvcf_golden("synthetic_chr2.p2", "g.vcf");
+    assert_eq!(record_contigs(&only), ["chr2"]);
+
+    // flow mode and GenotypeGVCFs
+    let flow = |c: &str| fs::read(root().join(format!("tests/golden/hc/flow/{c}.vcf"))).unwrap();
+    let (a, b) = (flow("flow_basic_rev"), flow("flow_basic"));
+    assert_eq!(sorted_records(&a), sorted_records(&b));
+    assert_eq!(header_contigs(&a), ["flowB", "flowA"]);
+    assert_eq!(record_contigs(&a), ["flowB", "flowA"]);
+    let ggvcf = |c: &str| fs::read(root().join(format!("tests/golden/ggvcf/{c}.vcf"))).unwrap();
+    let (a, b) = (ggvcf("hc.synthetic_rev.p2"), ggvcf("hc.synthetic.p2"));
+    assert_eq!(sorted_records(&a), sorted_records(&b));
+    assert_eq!(header_contigs(&a), ["chr2", "chr1"]);
+    assert_eq!(record_contigs(&a), ["chr2", "chr1"]);
 }

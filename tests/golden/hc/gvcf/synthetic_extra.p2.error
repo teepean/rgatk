@@ -1,0 +1,4 @@
+A USER ERROR has occurred: Contig: chr0 not found in reference dictionary.
+Please check that you are using a compatible reference for your data.
+Reference Contigs: [chr1, chr2]
+

@@ -45,7 +45,7 @@ fn every_case_matches_its_golden_at_2_3_and_8_threads() {
             Ok(fs::read(&config.output).unwrap())
         });
         assert!(failures.is_empty(), "{}", failures.join("\n"));
-        assert_eq!(total_records, 213, "golden records");
+        assert_eq!(total_records, 311, "golden records");
     }
 }
 
@@ -55,7 +55,7 @@ fn every_case_matches_its_golden_at_2_3_and_8_threads() {
 #[test]
 fn every_case_matches_its_golden_when_every_region_is_split() {
     let dir = tempfile::tempdir().unwrap();
-    for (suite, cases, golden_records) in [("VCF", cases(), 213), ("GVCF", gvcf_cases(), 9911)] {
+    for (suite, cases, golden_records) in [("VCF", cases(), 311), ("GVCF", gvcf_cases(), 12170)] {
         for threads in [2, 3, 8] {
             let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
                 let mut config = config.clone();
@@ -78,7 +78,7 @@ fn every_case_matches_its_golden_when_every_region_is_split() {
 #[test]
 fn every_case_matches_its_golden_with_a_one_byte_window() {
     let dir = tempfile::tempdir().unwrap();
-    for (suite, cases, golden_records) in [("VCF", cases(), 213), ("GVCF", gvcf_cases(), 9911)] {
+    for (suite, cases, golden_records) in [("VCF", cases(), 311), ("GVCF", gvcf_cases(), 12170)] {
         let (failures, total_records) = check_cases(&cases, dir.path(), 3, |config| {
             let mut config = config.clone();
             config.tuning.window.result_bytes = 1;
