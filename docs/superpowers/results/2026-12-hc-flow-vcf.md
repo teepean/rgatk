@@ -115,7 +115,7 @@ The counts are the same on both sides (GATK and rgatk at 1 and 10 threads). SUSP
   Allele filtering itself is checked by the allele-filtering fixtures (Task 4) and by the VCF
   gates above.
 - **Ploidy 1 with filtering** (the rgatk-only `FlowModePloidy1` path) has no GATK truth; it is
-  covered by the `flow_basic.p1` golden row.
+  covered by the `flow_basic.p1` golden row and by Task 8's indirect checks (below).
 
 ### Timings (idle Mac, 10 cores)
 
@@ -169,6 +169,28 @@ chromosome, X and MT cases):
   runs, every one `GATE PASS`, `ALL GATES PASS`. Records are byte-identical across thread
   counts: 1,341,415 (myh.chr20, 1, 2 and 10 threads), 9,463,757 (myh.xnonpar, 1 and 10), 28
   (myh.mt, 1 and 10), 309,193 (ug10mb, 1 and 10) and 1,369,873 (ug10mb.default, 10).
+
+### Ploidy 1 with allele filtering (Task 8): GATE PASS
+
+GATK stops at `--sample-ploidy 1` with allele filtering, so there is no truth. rgatk runs the
+filtering's RPL genotyping at ploidy 2 and writes its `##rgatkNote=<ID=FlowModePloidy1,...>`
+line. `scripts/gate/hc-flow-ploidy1.sh` checks this indirectly on ug10mb (Mac, 10 cores):
+- **Threads.** Ploidy 1 at 1, 2, 3, 8 and 10 threads: 7,205 records, byte-identical across
+  thread counts. Each header has exactly one note line, verbatim, and each log has its warning
+  once. Times: 205 s (1 thread), 108 s (2), 78 s (3), 43 s (8), 39 s (10). Peak footprint was
+  at most 275 MiB.
+- **The observer changes no output.** `rgatk-hc-regions -O … --flow-filter-digest-out` runs on
+  one thread, at about 382 s for each ploidy. At ploidy 1 its records equal the 1-thread run's.
+  At ploidy 2 they have GATK's pinned ug10mb record md5.
+- **Filter equivalence.** Both digests have 23,352 regions that reach allele filtering. All
+  23,352 ploidy-1 regions (100.00%) have a ploidy-2 region with the same span and reads. None
+  of them differs in its kept haplotypes, suspicious locations or filtered count.
+- **Haploid record checks** (`flow_ploidy1_real_data_checks`): all 7,205 ploidy-1 records pass,
+  with 0 failures.
+- **Reported, not gated:**
+  - 6,195 of the 6,197 ploidy-2 hom-alt sites (99.97%) are alt at ploidy 1.
+  - In its 500 kb slice, 1 of the 200 records of GATK's `ploidy1-nofilter` run is missing from
+    the ploidy-1 run with filtering.
 
 ## Oracle answers that contradicted the recon
 

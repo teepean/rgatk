@@ -5,7 +5,7 @@
 //!     [--flow-mode ADVANCED]
 //!     [--assembly-region-out regions.igv] [--region-reads-out regions.tsv]
 //!     [--downsample-events-out events.tsv] [--debug-assembly-region-state FILE]
-//!     [--haplotypes-out haplotypes.tsv]
+//!     [--haplotypes-out haplotypes.tsv] [--flow-filter-digest-out digest.tsv]
 //!
 //! `-O` writes HaplotypeCaller's VCF (`.gz`: BGZF with a `.tbi`) through
 //! `rgatk_hc::run_haplotype_caller`: every region through `callRegion` and its records written
@@ -33,9 +33,19 @@
 //! ALL_POSSIBLE_HAPLOTYPES`: `name \t contig \t pos \t cigar \t mapq \t HC \t CR \t bases`
 //! (see `rgatk_hc::assembly_out`).
 //!
-//! `--assembly-region-out`, `--region-reads-out`, `--debug-assembly-region-state` and
-//! `--haplotypes-out` are written in region order on one thread only: with `--threads` above 1
-//! they are an error.
+//! `--flow-filter-digest-out` (with `-O` and `--flow-mode ADVANCED` only) writes one row per
+//! active region that reaches flow mode's allele filtering,
+//! `contig \t start \t end \t reads \t haplotypes \t suspicious \t filtered \t events`
+//! (`rgatk_hc::call_region::FilterDigest`): FNV-1a 64 hashes of the region's finalised reads and
+//! of the kept haplotypes' bases, the suspicious locations, the number of haplotypes removed and
+//! the kept haplotypes' event starts. It is computed in the run's observer, before each region's
+//! stage (`flow_filter_digest`, which repeats the stage's steps up to the filtering), so the
+//! reads are those the run's downsampler drew; the VCF is unchanged. It is for comparing a
+//! ploidy-1 run's filtering with a ploidy-2 run's (`scripts/gate/hc-flow-ploidy1.sh`).
+//!
+//! `--assembly-region-out`, `--region-reads-out`, `--debug-assembly-region-state`,
+//! `--haplotypes-out` and `--flow-filter-digest-out` are written in region order on one thread
+//! only: with `--threads` above 1 they are an error.
 //!
 //! `--flow-mode ADVANCED` (no other value is accepted) runs the front end as HaplotypeCaller's
 //! flow mode does with none of the mode's options given (`FlowConfig::ADVANCED`): reads of
@@ -66,7 +76,7 @@ use rgatk_common::cancel::CancelFlag;
 use rgatk_common::reference;
 use rgatk_common::threads::Threads;
 use rgatk_hc::assembly_out::AssemblyWriter;
-use rgatk_hc::call_region::AnnotationOptions;
+use rgatk_hc::call_region::{flow_filter_digest, AnnotationOptions};
 use rgatk_hc::chunked::{find_regions_chunked_in, FrontEnd};
 use rgatk_hc::flow::{EngineMode, FlowConfig};
 use rgatk_hc::par::{self, RngMode};
@@ -82,7 +92,8 @@ const USAGE: &str = "usage: rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-in
 [-L interval]... [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] [--threads N] \
 [--assembly-region-out regions.igv] \
 [--region-reads-out regions.tsv] [--downsample-events-out events.tsv] \
-[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv] [--flow-mode ADVANCED]\n\
+[--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv] [--flow-mode ADVANCED] \
+[--flow-filter-digest-out digest.tsv]\n\
 without -O, --threads above 1 runs the front end alone on that many threads";
 
 #[derive(Default)]
@@ -98,6 +109,8 @@ struct Args {
     state_out: Option<PathBuf>,
     haplotypes_out: Option<PathBuf>,
     vcf_out: Option<PathBuf>,
+    /// `--flow-filter-digest-out`.
+    digest_out: Option<PathBuf>,
     exclude_qd: bool,
     threads: usize,
     /// `--flow-mode ADVANCED`.
@@ -129,6 +142,7 @@ fn parse_args() -> Result<Args, String> {
             "--downsample-events-out" => args.events_out = Some(value()?.into()),
             "--debug-assembly-region-state" => args.state_out = Some(value()?.into()),
             "--haplotypes-out" => args.haplotypes_out = Some(value()?.into()),
+            "--flow-filter-digest-out" => args.digest_out = Some(value()?.into()),
             "-O" | "--output" => args.vcf_out = Some(value()?.into()),
             "-AX" | "--annotations-to-exclude" => {
                 let v = value()?;
@@ -159,14 +173,18 @@ fn parse_args() -> Result<Args, String> {
     if args.reference.is_none() || args.input.is_none() {
         return Err(USAGE.to_string());
     }
+    if args.digest_out.is_some() && (args.vcf_out.is_none() || args.flow.is_none()) {
+        return Err("--flow-filter-digest-out needs -O and --flow-mode ADVANCED".to_string());
+    }
     let debug_outputs = args.igv_out.is_some()
         || args.reads_out.is_some()
         || args.state_out.is_some()
-        || args.haplotypes_out.is_some();
+        || args.haplotypes_out.is_some()
+        || args.digest_out.is_some();
     if debug_outputs && args.threads > 1 {
         return Err(
-            "--assembly-region-out, --region-reads-out, --debug-assembly-region-state \
-and --haplotypes-out need --threads 1"
+            "--assembly-region-out, --region-reads-out, --debug-assembly-region-state, \
+--haplotypes-out and --flow-filter-digest-out need --threads 1"
                 .to_string(),
         );
     }
@@ -199,8 +217,9 @@ fn run(args: Args) -> Result<(), HcError> {
     }
     let mut state_out = args.state_out.as_ref().map(create).transpose()?;
     let mut haplotypes_out = args.haplotypes_out.as_ref().map(create).transpose()?;
+    let mut digest_out = args.digest_out.as_ref().map(create).transpose()?;
     let assemble = state_out.is_some() || haplotypes_out.is_some();
-    let debug_outputs = assemble || igv.is_some() || reads_out.is_some();
+    let debug_outputs = assemble || igv.is_some() || reads_out.is_some() || digest_out.is_some();
     let mut assembler = AssemblyWriter::new(
         state_out.as_mut().map(|w| w as &mut dyn Write),
         haplotypes_out.as_mut().map(|w| w as &mut dyn Write),
@@ -221,6 +240,11 @@ fn run(args: Args) -> Result<(), HcError> {
         }
         if assemble {
             assembler.region(region, header, name)?;
+        }
+        if let (Some(w), Some(cfg)) = (digest_out.as_mut(), args.flow.as_ref()) {
+            if let Some(digest) = flow_filter_digest(region, header, args.sample_ploidy, cfg)? {
+                writeln!(w, "{}", digest.row(name)).map_err(io_err(&args.digest_out))?;
+            }
         }
         Ok(())
     };
@@ -323,6 +347,9 @@ fn run(args: Args) -> Result<(), HcError> {
     }
     if let Some(w) = reads_out.as_mut() {
         w.flush().map_err(io_err(&args.reads_out))?;
+    }
+    if let Some(w) = digest_out.as_mut() {
+        w.flush().map_err(io_err(&args.digest_out))?;
     }
     if let Some(path) = &args.events_out {
         let mut w = create(path)?;

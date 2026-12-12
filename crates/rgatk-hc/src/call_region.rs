@@ -23,6 +23,7 @@
 //! (HaplotypeCaller.java:283-285); `RMSMappingQuality.finalizeRawMQ` there is the identity in
 //! normal mode (no raw MQ key is ever set).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,14 +33,15 @@ use rgatk_java::random::JavaRandom;
 use crate::annotate;
 pub use crate::annotate::qual_by_depth::QdValue;
 use crate::calling::{calculate_genotypes, CallingMode};
+use crate::cigar::cigar_string;
 use crate::error::HcError;
-use crate::events::EventMap;
+use crate::events::{event_map_from_haplotype, EventMap};
 use crate::flow::allele_filter::{
     filter_alleles, rpl_ploidy, AlleleFilterOutcome, AlleleFilterSummary,
 };
 use crate::flow::collapse::uncollapse_haplotypes;
 use crate::flow::likelihood::{compute_flow_read_likelihoods, contig_name};
-use crate::flow::EngineMode;
+use crate::flow::{EngineMode, FlowConfig};
 use crate::genotyping::{
     genotype_region_events_in, EventCall, GenotypedEvents, MAX_GENOTYPE_COUNT,
 };
@@ -54,7 +56,8 @@ use crate::read_likelihood_engine::{compute_read_likelihoods_with, LikelihoodSpl
 use crate::reads::HcRead;
 use crate::realign::realign_reads_to_best_haplotype;
 use crate::region_assembly::{
-    assemble_region, assemble_region_in, RegionAssembly, TrimmedAssembly,
+    assemble_region, assemble_region_in, assemble_region_keeping_reads_in, RegionAssembly,
+    TrimmedAssembly,
 };
 use crate::regions::AssemblyRegion;
 use crate::variant::{Allele, VariantContext};
@@ -359,6 +362,52 @@ pub fn genotype_trimmed_region_in(
     let Some(cfg) = mode.flow() else {
         return genotype_trimmed_region(region, ra, t, ploidy, CallingMode::Normal, ctx);
     };
+    let FlowLikelihoods {
+        uncollapsed,
+        likelihoods,
+        allele_filter,
+    } = flow_likelihoods(region, header, ra, t, ploidy, cfg, ctx)?;
+    let haplotypes_set = uncollapsed.as_ref().unwrap_or(t);
+    let mut genotyped = genotype_with_likelihoods(
+        region,
+        ra,
+        haplotypes_set,
+        likelihoods,
+        ploidy,
+        CallingMode::Normal,
+        mode,
+        allele_filter.as_ref(),
+    )?;
+    genotyped.allele_filter = allele_filter;
+    Ok(genotyped)
+}
+
+/// What flow mode hands to genotyping ([`flow_likelihoods`]).
+struct FlowLikelihoods {
+    /// The trimmed region with the uncollapsed haplotypes, where the collapsing engine exists:
+    /// the likelihoods' alleles index its haplotypes, else the trimmed set's.
+    uncollapsed: Option<TrimmedAssembly>,
+    /// The read likelihoods genotyping sees: after the uncollapse and, with
+    /// `--flow-filter-alleles`, the kept haplotypes' in GATK's `HashMap` order.
+    likelihoods: AlleleLikelihoods<usize>,
+    /// The allele filtering's summary, when it ran.
+    allele_filter: Option<AlleleFilterSummary>,
+}
+
+/// Flow mode's `callRegion` from the trimmed set `t` to genotyping's likelihoods
+/// (HaplotypeCallerEngine.java:908-949): the flow likelihoods, the uncollapse where the region's
+/// collapsing engine exists, and with `cfg.filter_alleles` the allele filtering, its RPL
+/// genotyped at [`rpl_ploidy`]`(ploidy)`. Shared by the region stage and [`flow_filter_digest`].
+#[allow(clippy::too_many_arguments)]
+fn flow_likelihoods(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ra: &RegionAssembly,
+    t: &TrimmedAssembly,
+    ploidy: usize,
+    cfg: &FlowConfig,
+    ctx: &RegionContext<'_>,
+) -> Result<FlowLikelihoods, HcError> {
     let likelihoods = compute_flow_read_likelihoods(
         &t.haplotypes,
         &t.reads,
@@ -401,16 +450,11 @@ pub fn genotype_trimmed_region_in(
     };
     let haplotypes_set = uncollapsed.as_ref().unwrap_or(t);
     if !cfg.filter_alleles {
-        return genotype_with_likelihoods(
-            region,
-            ra,
-            haplotypes_set,
+        return Ok(FlowLikelihoods {
+            uncollapsed,
             likelihoods,
-            ploidy,
-            CallingMode::Normal,
-            mode,
-            None,
-        );
+            allele_filter: None,
+        });
     }
     // the kept haplotypes' likelihoods index the same list; their order is the HashMap's.
     // Realignment's reference haplotype stays the list's own (only its bases are read).
@@ -428,23 +472,151 @@ pub fn genotype_trimmed_region_in(
         &region.span,
         &contig_name(header, region.span.contig),
     )?;
-    let summary = AlleleFilterSummary {
-        suspicious,
-        assembled_haps,
-        filtered_haps,
-    };
-    let mut genotyped = genotype_with_likelihoods(
-        region,
-        ra,
-        haplotypes_set,
+    Ok(FlowLikelihoods {
+        uncollapsed,
         likelihoods,
+        allele_filter: Some(AlleleFilterSummary {
+            suspicious,
+            assembled_haps,
+            filtered_haps,
+        }),
+    })
+}
+
+/// FNV-1a 64 ([`FilterDigest`]'s hashes).
+struct Fnv1a64(u64);
+
+impl Fnv1a64 {
+    fn new() -> Self {
+        Fnv1a64(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+/// What flow mode's allele filtering saw and did in one active region ([`flow_filter_digest`]):
+/// the developer tool's `--flow-filter-digest-out` row, for comparing a ploidy-1 run's filtering
+/// with a ploidy-2 run's on the same reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterDigest {
+    /// The region's contig (a reference dictionary index), start and end (its active span).
+    pub contig: usize,
+    pub start: i32,
+    pub end: i32,
+    /// FNV-1a 64 of the region's finalised reads (the assembly's input), in order: per read its
+    /// name and a 0 byte, its start (4 bytes little-endian), its CIGAR text and a 0 byte, its
+    /// bases and a 0 byte.
+    pub reads: u64,
+    /// FNV-1a 64 of the bases of the haplotypes the filtering kept, in the order genotyping sees
+    /// them, each followed by a 0 byte.
+    pub haplotypes: u64,
+    /// The suspicious locations (`SUSP_NOISY_ADJACENT_TP_VARIANT`), ascending.
+    pub suspicious: Vec<i32>,
+    /// The number of haplotypes removed (`FILTERED_HAPS`).
+    pub filtered: usize,
+    /// The event starts of the kept haplotypes (genotyping's event maps), ascending.
+    pub events: Vec<i32>,
+}
+
+impl FilterDigest {
+    /// The row `contig \t start \t end \t reads \t haplotypes \t suspicious \t filtered \t
+    /// events` (hashes as 16 lower-case hex digits, lists comma-separated, an empty list as an
+    /// empty field), `contig` being the contig's name; no line end.
+    pub fn row(&self, contig: &str) -> String {
+        let list = |v: &[i32]| v.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+        format!(
+            "{contig}\t{}\t{}\t{:016x}\t{:016x}\t{}\t{}\t{}",
+            self.start,
+            self.end,
+            self.reads,
+            self.haplotypes,
+            list(&self.suspicious),
+            self.filtered,
+            list(&self.events)
+        )
+    }
+}
+
+/// The [`FilterDigest`] of `region` in a flow run with `cfg` at `--sample-ploidy` `ploidy`: the
+/// region stage's own steps up to the allele filtering ([`call_region_in`]'s assembly, the flow
+/// likelihoods, the uncollapse and [`filter_alleles`] at [`rpl_ploidy`]`(ploidy)`), on the
+/// calling thread. `None` for a region that does not reach the filtering: without
+/// `cfg.filter_alleles`, an inactive region or one without reads, or one whose trimmed set does
+/// not reach genotyping. An error is the region stage's own. It changes no output: the
+/// developer tool calls it from the run's observer, before each region's stage.
+pub fn flow_filter_digest(
+    region: &AssemblyRegion,
+    header: &sam::Header,
+    ploidy: usize,
+    cfg: &FlowConfig,
+) -> Result<Option<FilterDigest>, HcError> {
+    if !cfg.filter_alleles || region_stage_is_empty(region) {
+        return Ok(None);
+    }
+    let mode = EngineMode::Flow(*cfg);
+    // the finalised reads stay in the assembly result
+    let Some(ra) = assemble_region_keeping_reads_in(region, header, &mode)? else {
+        return Ok(None);
+    };
+    let Some(t) = ra.trimmed.as_ref().filter(|t| t.reaches_genotyping) else {
+        return Ok(None);
+    };
+    let FlowLikelihoods {
+        uncollapsed,
+        likelihoods,
+        allele_filter,
+    } = flow_likelihoods(
+        region,
+        header,
+        &ra,
+        t,
         ploidy,
-        CallingMode::Normal,
-        mode,
-        Some(&summary),
+        cfg,
+        &RegionContext::serial(),
     )?;
-    genotyped.allele_filter = Some(summary);
-    Ok(genotyped)
+    let summary =
+        allele_filter.ok_or_else(|| HcError::Internal("allele filtering did not run".into()))?;
+    let haplotypes = &uncollapsed.as_ref().unwrap_or(t).haplotypes;
+    let mut reads = Fnv1a64::new();
+    for read in &ra.untrimmed.region_reads {
+        reads.bytes(&read.name);
+        reads.bytes(&[0]);
+        reads.bytes(&read.start.to_le_bytes());
+        reads.bytes(cigar_string(&read.cigar).as_bytes());
+        reads.bytes(&[0]);
+        reads.bytes(&read.bases);
+        reads.bytes(&[0]);
+    }
+    let mut kept = Fnv1a64::new();
+    let mut events = BTreeSet::new();
+    for &a in &likelihoods.alleles {
+        let h = haplotypes.get(a).ok_or_else(|| {
+            HcError::Internal(format!("haplotype {a} of the likelihoods does not exist"))
+        })?;
+        kept.bytes(&h.bases);
+        kept.bytes(&[0]);
+        let map = event_map_from_haplotype(
+            h,
+            ra.full_reference_with_padding(),
+            ra.padded_reference_loc().0,
+        )?;
+        events.extend(map.start_positions());
+    }
+    Ok(Some(FilterDigest {
+        contig: region.span.contig,
+        start: region.span.start,
+        end: region.span.end,
+        reads: reads.0,
+        haplotypes: kept.0,
+        suspicious: summary.suspicious.into_iter().collect(),
+        filtered: summary.filtered_haps,
+        events: events.into_iter().collect(),
+    }))
 }
 
 /// [`genotype_trimmed_region`] from its read likelihoods on: the reads realigned to their best
