@@ -156,6 +156,20 @@ fn add_chained_program_records(
 /// (htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:108).
 const HTSJDK_HEADER_VERSION: (u32, u32) = (1, 6);
 
+/// The `@HD VN` of a header cloned by htsjdk: `SAMFileHeader.clone()` (SAMFileHeader.java:396-406)
+/// re-parses the text written by `SAMTextHeaderCodec.writeHDLine(false)`
+/// (SAMTextHeaderCodec.java:492-511), which puts `VN = CURRENT_VERSION` (SAMFileHeader.java:107-109)
+/// first and keeps the other `@HD` attributes in order; MarkDuplicates.java:287 clones the input
+/// header. A header without `@HD` gets one.
+fn set_header_version(header: &mut sam::Header) {
+    let (major, minor) = HTSJDK_HEADER_VERSION;
+    let version = map::header::Version::new(major, minor);
+    *header
+        .header_mut()
+        .get_or_insert_with(|| Map::<map::Header>::new(version))
+        .version_mut() = version;
+}
+
 /// Port of htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:257 (`setSortOrder`): sets
 /// `@HD SO`; a header without `@HD` gets one with htsjdk's current version.
 fn set_sort_order(header: &mut sam::Header, sort_order: &str) {
@@ -332,6 +346,7 @@ fn output_header(
     header_changes: &HeaderChanges,
 ) -> Result<(sam::Header, Option<ChainedPgIds>), MarkDupError> {
     let mut out_header = header.clone();
+    set_header_version(&mut out_header);
     if let Some(so) = header_changes.sort_order {
         set_sort_order(&mut out_header, so);
     }
@@ -1184,6 +1199,44 @@ mod tests {
 
     const HEADER_SAM: &str = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
 @RG\tID:rg1\tSM:s1\tLB:lib1\n@PG\tID:pgA\tPN:aligner\n@CO\texisting\n";
+
+    #[test]
+    fn output_header_rewrites_hd_version_as_htsjdk_clone() {
+        // SAMFileHeader.clone() -> SAMTextHeaderCodec.writeHDLine(false): VN = CURRENT_VERSION
+        // first, the other @HD attributes kept in order; a header without @HD gets "@HD\tVN:1.6".
+        for (input, first_line) in [
+            (
+                "@HD\tVN:1.4\tSO:coordinate\tGO:none\n@SQ\tSN:c\tLN:10\n",
+                "@HD\tVN:1.6\tSO:coordinate\tGO:none",
+            ),
+            (
+                "@HD\tVN:1.5\tSO:coordinate\n@SQ\tSN:c\tLN:10\n",
+                "@HD\tVN:1.6\tSO:coordinate",
+            ),
+            ("@SQ\tSN:c\tLN:10\n", "@HD\tVN:1.6"),
+        ] {
+            let header: sam::Header = input.parse().unwrap();
+            let run_dates = ReadGroupRunDates::from_header(&header).unwrap();
+            let program = ProgramInfo {
+                record_id: None,
+                name: "MarkDuplicates",
+                version: "1",
+                command_line: "",
+            };
+            let changes = HeaderChanges {
+                run_dates: &run_dates,
+                pg_ids_seen: &[],
+                program: &program,
+                comments: &[],
+                sort_order: None,
+            };
+            let (out, _) = output_header(&header, &changes).unwrap();
+            let mut w = sam::io::Writer::new(Vec::new());
+            w.write_header(&out).unwrap();
+            let text = String::from_utf8(w.into_inner()).unwrap();
+            assert_eq!(text.lines().next().unwrap(), first_line);
+        }
+    }
 
     /// SAM text with `HEADER_SAM` (minus its `@HD` line when `hd` is None, else with `SO:hd`)
     /// and records r1 (`PG:Z:pgA`, `DT:Z:LB`) and r2 (no `PG`), as a BAM in `dir`.
