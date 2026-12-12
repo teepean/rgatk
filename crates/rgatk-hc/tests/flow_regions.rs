@@ -262,7 +262,7 @@ fn flow_regions_match_gatk_goldens() {
         .into_iter()
         .filter(|c| flow_exit(&c.name) == 0)
         .collect();
-    assert_eq!(cases.len(), 31, "exit-0 rows of flow_cases.tsv");
+    assert_eq!(cases.len(), 34, "exit-0 rows of flow_cases.tsv");
     let mut failures = Vec::new();
     let mut check = |what: String, gatk: &[u8], result: Result<Vec<u8>, HcError>| match result {
         Ok(igv) if igv == gatk => {}

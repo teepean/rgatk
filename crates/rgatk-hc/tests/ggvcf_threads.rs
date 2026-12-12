@@ -93,7 +93,7 @@ fn delays_change_nothing() {
         Ok(())
     };
     let written = check_ggvcf_cases_with(&[8], one_record_chunks(), Some(&hook));
-    assert_eq!(written, 259);
+    assert_eq!(written, 307);
 }
 
 /// A window of one byte and one chunk changes nothing.
@@ -107,7 +107,7 @@ fn small_window_same_output() {
                 max_regions: 1,
             },
         };
-        assert_eq!(check_ggvcf_cases(&[3, 8], tuning), 259);
+        assert_eq!(check_ggvcf_cases(&[3, 8], tuning), 307);
     }
 }
 

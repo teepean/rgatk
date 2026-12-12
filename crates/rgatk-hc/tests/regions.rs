@@ -150,7 +150,7 @@ fn run_profile(case: &Case) -> (Vec<RegionRow>, u64) {
     let regions = spans
         .into_iter()
         .map(|s| {
-            let r = AssemblyRegion::new(s, case.contig_len);
+            let r = AssemblyRegion::new(s, s.contig, case.contig_len);
             (s.start, s.end, s.active, r.padded_start, r.padded_end)
         })
         .collect();
@@ -650,9 +650,9 @@ fn igv_and_reads_rows_are_byte_exact() {
         end,
         active,
     };
-    let mut a = AssemblyRegion::new(span(1, 300, false), 3000);
-    let mut b = AssemblyRegion::new(span(301, 362, true), 3000);
-    let c = AssemblyRegion::new(span(2950, 3000, false), 3000);
+    let mut a = AssemblyRegion::new(span(1, 300, false), 0, 3000);
+    let mut b = AssemblyRegion::new(span(301, 362, true), 0, 3000);
+    let c = AssemblyRegion::new(span(2950, 3000, false), 0, 3000);
     assert_eq!((a.padded_start, a.padded_end), (1, 400));
     assert_eq!((b.padded_start, b.padded_end), (201, 462));
     assert_eq!((c.padded_start, c.padded_end), (2850, 3000));

@@ -136,7 +136,7 @@ fn run_all() -> Vec<(AssemblyRegion, Result<Option<RegionAssembly>, HcError>)> {
             end: c.e,
             active: true,
         };
-        let mut region = AssemblyRegion::with_reference(span, contig_ref);
+        let mut region = AssemblyRegion::with_reference(span, span.contig, contig_ref);
         for (j, rd) in c.reads.iter().enumerate() {
             let mut r = build_read(rd, i);
             if i % 4 == 1 && j % 5 == 2 {
@@ -426,7 +426,7 @@ fn region(contig_ref: Arc<[u8]>, start: i32, end: i32) -> AssemblyRegion {
         end,
         active: true,
     };
-    AssemblyRegion::with_reference(span, contig_ref)
+    AssemblyRegion::with_reference(span, span.contig, contig_ref)
 }
 
 /// An event with its reference allele taken from the contig.

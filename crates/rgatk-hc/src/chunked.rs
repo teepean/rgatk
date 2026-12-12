@@ -290,6 +290,7 @@ fn run_shard_chunked(
         front: ReadFront::new(&intervals).with_samples(samples),
         cutter: Cutter::new(
             contig,
+            reads_id,
             contig_len,
             last_locus,
             Arc::clone(&ref_bases),
