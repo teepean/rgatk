@@ -196,3 +196,43 @@ and the peak memory footprint (BSD `time -l`).
   below GATK ÷ 5 (84.6 s and 79.1 s), so no profile was taken.
 - At 1 thread it is 1.9x and 1.7x faster than GATK.
 - Its peak footprint is 13-30% of GATK's.
+
+## Ploidy 1 with allele filtering in GVCF mode (Task 8): GATE PASS
+
+GATK stops at `--sample-ploidy 1` with allele filtering, in GVCF mode as in VCF mode, so there
+is no truth. rgatk runs the filtering at ploidy 2 and everything else at ploidy 1, and writes its
+`##rgatkNote=<ID=FlowModePloidy1,...>` line. `MODE=gvcf scripts/gate/hc-flow-ploidy1.sh`
+checks this indirectly on ug10mb with the wgsextract-cli bands (`-GQB 10 -GQB 20 -GQB 30 -GQB
+60`), on the Mac. Its outputs are in `data/hc/flow/ploidy1.gvcf/`.
+
+- **Threads.** The ploidy-1 runs at 1, 2, 3, 8 and 10 threads all give 50,359 records, and the
+  records and headers (without `##GATKCommandLine`) are cmp-identical across thread counts.
+  Each header has exactly one note line, verbatim, and each log has its warning once. Times:
+  269.7 s (1 thread), 132.1 s (2), 95.5 s (3), 55.3 s (8), 41.7 s (10). Peak footprint was at
+  most 380 MiB. A workspace test run shared the machine during these runs.
+- **The observer changes no output.** `rgatk-hc-regions -ERC GVCF -GQB … -O …
+  --flow-filter-digest-out` runs on one thread, in 387 s at ploidy 1 and 394 s at ploidy 2. At
+  ploidy 1 its records equal the 1-thread run's. At ploidy 2 they have `ug10mb.gvcf`'s pinned
+  GATK record md5 (199,645 records).
+- **Filter equivalence.** Both digests have 23,352 regions that reach allele filtering. All
+  23,352 ploidy-1 regions (100.00%) have a ploidy-2 region with the same span and reads, as
+  GVCF mode requires: only the downsampler draws random numbers. None of them differs in its
+  kept haplotypes, suspicious locations or filtered count.
+- **Haploid gVCF checks** (`flow_ploidy1_gvcf_real_data_checks`): 23,493 variant records and
+  26,866 blocks are checked, with 0 failures. The INFO values of 23,421 variant records are
+  compared with the ploidy-2 gVCF's. The ploidy-1 run reports no pruner tie cut-off regions.
+- **GenotypeGVCFs** (`scripts/gate/ggvcf.sh flow.ploidy1.gvcf`, GATK and rgatk on rgatk's
+  1-thread ploidy-1 gVCF): GATE PASS at 1 and 10 threads. Headers and records are identical
+  (7,205 records, none multi-allelic, none with `*`). The note appears exactly once in GATK's
+  output and in each of rgatk's. The 7,205 sites equal the record count of the ploidy-1 VCF-mode
+  run (3c-1b).
+- **Reported, not gated:**
+  - 6,353 of the 6,353 ploidy-2 hom-alt sites (100.00%) are alt at ploidy 1.
+  - In its 500 kb slice, 496 of the 1,246 variant records of GATK's `ploidy1-nofilter.gvcf`
+    have no record with the same position and alleles in the ploidy-1 gVCF. Of those 496, 384
+    are hom-ref (GT `0`) and 3 are no-calls: candidate alleles that filtering removes. 160 are
+    at a position where the ploidy-1 gVCF has a record with other alleles. Of the 642 alt-called
+    `ploidy1-nofilter.gvcf` records, 23 are at a position with no ploidy-1 variant record.
+- **The haploid no-call.** GATK's own ploidy-1 gVCF (`ploidy1-nofilter.gvcf`) has variant
+  records with GT `.`: two PLs tie at 0, and GQ is 0. The checks accept that form, and only that
+  form, as "one allele". The ploidy-1 gVCF with filtering has 19 of them.

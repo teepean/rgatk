@@ -1,8 +1,8 @@
 //! rgatk-hc-regions: developer tool running HaplotypeCaller's stages.
 //!
 //! rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] [-L interval]...
-//!     [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] [--threads N]
-//!     [--flow-mode ADVANCED]
+//!     [--sample-ploidy N] [-O out.vcf[.gz]] [-ERC GVCF] [-GQB n]... [-AX QualByDepth]
+//!     [--threads N] [--flow-mode ADVANCED]
 //!     [--assembly-region-out regions.igv] [--region-reads-out regions.tsv]
 //!     [--downsample-events-out events.tsv] [--debug-assembly-region-state FILE]
 //!     [--haplotypes-out haplotypes.tsv] [--flow-filter-digest-out digest.tsv]
@@ -13,7 +13,10 @@
 //! downsampler, in GATK's order. `--threads N` (default 1) runs the region stage on N worker
 //! threads; the output is the same. The header has no `##GATKCommandLine` line.
 //! `-AX QualByDepth` (`--annotations-to-exclude`; no other value is accepted) leaves out QD and
-//! its fix-up draws, as GATK's does.
+//! its fix-up draws, as GATK's does. `-ERC GVCF` (`--emit-ref-confidence`; no other value is
+//! accepted) makes `-O` HaplotypeCaller's gVCF (`HcRunConfig::gvcf`, no `--floor-blocks`), with
+//! the `-GQB` (`--gvcf-gq-bands`) values as its bands, in order, or GATK's default bands without
+//! any; both need `-O`, and `-GQB` needs `-ERC GVCF`.
 //!
 //! Without `-O`, `--threads N` above 1 runs only the front end (reader, pileups, activity, cutter
 //! and region loader) on N threads, as `HaplotypeCaller` does (`rgatk_hc::chunked`), with every
@@ -33,15 +36,16 @@
 //! ALL_POSSIBLE_HAPLOTYPES`: `name \t contig \t pos \t cigar \t mapq \t HC \t CR \t bases`
 //! (see `rgatk_hc::assembly_out`).
 //!
-//! `--flow-filter-digest-out` (with `-O` and `--flow-mode ADVANCED` only) writes one row per
-//! active region that reaches flow mode's allele filtering,
+//! `--flow-filter-digest-out` (with `-O` and `--flow-mode ADVANCED` only, VCF or `-ERC GVCF`)
+//! writes one row per active region that reaches flow mode's allele filtering,
 //! `contig \t start \t end \t reads \t haplotypes \t suspicious \t filtered \t events`
 //! (`rgatk_hc::call_region::FilterDigest`): FNV-1a 64 hashes of the region's finalised reads and
 //! of the kept haplotypes' bases, the suspicious locations, the number of haplotypes removed and
 //! the kept haplotypes' event starts. It is computed in the run's observer, before each region's
 //! stage (`flow_filter_digest`, which repeats the stage's steps up to the filtering), so the
-//! reads are those the run's downsampler drew; the VCF is unchanged. It is for comparing a
-//! ploidy-1 run's filtering with a ploidy-2 run's (`scripts/gate/hc-flow-ploidy1.sh`).
+//! reads are those the run's downsampler drew; the output is unchanged. It is for comparing a
+//! ploidy-1 run's filtering with a ploidy-2 run's (`scripts/gate/hc-flow-ploidy1.sh`, VCF and
+//! `MODE=gvcf`).
 //!
 //! `--assembly-region-out`, `--region-reads-out`, `--debug-assembly-region-state`,
 //! `--haplotypes-out` and `--flow-filter-digest-out` are written in region order on one thread
@@ -79,6 +83,7 @@ use rgatk_hc::assembly_out::AssemblyWriter;
 use rgatk_hc::call_region::{flow_filter_digest, AnnotationOptions};
 use rgatk_hc::chunked::{find_regions_chunked_in, FrontEnd};
 use rgatk_hc::flow::{EngineMode, FlowConfig};
+use rgatk_hc::gvcf::{GvcfOptions, DEFAULT_GQ_BANDS};
 use rgatk_hc::par::{self, RngMode};
 use rgatk_hc::region_out::{write_igv_header, write_igv_rows, write_reads_row};
 use rgatk_hc::run::{report_chunks, run_haplotype_caller, run_with_observer, HcRunConfig, Tuning};
@@ -89,7 +94,8 @@ use rgatk_hc::{
 use rgatk_java::random::{JavaRandom, GATK_RANDOM_SEED};
 
 const USAGE: &str = "usage: rgatk-hc-regions -R ref.fa -I in.bam|cram [--read-index idx] \
-[-L interval]... [--sample-ploidy N] [-O out.vcf[.gz]] [-AX QualByDepth] [--threads N] \
+[-L interval]... [--sample-ploidy N] [-O out.vcf[.gz]] [-ERC GVCF] [-GQB n]... \
+[-AX QualByDepth] [--threads N] \
 [--assembly-region-out regions.igv] \
 [--region-reads-out regions.tsv] [--downsample-events-out events.tsv] \
 [--debug-assembly-region-state FILE] [--haplotypes-out haplotypes.tsv] [--flow-mode ADVANCED] \
@@ -112,6 +118,10 @@ struct Args {
     /// `--flow-filter-digest-out`.
     digest_out: Option<PathBuf>,
     exclude_qd: bool,
+    /// `-ERC GVCF`.
+    gvcf: bool,
+    /// The `-GQB` values, in order.
+    gq_bands: Vec<i32>,
     threads: usize,
     /// `--flow-mode ADVANCED`.
     flow: Option<FlowConfig>,
@@ -151,6 +161,20 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.exclude_qd = true;
             }
+            "-ERC" | "--emit-ref-confidence" => {
+                let v = value()?;
+                if v != "GVCF" {
+                    return Err(format!("{flag}: only GVCF is accepted, not {v}"));
+                }
+                args.gvcf = true;
+            }
+            "-GQB" | "--gvcf-gq-bands" => {
+                let v = value()?;
+                args.gq_bands.push(
+                    v.parse()
+                        .map_err(|_| format!("{flag}: not a number: {v}"))?,
+                );
+            }
             "--threads" => {
                 let v = value()?;
                 args.threads = v
@@ -172,6 +196,12 @@ fn parse_args() -> Result<Args, String> {
     }
     if args.reference.is_none() || args.input.is_none() {
         return Err(USAGE.to_string());
+    }
+    if args.gvcf && args.vcf_out.is_none() {
+        return Err("-ERC GVCF needs -O".to_string());
+    }
+    if !args.gq_bands.is_empty() && !args.gvcf {
+        return Err("-GQB needs -O and -ERC GVCF".to_string());
     }
     if args.digest_out.is_some() && (args.vcf_out.is_none() || args.flow.is_none()) {
         return Err("--flow-filter-digest-out needs -O and --flow-mode ADVANCED".to_string());
@@ -268,7 +298,14 @@ fn run(args: Args) -> Result<(), HcError> {
                 add_output_vcf_command_line: true,
                 threads: Threads::new(args.threads).expect("checked"),
                 cancel: CancelFlag::new(),
-                gvcf: None,
+                gvcf: args.gvcf.then(|| GvcfOptions {
+                    bands: if args.gq_bands.is_empty() {
+                        DEFAULT_GQ_BANDS.to_vec()
+                    } else {
+                        args.gq_bands.clone()
+                    },
+                    floor_blocks: false,
+                }),
                 tuning: Tuning::default(),
                 flow: args.flow,
             };
