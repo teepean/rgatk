@@ -1,0 +1,23 @@
+# The loci of the GVCF fixtures (scripts/oracle/make-hc-flow-fixtures.py):
+# fixture	T	contig	pos	note
+fg_delqual	T1	gvA	400	1D left-aligned in GCAAAAAGT, next base Q25 (2 reads)
+fg_delqual	T2.q6	gvA	800	1D left-aligned in GCAAAAAGT, next base Q6 (1 read) and Q30 (1 read)
+fg_delqual	T2.q7	gvA	1200	1D left-aligned in GCAAAAAGT, next base Q7 (1 read) and Q30 (1 read)
+fg_delqual	T3.nonhmer	gvA	1600	1M2D1M of AG in CAGT, next base T (2 reads); the second deleted base is pos+1
+fg_delqual	T3.right	gvA	2000	1D right-aligned (last A of GCAAAAAGT), next base G (2 reads)
+fg_delqual	T4.di	gvA	2400	1D then 2I (AC), the first inserted base equal to the deleted A, Q15 (2 reads)
+fg_delqual	T4.id	gvA	2800	2I (TG) then 1D, the base after the D equal to the deleted A, Q15 (2 reads)
+fg_delqual	T4.q200	gvA	3290	1D left-aligned in GCAAAAAGT, next base Q200 (1 read) and Q30 (1 read)
+fg_delqual	T4.N	gvA	3700	1D left-aligned in GCAAAAAGT, next base N (2 reads; BAM stores n as N)
+fg_delqual	T15	gvE	1	gvE (600 bases): no read
+fg_softclip	T5	gvA	990	single-end 20S130M at 1000, clips over 980-999 (2 matching, 2 mismatching); barriers 979 and 1001
+fg_softclip	T6	gvA	2396	paired 8S142M at 2400 (2 forward, 2 reverse), clips over 2392-2399 matching; barriers 2391 and 2401
+fg_lowmq_tails	T7	gvA	1000	reads at MQ 1, 19 and 20 over 950-1099; barriers 979 and 1021
+fg_lowmq_tails	T8.low	gvA	2394	4 reads ending at 2400, tail qualities 2,4,6 over 2393-2395; barriers 2392 and 2396
+fg_lowmq_tails	T8.high	gvA	2398	the same reads, tail qualities 7,8,9,7 over 2397-2400; barriers 2396 and 2401
+fg_disq	T9	gvB	1700	het SNP; het 1D at 1730; read dzBAD (1640-1789) disqualified
+fg_calls	e	gvB	400	het SNPs at 400 and 410 on one haplotype (phasing)
+fg_calls	d	gvB	999	het deletion of 3 bases at 1000 (anchor 999, next base equal to the first deleted), het SNP at 1001 under it
+fg_calls	T11	gvB	1500	SNP on 6 reads at MQ 5: the allele survives filtering, FRD makes the genotype 0/0
+fg_calls	T14	gvB	2000	SNP on 8 reads all starting at 1930, both strands (FRD)
+fg_calls	T10	gvB	2499	1I in AAAA on 4 reads (anchor 2499), run ends tp -1 at Q5: a lone very weak allele that filtering removes

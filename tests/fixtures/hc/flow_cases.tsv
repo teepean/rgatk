@@ -5,11 +5,13 @@
 # Columns as in vcf_cases.tsv. ref is relative to tests/fixtures/hc/. input: bam
 #   (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram + .crai, CRAM 3.0,
 #   multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
-# expect: ok; fail:<text> (GATK exits non-zero with <text> in <case>.error; rgatk returns an error
+# expect: ok; ok+note (a -ERC GVCF row: GATK exits 0, and rgatk's gVCF is GATK's plus its ploidy-1
+#   note); fail:<text> (GATK exits non-zero with <text> in <case>.error; rgatk returns an error
 #   containing <text>); gatk-crash:<text> (GATK exits non-zero with <text> in <case>.error, and
 #   rgatk is expected to run: the ploidy-1 rule of the flow-mode design).
 # args: everything after --sample-ploidy, --flow-mode ADVANCED included (space-separated; -L files
-#   relative to the repository root).
+#   relative to the repository root). A row with -ERC GVCF is a GVCF row (goldens <case>.g.vcf and
+#   .igv; plan 3c-2); its .normal twin runs without --flow-mode.
 # On flow_basic, GATK's output does not change with -mbq 10, --adaptive-pruning false,
 #   --pruning-lod-threshold 2.302585092994046 or with dynamic read disqualification off (nor
 #   with mc:20): its reads are clean and the flow likelihoods saturate. The same overrides on
@@ -60,3 +62,49 @@ err_mc_text	err_mc_text	flow/ref_flow.fa	bam	2	fail:For input string: "x"	--flow
 flow_basic_rev	flow_basic_rev	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED
 flow_basic_rev.cram	flow_basic_rev	flow/ref_flow.fa	cram	2	ok	--flow-mode ADVANCED
 flow_basic_rev.L	flow_basic_rev	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -L flowA:800-1200 -L flowB:500-700
+# Flow mode -ERC GVCF (plan 3c-2). wgse bands are wgsextract-cli's (-GQB 10 20 30 60); .default
+# is -ERC GVCF alone. On the 3c-1 fixtures: flow_weak.g holds R4 T10 (SUSP, FILTERED_HAPS),
+# flow_collapse.g T13 (XC=1); flow_basic_rev.g the reads header ordered unlike the reference.
+flow_basic.g	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_basic.g.default	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF
+flow_basic.g.cram	flow_basic	flow/ref_flow.fa	cram	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_basic.g.L	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 -L flowA:800-1200
+flow_weak.g	flow_weak	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_collapse.g	flow_collapse	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_lowmq.g	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_hardclip.g	flow_hardclip	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_noisy.g	flow_noisy	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_mc20.g	flow_mc20	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_legacy_mixed.g	flow_legacy_mixed	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_basic_rev.g	flow_basic_rev	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_nofrd.g	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --apply-frd false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_nofilter.g	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --flow-filter-alleles false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_mbq10.g	flow_basic	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED -mbq 10 -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_mq20.g	flow_lowmq	flow/ref_flow.fa	bam	2	ok	--flow-mode ADVANCED --minimum-mapping-quality 20 -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+# Ploidy 1: without allele filtering GATK runs; with it GATK stops in AlleleFilteringHC (R4 T12)
+# wherever a region reaches the filtering with an active allele.
+flow_basic.g.p1nf	flow_basic	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_weak.g.p1nf	flow_weak	flow/ref_flow.fa	bam	1	ok	--flow-mode ADVANCED --flow-filter-alleles false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_basic.g.p1	flow_basic	flow/ref_flow.fa	bam	1	gatk-crash:Index 2 out of bounds for length 2	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+flow_weak.g.p1	flow_weak	flow/ref_flow.fa	bam	1	gatk-crash:Index 2 out of bounds for length 2	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+# The GVCF fixtures (ref_flow_gvcf.fa; loci in flow/gvcf_loci.tsv). fg_delqual (R4 T1-T4),
+# fg_softclip (T5, T6) and fg_lowmq_tails (T7, T8) have no active region: each has a .normal twin
+# (normal mode) and a .p1 row (ploidy 1 with allele filtering: no region reaches it, so GATK runs).
+# fg_disq (T9) and fg_disq.g.nodyn; fg_calls (T10, T11, T14, deferred `*` region, phasing), its
+# VCF row (T14 compares it) and fg_calls.g.nofrd; fg_empty.g (T15) is fg_delqual over gvE, which
+# no read touches.
+fg_delqual.g	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_delqual.g.normal	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_delqual.g.p1	fg_delqual	flow/ref_flow_gvcf.fa	bam	1	ok+note	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_softclip.g	fg_softclip	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_softclip.g.normal	fg_softclip	flow/ref_flow_gvcf.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_softclip.g.p1	fg_softclip	flow/ref_flow_gvcf.fa	bam	1	ok+note	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_lowmq_tails.g	fg_lowmq_tails	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_lowmq_tails.g.normal	fg_lowmq_tails	flow/ref_flow_gvcf.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_lowmq_tails.g.p1	fg_lowmq_tails	flow/ref_flow_gvcf.fa	bam	1	ok+note	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_disq.g	fg_disq	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_disq.g.nodyn	fg_disq	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED --enable-dynamic-read-disqualification-for-genotyping false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_calls.g	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_calls.g.nofrd	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED --apply-frd false -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+fg_calls	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED
+fg_empty.g	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 -L gvE:1-600

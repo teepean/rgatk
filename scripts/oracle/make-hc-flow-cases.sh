@@ -7,7 +7,9 @@
 # args); the fixtures are tests/fixtures/hc/flow/<fixture>.sam, written by
 # scripts/oracle/make-hc-flow-fixtures.py. Inputs live in tests/golden/hc/inputs/ and are built as
 # scripts/oracle/make-hc-vcf-cases.sh builds them (BAM: `samtools view -b --no-PG` + `samtools
-# index`; CRAM: CRAM 3.0, `multi_seq_per_slice=1`, `UR` removed from every @SQ, + .crai). The flow
+# index`; CRAM: CRAM 3.0, `multi_seq_per_slice=1`, `UR` removed from every @SQ, + .crai). A SAM
+# holding a quality above 93 (a QUAL byte above `~`, which SAM text cannot carry: fg_delqual's Q200)
+# is built by scripts/oracle/sam-raw-qual-bam.py instead of `samtools view -b`. The flow
 # fixtures belong to these goldens only, so a full run rebuilds their inputs; a run of named cases
 # rebuilds a BAM that is missing or no longer decodes (`samtools view -h --no-PG`) to its SAM, and
 # always rebuilds a CRAM. Per case, GATK runs from the repository root:
@@ -19,8 +21,13 @@
 # flow/<case>.state (GATK's files, verbatim); otherwise flow/<case>.error (GATK's error message,
 # extracted as make-hc-vcf-cases.sh does, with the repository path made relative). The position
 # of `##GATKCommandLine` is checked as make-hc-vcf-cases.sh checks it.
+# A row whose args hold `-ERC GVCF` runs with -O <tmp>/out.g.vcf and --assembly-region-out only
+# (no --debug-assembly-region-state), and on exit 0 writes flow/<case>.g.vcf (without
+# `##GATKCommandLine`, checked to sit directly after the last ##FORMAT line and before the first
+# ##GVCFBlock line, as make-hc-gvcf-cases.sh checks it) and flow/<case>.igv.
 #
-# expect: ok (exit 0); fail:<text> or gatk-crash:<text> (a non-zero exit with <text> in .error).
+# expect: ok (exit 0); ok+note (exit 0: a ploidy-1 GVCF row where GATK runs and rgatk adds its
+# ploidy-1 note); fail:<text> or gatk-crash:<text> (a non-zero exit with <text> in .error).
 # A case whose outcome disagrees with its expect column is reported and makes the script exit 1.
 # Oracle logs: data/golden-logs/hc-flow/<case>.log (git-ignored).
 set -uo pipefail
@@ -50,7 +57,7 @@ selected() { # case -> 0 if it is to be regenerated
 clear_case() { # case -> its goldens removed (explicit extensions: `flow_basic.*` would also
   # match the goldens of flow_basic.cram, flow_basic.L, ...)
   rm -f "${OUT:?}/${1:?}".exit "${OUT:?}/${1:?}".vcf "${OUT:?}/${1:?}".error \
-    "${OUT:?}/${1:?}".igv "${OUT:?}/${1:?}".state
+    "${OUT:?}/${1:?}".igv "${OUT:?}/${1:?}".state "${OUT:?}/${1:?}".g.vcf
 }
 case_names() { grep -v '^#' "$FIX/flow_cases.tsv" | cut -f1; }
 if [ "${#WANT[@]}" -eq 0 ]; then
@@ -72,7 +79,11 @@ input_for() { # fixture kind ref -> input path (a BAM built if missing or stale,
       if [ ! -f "$INPUTS/$fx.bam" ] || [ ! -f "$INPUTS/$fx.bam.bai" ] ||
         ! cmp -s <(samtools view -h --no-PG "$INPUTS/$fx.bam" 2>/dev/null) "$SAMS/$fx.sam"; then
         echo "building $INPUTS/$fx.bam" >&2
-        samtools view -b --no-PG -o "$INPUTS/$fx.bam" "$SAMS/$fx.sam" &&
+        if LC_ALL=C grep -q $'[\x7f-\xff]' "$SAMS/$fx.sam"; then
+          python3 -I scripts/oracle/sam-raw-qual-bam.py "$SAMS/$fx.sam" "$INPUTS/$fx.bam"
+        else
+          samtools view -b --no-PG -o "$INPUTS/$fx.bam" "$SAMS/$fx.sam"
+        fi &&
           samtools index "$INPUTS/$fx.bam" ||
           { echo "BAM build failed: $fx" >&2; return 1; }
       fi
@@ -101,6 +112,11 @@ command_line_in_place() {
   awk '/^##GATKCommandLine/ { c = NR } /^##FORMAT/ { f = NR } /^##INFO/ && !i { i = NR }
     END { exit !(c && c == f + 1 && i == c + 1) }' "$1"
 }
+# The same for a gVCF: directly after the last ##FORMAT line, directly before the first ##GVCFBlock.
+gvcf_command_line_in_place() {
+  awk '/^##GATKCommandLine/ { c = NR } /^##FORMAT/ { f = NR } /^##GVCFBlock/ && !b { b = NR }
+    END { exit !(c && c == f + 1 && b == c + 1) }' "$1"
+}
 
 bad=0
 found=0
@@ -113,13 +129,26 @@ while IFS=$'\t' read -r name fixture ref input ploidy expect args; do
   extra=()
   # shellcheck disable=SC2206
   [ "$args" = - ] || extra=($args)
+  gvcf=0
+  case " $args " in *" -ERC GVCF "*) gvcf=1 ;; esac
   tmp="$(mktemp -d)"
-  scripts/oracle/gatk HaplotypeCaller -R "$FIX/$ref" -I "$in" -O "$tmp/out.vcf" \
-    --sample-ploidy "$ploidy" "${extra[@]+"${extra[@]}"}" --assembly-region-out "$tmp/out.igv" \
-    --debug-assembly-region-state "$tmp/out.state" >"$LOGS/$name.log" 2>&1 </dev/null
+  if [ "$gvcf" = 1 ]; then
+    scripts/oracle/gatk HaplotypeCaller -R "$FIX/$ref" -I "$in" -O "$tmp/out.g.vcf" \
+      --sample-ploidy "$ploidy" "${extra[@]+"${extra[@]}"}" --assembly-region-out "$tmp/out.igv" \
+      >"$LOGS/$name.log" 2>&1 </dev/null
+  else
+    scripts/oracle/gatk HaplotypeCaller -R "$FIX/$ref" -I "$in" -O "$tmp/out.vcf" \
+      --sample-ploidy "$ploidy" "${extra[@]+"${extra[@]}"}" --assembly-region-out "$tmp/out.igv" \
+      --debug-assembly-region-state "$tmp/out.state" >"$LOGS/$name.log" 2>&1 </dev/null
+  fi
   rc=$?
   echo "$rc" >"$OUT/$name.exit"
-  if [ "$rc" -eq 0 ]; then
+  if [ "$rc" -eq 0 ] && [ "$gvcf" = 1 ]; then
+    gvcf_command_line_in_place "$tmp/out.g.vcf" ||
+      { echo "$name: ##GATKCommandLine is not between the FORMAT and GVCFBlock lines" >&2; bad=1; }
+    grep -v '^##GATKCommandLine' "$tmp/out.g.vcf" >"$OUT/$name.g.vcf"
+    cat "$tmp/out.igv" >"$OUT/$name.igv"
+  elif [ "$rc" -eq 0 ]; then
     command_line_in_place "$tmp/out.vcf" ||
       { echo "$name: ##GATKCommandLine is not between the FORMAT and INFO lines" >&2; bad=1; }
     grep -v '^##GATKCommandLine' "$tmp/out.vcf" >"$OUT/$name.vcf"
@@ -134,7 +163,7 @@ while IFS=$'\t' read -r name fixture ref input ploidy expect args; do
   fi
   rm -rf "${tmp:?}"
   case "$expect" in
-    ok) [ "$rc" -eq 0 ] || { echo "$name: expected ok, GATK exit $rc" >&2; bad=1; } ;;
+    ok | ok+note) [ "$rc" -eq 0 ] || { echo "$name: expected $expect, GATK exit $rc" >&2; bad=1; } ;;
     fail:* | gatk-crash:*)
       text="${expect#*:}"
       if [ "$rc" -eq 0 ]; then
@@ -147,7 +176,9 @@ while IFS=$'\t' read -r name fixture ref input ploidy expect args; do
       ;;
     *) echo "$name: unknown expect '$expect'" >&2; bad=1 ;;
   esac
-  if [ "$rc" -eq 0 ]; then
+  if [ "$rc" -eq 0 ] && [ "$gvcf" = 1 ]; then
+    echo "$name exit=0 records=$(grep -vc '^#' "$OUT/$name.g.vcf") blocks=$(grep -v '^#' "$OUT/$name.g.vcf" | grep -c 'END=')"
+  elif [ "$rc" -eq 0 ]; then
     echo "$name exit=0 records=$(grep -vc '^#' "$OUT/$name.vcf")"
   else
     echo "$name exit=$rc"

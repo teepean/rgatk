@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # HaplotypeCaller --flow-mode ADVANCED record gate on real data: GATK 4.6.2.0 against
 # rgatk HaplotypeCaller.
-#   scripts/gate/hc-flow.sh [CASE]...   (default: ug10mb ug10mb.cram ploidy1-nofilter)
+#   scripts/gate/hc-flow.sh [CASE]...   (default: ug10mb ug10mb.cram ploidy1-nofilter ug10mb.gvcf
+#                                        ug10mb.gvcf.default ug10mb.cram.gvcf
+#                                        ug10mb.cram.gvcf.default ploidy1-nofilter.gvcf)
 #
 # Runs from the repository root with repository-relative paths (so the gatk.cmd files already on
 # disk match). The reference is data/hc/regions/ref38/ref.fasta; each case writes to
@@ -15,18 +17,33 @@
 #   ug.chr20          data/ug_chr20.sorted.bam               chr20                                2       -                             d060eb16c8a1215ca3f4907372dd34d1
 #   ug.chr20.cram     data/ug_chr20.cram                     chr20                                2       -                             467cabab44d59995f8cc2d6ab0f21305
 #
+# The GVCF cases (plan 3c-2): `wgse` is wgsextract-cli's `-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60`,
+# `default` is `-ERC GVCF`; -L and ploidy as above.
+#   case                      -I                                     -L                                   p  extra                               pinned GATK record md5
+#   ug10mb.gvcf               data/ug_chr20_10mb.sorted.bam          data/hc/regions/ug10mb/regions.bed   2  wgse                                d314c96ec9089f5a43e1e9f4efc03d24
+#   ug10mb.gvcf.default       data/ug_chr20_10mb.sorted.bam          data/hc/regions/ug10mb/regions.bed   2  default                             15feb3e9c45d03a1367dfd61ffa0dd4d
+#   ug10mb.cram.gvcf          data/hc/flow/ug10mb.cram/input.cram    data/hc/regions/ug10mb/regions.bed   2  wgse                                d314c96ec9089f5a43e1e9f4efc03d24
+#   ug10mb.cram.gvcf.default  data/hc/flow/ug10mb.cram/input.cram    data/hc/regions/ug10mb/regions.bed   2  default                             15feb3e9c45d03a1367dfd61ffa0dd4d
+#   ploidy1-nofilter.gvcf     data/ug_chr20_10mb.sorted.bam          chr20:5000000-5500000                1  --flow-filter-alleles false wgse    ddb33319f2926ea5cde15f4cddb628fc
+#   ug.chr20.spot.gvcf        data/ug_chr20.sorted.bam               chr20:30000000-31000000              2  wgse                                60868e589437c3850a14f4d735e511e3
+#   ug.chr20.gvcf             data/ug_chr20.sorted.bam               chr20                                2  wgse                                - (Linux truth)
+#   ug.chr20.cram.gvcf        data/ug_chr20.cram                     chr20                                2  wgse                                - (Linux truth)
+# A GVCF case writes gatk.g.vcf.gz and rgatk.t<N>.g.vcf.gz instead of gatk.vcf.gz and
+# rgatk.t<N>.vcf.gz, and its counts line adds `blocks <b>` (records with END=). The CRAM pins equal
+# the BAM pins (the CRAM is a copy of the BAM in the same record order).
+#
 # The ug.chr20 and ug.chr20.cram pins are Linux GATK truth (run with the libm flags below and
 # checked against the Mac pins). They differ although the reads are the same: GATK flow mode
 # depends on the input order among reads with equal starts, and the BAM and the CRAM order those
 # reads differently.
 #
-# ug10mb.cram's input is built if missing: `samtools view -C -T REF --output-fmt-option
+# ug10mb.cram's input (also ug10mb.cram.gvcf's and ug10mb.cram.gvcf.default's) is built if missing: `samtools view -C -T REF --output-fmt-option
 # version=3.0` of the ug10mb BAM. Any CRAM input without a `.crai` beside it is indexed with
 # `samtools index`, and is refused unless all of its first 200 records carry `tp:B:c` (the signed
 # flow tag survives the CRAM round trip).
 #
 # GATK: scripts/oracle/gatk HaplotypeCaller -R REF -I <in> -O data/hc/flow/<case>/gatk.vcf.gz
-#   --sample-ploidy <p> -L <L> --flow-mode ADVANCED [extra]
+#   --sample-ploidy <p> -L <L> --flow-mode ADVANCED [extra]   (gatk.g.vcf.gz for a GVCF case)
 # under scripts/lib/time-l with GATK_XMX (default 16g); its log is gatk.log, ending with
 # `exit=<code>`, gatk.cmd holds the argument list and gatk.jvm the GATK_JAVA_OPTS and GATK_XMX
 # it ran with (gatk.cmd's format is fixed: runs made before gatk.jvm existed stay reusable).
@@ -45,8 +62,8 @@
 #
 # Compares the header lines except `##GATKCommandLine` and the record lines with cmp, GATK
 # against each thread count and every thread count against the first. Prints aggregate lines
-# only: GATK's record md5, the counts of records, SUSP_NOISY_ADJACENT_TP_VARIANT records, XC=1
-# records and FILTERED_HAPS>0 records, rgatk's `RGATK_HC_STATS flow` lines, timings and peak
+# only: GATK's record md5, the counts of records (and of blocks, for a GVCF case),
+# SUSP_NOISY_ADJACENT_TP_VARIANT records, XC=1 records and FILTERED_HAPS>0 records, rgatk's `RGATK_HC_STATS flow` lines, timings and peak
 # footprint, then `GATE PASS` or `GATE FAIL` per run, `NOT READY` for a case that cannot run
 # (no GATK truth here, or rgatk exits 2: flow mode not available in this build), `NOT TRUTH` for
 # a case whose GATK record md5 is not its pinned one (a failure; rgatk is then not compared), and
@@ -63,7 +80,11 @@ UG10MB_L=data/hc/regions/ug10mb/regions.bed
 export GATK_XMX="${GATK_XMX:-16g}"
 THREADS="${THREADS:-1 10}"
 
-usage() { echo "usage: $0 [ug10mb|ug10mb.cram|ploidy1-nofilter|ug.chr20.spot|ug.chr20|ug.chr20.cram]..." >&2; exit 2; }
+usage() {
+  echo "usage: $0 [ug10mb|ug10mb.cram|ploidy1-nofilter|ug.chr20.spot|ug.chr20|ug.chr20.cram|ug10mb.gvcf|ug10mb.gvcf.default|ug10mb.cram.gvcf|ug10mb.cram.gvcf.default|ploidy1-nofilter.gvcf|ug.chr20.spot.gvcf|ug.chr20.gvcf|ug.chr20.cram.gvcf]..." >&2
+  exit 2
+}
+WGSE="-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60"
 
 # case -> "input<TAB>interval<TAB>ploidy<TAB>extra<TAB>pinned md5" ("-" for none)
 case_row() {
@@ -80,12 +101,37 @@ case_row() {
       ;;
     ug.chr20) printf '%s\t%s\t2\t-\td060eb16c8a1215ca3f4907372dd34d1\n' data/ug_chr20.sorted.bam chr20 ;;
     ug.chr20.cram) printf '%s\t%s\t2\t-\t467cabab44d59995f8cc2d6ab0f21305\n' data/ug_chr20.cram chr20 ;;
+    ug10mb.gvcf)
+      printf '%s\t%s\t2\t%s\td314c96ec9089f5a43e1e9f4efc03d24\n' "$UG10MB" "$UG10MB_L" "$WGSE"
+      ;;
+    ug10mb.gvcf.default)
+      printf '%s\t%s\t2\t-ERC GVCF\t15feb3e9c45d03a1367dfd61ffa0dd4d\n' "$UG10MB" "$UG10MB_L"
+      ;;
+    ug10mb.cram.gvcf)
+      printf '%s\t%s\t2\t%s\td314c96ec9089f5a43e1e9f4efc03d24\n' data/hc/flow/ug10mb.cram/input.cram \
+        "$UG10MB_L" "$WGSE"
+      ;;
+    ug10mb.cram.gvcf.default)
+      printf '%s\t%s\t2\t-ERC GVCF\t15feb3e9c45d03a1367dfd61ffa0dd4d\n' \
+        data/hc/flow/ug10mb.cram/input.cram "$UG10MB_L"
+      ;;
+    ploidy1-nofilter.gvcf)
+      printf '%s\t%s\t1\t--flow-filter-alleles false %s\tddb33319f2926ea5cde15f4cddb628fc\n' "$UG10MB" \
+        chr20:5000000-5500000 "$WGSE"
+      ;;
+    ug.chr20.spot.gvcf)
+      printf '%s\t%s\t2\t%s\t60868e589437c3850a14f4d735e511e3\n' data/ug_chr20.sorted.bam \
+        chr20:30000000-31000000 "$WGSE"
+      ;;
+    ug.chr20.gvcf) printf '%s\t%s\t2\t%s\t-\n' data/ug_chr20.sorted.bam chr20 "$WGSE" ;;
+    ug.chr20.cram.gvcf) printf '%s\t%s\t2\t%s\t-\n' data/ug_chr20.cram chr20 "$WGSE" ;;
     *) return 1 ;;
   esac
 }
 
 CASES=("$@")
-[ "${#CASES[@]}" -gt 0 ] || CASES=(ug10mb ug10mb.cram ploidy1-nofilter)
+[ "${#CASES[@]}" -gt 0 ] || CASES=(ug10mb ug10mb.cram ploidy1-nofilter ug10mb.gvcf ug10mb.gvcf.default
+  ug10mb.cram.gvcf ug10mb.cram.gvcf.default ploidy1-nofilter.gvcf)
 for c in "${CASES[@]}"; do case_row "$c" >/dev/null || usage; done
 
 md5_of() { # [file] -> the md5 of the file, or of stdin
@@ -96,15 +142,17 @@ timing() { # log -> "<real>s, max RSS <MiB> MiB[, peak footprint <MiB> MiB]"
   awk '$2 == "real" { r = $1 } /maximum resident set size/ { m = $1 } /peak memory footprint/ { f = $1 }
     END { printf "%ss, max RSS %d MiB", r, m / 1048576; if (f) printf ", peak footprint %d MiB", f / 1048576 }' "$1"
 }
-counts() { # records -> "<n> records, SUSP <s>, XC=1 <x>, FILTERED_HAPS>0 <f>"
-  awk -F'\t' '{ n++; k = split($8, kv, ";"); s0 = x0 = f0 = 0
+counts() { # records [gvcf] -> "<n> records[, blocks <b>], SUSP <s>, XC=1 <x>, FILTERED_HAPS>0 <f>"
+  awk -F'\t' -v gvcf="${2:-0}" '{ n++; k = split($8, kv, ";"); s0 = x0 = f0 = b0 = 0
       for (i = 1; i <= k; i++) {
         if (kv[i] == "SUSP_NOISY_ADJACENT_TP_VARIANT") s0 = 1
         else if (kv[i] == "XC=1") x0 = 1
         else if (substr(kv[i], 1, 14) == "FILTERED_HAPS=" && substr(kv[i], 15) + 0 > 0) f0 = 1
+        else if (substr(kv[i], 1, 4) == "END=") b0 = 1
       }
-      s += s0; x += x0; f += f0 }
-    END { printf "%d records, SUSP %d, XC=1 %d, FILTERED_HAPS>0 %d", n, s, x, f }' "$1"
+      s += s0; x += x0; f += f0; b += b0 }
+    END { printf "%d records", n; if (gvcf == 1) printf ", blocks %d", b
+      printf ", SUSP %d, XC=1 %d, FILTERED_HAPS>0 %d", s, x, f }' "$1"
 }
 split_vcf() { # vcf.gz prefix -> prefix.header (without ##GATKCommandLine), prefix.records;
   # 1 (with a message) if the file cannot be read whole or has no header
@@ -151,8 +199,12 @@ for c in "${CASES[@]}"; do
   EXTRA=()
   # shellcheck disable=SC2206
   [ "$X" = - ] || EXTRA=($X)
+  # a GVCF case writes <name>.g.vcf.gz
+  G=0
+  SUF=vcf.gz
+  case " $X " in *" -ERC GVCF "*) G=1; SUF=g.vcf.gz ;; esac
   echo "== $c"
-  if [ "$c" = ug10mb.cram ]; then
+  if [ "$IN" = data/hc/flow/ug10mb.cram/input.cram ]; then
     build_cram || { echo "NOT READY $c (no usable CRAM input)"; notready=1; continue; }
   fi
   case "$IN" in
@@ -160,20 +212,20 @@ for c in "${CASES[@]}"; do
   esac
   ARGS=(-R "$REF" -I "$IN" --sample-ploidy "$P" -L "$L" --flow-mode ADVANCED
     "${EXTRA[@]+"${EXTRA[@]}"}")
-  GATK_ARGS=(HaplotypeCaller -R "$REF" -I "$IN" -O "$OUT/gatk.vcf.gz" --sample-ploidy "$P" -L "$L"
+  GATK_ARGS=(HaplotypeCaller -R "$REF" -I "$IN" -O "$OUT/gatk.$SUF" --sample-ploidy "$P" -L "$L"
     --flow-mode ADVANCED "${EXTRA[@]+"${EXTRA[@]}"}")
   CMD_LINE="$(printf '%s\n' "${GATK_ARGS[@]}")"
 
   gatk_done() { # 0 if OUT holds a finished GATK run of this command
-    [ -f "$OUT/gatk.vcf.gz" ] && [ -f "$OUT/gatk.cmd" ] && [ "$(cat "$OUT/gatk.cmd")" = "$CMD_LINE" ] ||
+    [ -f "$OUT/gatk.$SUF" ] && [ -f "$OUT/gatk.cmd" ] && [ "$(cat "$OUT/gatk.cmd")" = "$CMD_LINE" ] ||
       return 1
     [ -f "$OUT/gatk.log" ] && [ "$(tail -n 1 "$OUT/gatk.log")" = "exit=0" ] && return 0
-    [ "$PIN" != - ] && [ "$(gzip -dc "$OUT/gatk.vcf.gz" | grep -v '^#' | md5_of)" = "$PIN" ]
+    [ "$PIN" != - ] && [ "$(gzip -dc "$OUT/gatk.$SUF" | grep -v '^#' | md5_of)" = "$PIN" ]
   }
   GATK_JVM_NOTE=""
   [ -f "$OUT/gatk.jvm" ] && GATK_JVM_NOTE=" (ran with $(tr '\n' ' ' <"$OUT/gatk.jvm" | sed 's/ $//'))"
   if [ "${SKIP_GATK:-}" != 0 ] && gatk_done; then
-    echo "GATK: reusing $OUT/gatk.vcf.gz$GATK_JVM_NOTE"
+    echo "GATK: reusing $OUT/gatk.$SUF$GATK_JVM_NOTE"
   elif [ "${SKIP_GATK:-}" = 1 ]; then
     echo "SKIP_GATK=1 but $OUT holds no finished GATK run of this command"
     echo "NOT READY $c"
@@ -198,8 +250,8 @@ for c in "${CASES[@]}"; do
       continue
     fi
   fi
-  split_vcf "$OUT/gatk.vcf.gz" "$OUT/gatk" || { echo "GATE FAIL $c (cannot read $OUT/gatk.vcf.gz)"; failed=1; continue; }
-  echo "GATK : record md5 $(md5_of "$OUT/gatk.records"); $(counts "$OUT/gatk.records"); $(timing "$OUT/gatk.log")"
+  split_vcf "$OUT/gatk.$SUF" "$OUT/gatk" || { echo "GATE FAIL $c (cannot read $OUT/gatk.$SUF)"; failed=1; continue; }
+  echo "GATK : record md5 $(md5_of "$OUT/gatk.records"); $(counts "$OUT/gatk.records" "$G"); $(timing "$OUT/gatk.log")"
   # A case with a pinned md5 has known truth: GATK output that does not reproduce it (for example a
   # Linux run without -XX:-UseLibmIntrinsic) is not truth, and rgatk is not compared with it.
   if [ "$PIN" != - ] && [ "$(md5_of "$OUT/gatk.records")" != "$PIN" ]; then
@@ -218,7 +270,7 @@ for c in "${CASES[@]}"; do
   for t in $THREADS; do
     tag="rgatk.t$t"
     RGATK_HC_STATS=1 scripts/lib/time-l target/release/rgatk HaplotypeCaller "${ARGS[@]}" \
-      -O "$OUT/$tag.vcf.gz" --RGATK_THREADS "$t" </dev/null >"$OUT/$tag.log" 2>&1
+      -O "$OUT/$tag.$SUF" --RGATK_THREADS "$t" </dev/null >"$OUT/$tag.log" 2>&1
     rc=$?
     echo "exit=$rc" >>"$OUT/$tag.log"
     if [ "$rc" -eq 2 ]; then
@@ -232,8 +284,8 @@ for c in "${CASES[@]}"; do
       failed=1
       continue
     fi
-    split_vcf "$OUT/$tag.vcf.gz" "$OUT/$tag" || { echo "GATE FAIL $c t$t (cannot read $OUT/$tag.vcf.gz)"; failed=1; continue; }
-    echo "rgatk t$t: $(counts "$OUT/$tag.records"); $(timing "$OUT/$tag.log")"
+    split_vcf "$OUT/$tag.$SUF" "$OUT/$tag" || { echo "GATE FAIL $c t$t (cannot read $OUT/$tag.$SUF)"; failed=1; continue; }
+    echo "rgatk t$t: $(counts "$OUT/$tag.records" "$G"); $(timing "$OUT/$tag.log")"
     LC_ALL=C grep 'RGATK_HC_STATS flow' "$OUT/$tag.log" | sed 's/^/  /'
     ok=1
     for kind in header records; do

@@ -7,10 +7,21 @@
 #   ug10mb, ug10mb.default           -R data/hc/regions/ref38/ref.fasta    threads 1, 10
 #   myh.wg                           -R data/hc/ref37/hs37d5.fa            threads ${WG_THREADS:-10}
 # (WG_THREADS is a comma list, e.g. WG_THREADS=1,32 on the Linux machine.)
+# Flow-mode cases (plan 3c-2; not in the default list), each on a scripts/gate/hc-flow.sh GVCF
+# case's gVCF, -R data/hc/regions/ref38/ref.fasta:
+#   flow.ug10mb.gvcf, flow.ug10mb.gvcf.default, flow.ug10mb.cram.gvcf,
+#   flow.ug10mb.cram.gvcf.default, flow.ploidy1-nofilter.gvcf, flow.ug.chr20.spot.gvcf
+#                                    input data/hc/flow/<hc case>/gatk.g.vcf.gz, threads 1, 10
+#   flow.ug.chr20.gvcf, flow.ug.chr20.cram.gvcf
+#                                    the same, threads ${FLOW_CHR20_THREADS:-1,32}
+#   flow.ploidy1.gvcf                input data/hc/flow/ploidy1.gvcf/rgatk.t1.g.vcf.gz (rgatk's
+#                                    ploidy-1 flow gVCF, scripts/gate/hc-flow-ploidy1.sh), threads 1, 10
+# A case whose input rgatk made records the input's md5 in gatk.cmd, so a changed input reruns
+# GATK.
 #
 # GATK, per case, from the repository root (OUT = data/ggvcf/<case>, git-ignored):
 #   scripts/lib/time-l scripts/oracle/gatk GenotypeGVCFs -R REF -V data/hc/gvcf/<case>/gatk.g.vcf.gz
-#     -O OUT/gatk.vcf.gz --tmp-dir OUT/tmp
+#     -O OUT/gatk.vcf.gz --tmp-dir OUT/tmp       (-V the case's own input for a flow case)
 # with GATK_XMX (default 16g; use 12g while another JVM runs). Its log is OUT/gatk.log, ending
 # with `exit=<code>`; OUT/gatk.cmd holds the argument list. GATK's output is reused instead of
 # rerun when OUT/gatk.vcf.gz exists, gatk.log ends with `exit=0` and gatk.cmd equals this run's;
@@ -37,13 +48,26 @@ export RGATK_HC_STATS=1
 REF37=data/hc/ref37/hs37d5.fa
 REF38=data/hc/regions/ref38/ref.fasta
 
-spec() { # case -> "ref threads"
-  case "$1" in
-    myh.mt | myh.xnonpar | myh.chr20) echo "$REF37 1,10" ;;
-    ug10mb | ug10mb.default) echo "$REF38 1,10" ;;
-    myh.wg) echo "$REF37 ${WG_THREADS:-10}" ;;
+spec() { # case -> "ref threads input" (input data/hc/gvcf/<case>/gatk.g.vcf.gz unless named)
+  local c="$1"
+  case "$c" in
+    myh.mt | myh.xnonpar | myh.chr20) echo "$REF37 1,10 data/hc/gvcf/$c/gatk.g.vcf.gz" ;;
+    ug10mb | ug10mb.default) echo "$REF38 1,10 data/hc/gvcf/$c/gatk.g.vcf.gz" ;;
+    myh.wg) echo "$REF37 ${WG_THREADS:-10} data/hc/gvcf/$c/gatk.g.vcf.gz" ;;
+    flow.ug10mb.gvcf | flow.ug10mb.gvcf.default | flow.ug10mb.cram.gvcf | \
+      flow.ug10mb.cram.gvcf.default | flow.ploidy1-nofilter.gvcf | flow.ug.chr20.spot.gvcf)
+      echo "$REF38 1,10 data/hc/flow/${c#flow.}/gatk.g.vcf.gz"
+      ;;
+    flow.ug.chr20.gvcf | flow.ug.chr20.cram.gvcf)
+      echo "$REF38 ${FLOW_CHR20_THREADS:-1,32} data/hc/flow/${c#flow.}/gatk.g.vcf.gz"
+      ;;
+    flow.ploidy1.gvcf) echo "$REF38 1,10 data/hc/flow/ploidy1.gvcf/rgatk.t1.g.vcf.gz" ;;
     *) return 1 ;;
   esac
+}
+
+md5_of() { # file -> its md5
+  if command -v md5 >/dev/null; then md5 -q "$1"; else md5sum "$1" | cut -d' ' -f1; fi
 }
 
 timing() { # log -> "<real>s, max RSS <MiB> MiB, peak footprint <MiB> MiB"
@@ -98,6 +122,8 @@ first_difference() { # gatk.records rgatk.records -> "#<index>, columns: ..."
 gatk_side() {
   local c="$1" out="$2" cmd rc
   cmd="$(printf '%s\n' "${GATK_ARGS[@]}")"
+  # an input rgatk made can change: its md5 is part of the command GATK's output is reused for
+  case "$in" in */rgatk.*) cmd="$(printf '%s\ninput md5 %s' "$cmd" "$(md5_of "$in")")" ;; esac
   if [ -f "$out/gatk.log" ] && ! tail -n 1 "$out/gatk.log" | grep -q '^exit=' && [ "${SKIP_GATK:-}" != 0 ]; then
     return 2
   fi
@@ -129,13 +155,16 @@ fi
 
 bad=0
 for c in "${CASES[@]}"; do
-  read -r ref threads <<<"$(spec "$c")"
-  in="data/hc/gvcf/$c/gatk.g.vcf.gz"
+  read -r ref threads in <<<"$(spec "$c")"
   out="data/ggvcf/$c"
   mkdir -p "$out/tmp" || exit 1
   echo "=== $c (threads $threads)"
   if [ ! -f "$in" ]; then
-    echo "NOT READY: no input $in (run scripts/gate/hc-gvcf-gate-all.sh's GATK side first)"
+    case "$c" in
+      flow.ploidy1.gvcf) echo "NOT READY: no input $in (run scripts/gate/hc-flow-ploidy1.sh MODE=gvcf first)" ;;
+      flow.*) echo "NOT READY: no input $in (run scripts/gate/hc-flow.sh ${c#flow.} first)" ;;
+      *) echo "NOT READY: no input $in (run scripts/gate/hc-gvcf-gate-all.sh's GATK side first)" ;;
+    esac
     bad=1
     continue
   fi

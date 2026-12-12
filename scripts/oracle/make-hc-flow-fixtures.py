@@ -45,6 +45,24 @@ Writes:
 - err_<x>.sam: a few of flow_basic's reads (see ERR_*_READS), with one change each:
   no_tp_first, no_tp_later, pl_illumina, no_fo, fo_short, tp_unsigned, t0_type, rg_missing,
   mc_text.
+
+The flow GVCF fixtures (plan 3c-2; R4 docs/superpowers/research/2026-12-11-flow-mode/
+4-gvcf-flow.md §4.8), written after the above with their own seeds (see GV_* and the functions
+after it). Their loci are listed in gvcf_loci.tsv (fixture, T key, contig, pos, note):
+- ref_flow_gvcf.fa (+ .fai, .dict): gvA 4000, gvB 3000 and gvE 600 random bases, no 10-mer twice
+  except at the motifs of GV_MOTIFS. No read touches gvE (fg_empty.g, T15).
+- fg_delqual.sam, fg_softclip.sam, fg_lowmq_tails.sam (gvA): a base layer of clean reads (tp 0,
+  quality 40) every 6 bases (25 over each base), and the loci of T1-T8, each in no active region.
+  Some loci sit between "barriers" (one Q40 mismatch in a base-layer read, GQ 30-59 in both
+  modes), so that the GVCF block over the locus spans exactly the positions between them.
+  fg_delqual holds a Q200 base, which SAM text cannot carry: it is written as latin-1 and built
+  into a BAM by scripts/oracle/sam-raw-qual-bam.py. Its 1D2I and 2I1D reads (T4.di, T4.id) never
+  reach GATK's model: GoodCigarReadFilter drops a CIGAR with consecutive indels.
+- fg_disq.sam (gvB): a het SNP and a het 1-base hmer deletion 30 bases apart (Read.tags' flow
+  tags), and one read that dynamic read disqualification drops (T9).
+- fg_calls.sam (gvB, Read.tags' flow tags, tiled()'s soft clips): phased hets (e), a 3-base
+  deletion with a SNP under it (d, a `*` allele), a 0/0 site with a real alt (a, T11), an FRD
+  site (b, T14) and a lone very weak allele that allele filtering removes (c, T10).
 """
 import hashlib
 import os
@@ -202,6 +220,7 @@ class Read:
         self.tp_type = "c"  # B:c (signed) or B:C (unsigned)
         self.drop_tp = False
         self.t0_override = None
+        self.rnext, self.pnext, self.tlen = "*", 0, 0  # mate fields (GVCF fixtures' pairs only)
 
     def tags(self):
         """Flow tags and base qualities from a generator seeded by the read's name."""
@@ -228,8 +247,8 @@ class Read:
 
     def line(self):
         self.tags()
-        f = [self.name, self.flag, self.contig, self.pos, self.mapq, self.cigar, "*", 0, 0,
-             self.seq, self.qual, f"RG:Z:{self.rg}"]
+        f = [self.name, self.flag, self.contig, self.pos, self.mapq, self.cigar, self.rnext,
+             self.pnext, self.tlen, self.seq, self.qual, f"RG:Z:{self.rg}"]
         if not self.drop_tp:
             vals = self.tp if self.tp_type == "c" else [v & 0xFF for v in self.tp]
             f.append(f"tp:B:{self.tp_type}," + ",".join(str(v) for v in vals))
@@ -600,6 +619,412 @@ def legacy_reads(ref, prefix, formats):
     return out
 
 
+# ----------------------------------------------------------------------------------------------
+# GVCF fixtures (plan 3c-2 Task 1): ref_flow_gvcf.fa, fg_*.sam, gvcf_loci.tsv
+
+GV_ORDER = ("gvA", "gvB", "gvE")
+GV_LEN = {"gvA": 4000, "gvB": 3000, "gvE": 600}
+GV_STEP = 6  # the base layer: a read every 6 bases, so 25 reads over every base 150 from the ends
+HMER = "GCAAAAAGT"
+
+# fg_delqual's loci on gvA: key -> (L, motif start, motif, [(events, next-base quality)] per read).
+# L is the deleted reference position the reference model compares (T3.nonhmer: the first of two).
+# Events are gv_toks'; the next base is the read base after the deletion's offset (LIBS: the last
+# base before the D, so the first inserted base for D-then-I). Each locus has 2 reads starting at
+# L - 70. GATK's inactive regions here are [300k+1, 300k+300], padded by 100: the Q200 reads
+# (3220-3370) lie inside both padded spans they meet, so no region hard-clips them (a clip copies
+# the qualities through setBaseQualities, which rejects a negative Java byte: "Base quality score
+# -56 is invalid", in every mode). GATK's GoodCigarReadFilter drops the T4.di and T4.id reads
+# (consecutive indels) before any pileup.
+DELQUAL = {
+    "T1": (400, 398, HMER, [({400: [("D", 1)]}, 25)] * 2),
+    "T2.q6": (800, 798, HMER, [({800: [("D", 1)]}, 6), ({800: [("D", 1)]}, 30)]),
+    "T2.q7": (1200, 1198, HMER, [({1200: [("D", 1)]}, 7), ({1200: [("D", 1)]}, 30)]),
+    "T3.nonhmer": (1600, 1599, "CAGT", [({1600: [("D", 2)]}, 30)] * 2),
+    "T3.right": (2000, 1994, HMER, [({2000: [("D", 1)]}, 30)] * 2),
+    "T4.di": (2400, 2399, "CAGT", [({2400: [("D", 1)], 2401: [("I", "AC")]}, 15)] * 2),
+    "T4.id": (2800, 2799, "CAAG", [({2800: [("I", "TG"), ("D", 1)]}, 15)] * 2),
+    "T4.q200": (3290, 3288, HMER, [({3290: [("D", 1)]}, 200), ({3290: [("D", 1)]}, 30)]),
+    "T4.N": (3700, 3698, HMER, [({3700: [("D", 1)], 3701: [("X", "N")]}, 30)] * 2),
+}
+# gvB: fg_calls (d) (a deletion of AGC at 1000 followed by A, a SNP at 1001 under it), fg_calls
+# (c) (an A-run at 2500-2503) and fg_disq's hmer (the deletion of the first A at 1730).
+CALLS_DEL = (1000, 3)
+CALLS_DEL_SNP = 1001
+CALLS_WEAK = 2500
+DISQ_SNP, DISQ_DEL = 1700, 1730
+GV_MOTIFS = [("gvA", start, motif) for _, start, motif, _ in DELQUAL.values()] + [
+    ("gvB", 999, "TAGCAT"), ("gvB", 2499, "CAAAAG"), ("gvB", 1728, HMER)]
+
+
+def gv_check_reference(ref, k=10):
+    """No k-mer twice except where it overlaps a motif (or a motif's adjusted flank)."""
+    near = {c: set() for c in GV_ORDER}
+    for contig, start, motif in GV_MOTIFS:
+        near[contig].update(range(start - k, start + len(motif) + 1))
+    seen = {}
+    for c in GV_ORDER:
+        s = ref[c]
+        for i in range(len(s) - k + 1):
+            if i + 1 in near[c]:
+                continue
+            kmer = s[i:i + k]
+            if kmer in seen:
+                raise SystemExit(f"10-mer {kmer} at {c}:{i + 1} also at {seen[kmer]}")
+            seen[kmer] = f"{c}:{i + 1}"
+    for contig, start, motif in GV_MOTIFS:
+        s = ref[contig]
+        assert s[start - 1:start - 1 + len(motif)] == motif
+        assert s[start - 2] != motif[0] and s[start - 1 + len(motif)] != motif[-1]
+
+
+def gv_reference():
+    rng = random.Random(20261215)
+    seen = set()
+    ref = {c: unique_kmer_seq(rng, GV_LEN[c], seen) for c in GV_ORDER}
+    for contig, start, motif in GV_MOTIFS:
+        s = list(ref[contig])
+        s[start - 1:start - 1 + len(motif)] = motif
+        # the bases next to the motif differ from its end bases (no run reaches into it)
+        for p, b in ((start - 2, motif[0]), (start - 1 + len(motif), motif[-1])):
+            if s[p] == b:
+                s[p] = rng.choice([c for c in "ACGT" if c not in (b, s[p - 1], s[p + 1])])
+        ref[contig] = "".join(s)
+    gv_check_reference(ref)
+    with open(os.path.join(FIX, "ref_flow_gvcf.fa"), "w") as out:
+        for c in GV_ORDER:
+            out.write(f">{c}\n")
+            for i in range(0, len(ref[c]), 60):
+                out.write(ref[c][i:i + 60] + "\n")
+    subprocess.run(["samtools", "faidx", "ref_flow_gvcf.fa"], cwd=FIX, check=True)
+    subprocess.run(["samtools", "dict", "-u", "ref_flow_gvcf.fa", "-o", "ref_flow_gvcf.dict",
+                    "ref_flow_gvcf.fa"], cwd=FIX, check=True)
+    return ref, {c: hashlib.md5(ref[c].encode()).hexdigest() for c in GV_ORDER}
+
+
+def gv_clean(r):
+    """Clean flow tags: tp 0 and quality 40 at every base, t0 30-40 (seeded by the name)."""
+    rng = random.Random(f"gvcf-tags:{r.name}")
+    n = len(r.seq)
+    r.tp = [0] * n
+    r.qual = chr(33 + 40) * n
+    r.t0 = "".join(chr(33 + rng.randint(30, 40)) for _ in range(n))
+    return r
+
+
+def set_qual(r, off, q):
+    r.qual = r.qual[:off] + chr(33 + q) + r.qual[off + 1:]
+
+
+def gv_layer(ref, contig, prefix, edits=({}, {}), clean=True, clips=False):
+    """tiled()'s reads over the whole contig, a read every GV_STEP bases (haplotypes edits[0] and
+    edits[1] alternately); clean tags unless `clean` is false (Read.tags' then)."""
+    s = ref[contig]
+    reads = tiled(contig, (Hap(s, edits[0]), Hap(s, edits[1])), prefix, step=GV_STEP, clips=clips)
+    for r in reads:
+        r.layer = True
+        if clean:
+            gv_clean(r)
+        else:
+            r.tags()
+    return reads
+
+
+def gv_barrier(reads, contig, pos):
+    """A Q40 mismatch at `pos` in the clean 150M base-layer read with `pos` nearest its middle (one
+    per read): one alt read among ~25 gives GQ 30-59 in both modes and no activity, so the GVCF
+    block of a locus between two barriers spans exactly the positions between them."""
+    cands = [r for r in reads if getattr(r, "layer", False) and r.contig == contig
+             and r.cigar == f"{READ_LEN}M" and r.pos <= pos < r.pos + READ_LEN
+             and not getattr(r, "barrier", False)]
+    r = min(cands, key=lambda c: (abs(pos - (c.pos + READ_LEN // 2)), c.pos))
+    off = pos - r.pos
+    r.seq = r.seq[:off] + alt_of(r.seq[off]) + r.seq[off + 1:]
+    r.barrier = True
+
+
+def gv_toks(seq, start, n, events):
+    """Alignment tokens (op, refpos, base) from the M at `start`, n read bases, with `events`
+    {pos: [('X', base) | ('D', k) | ('I', bases)], applied in list order} at reference
+    positions ('I' inserts before pos, 'D' deletes pos..pos+k-1)."""
+    toks, p, k = [], start, 0
+    while k < n:
+        sub = None
+        deleted = False
+        for e in events.get(p, []):
+            if e[0] == "I":
+                toks.extend(("I", None, b) for b in e[1])
+                k += len(e[1])
+            elif e[0] == "D":
+                toks.extend(("D", q, None) for q in range(p, p + e[1]))
+                p += e[1]
+                deleted = True
+                break
+            else:
+                sub = e[1]
+        if deleted:
+            continue
+        toks.append(("M", p, sub or seq[p - 1]))
+        k += 1
+        p += 1
+    return toks
+
+
+def gv_event_read(ref, contig, name, flag, start, events, next_q):
+    """A clean read with `events`; the read bases next to the events (the last base before, the
+    inserted ones, the first after) have quality 30, the deletion's next base `next_q`."""
+    toks = gv_toks(ref[contig], start, READ_LEN, events)
+    ops = [t[0] for t in toks]
+    seq = "".join(t[2] for t in toks if t[0] != "D")
+    r = gv_clean(Read(name, flag, contig, start, cigar_of(ops), seq))
+    offs, o = [], 0
+    for t in toks:
+        offs.append(o if t[0] != "D" else None)
+        o += t[0] != "D"
+    ev = [i for i, t in enumerate(toks) if t[0] != "M"]
+    lo, hi = ev[0], ev[-1]
+    set_qual(r, offs[lo - 1], 30)
+    for i in range(lo, hi + 2):
+        if offs[i] is not None:
+            set_qual(r, offs[i], 30)
+    d0 = next(i for i, t in enumerate(toks) if t[0] == "D")
+    before_d = max(offs[i] for i in range(d0) if offs[i] is not None)
+    set_qual(r, before_d + 1, next_q)
+    return r
+
+
+def delqual_reads(ref):
+    reads = gv_layer(ref, "gvA", "dq")
+    for key, (loc, _, _, specs) in DELQUAL.items():
+        for i, (events, q) in enumerate(specs):
+            reads.append(gv_event_read(ref, "gvA", f"dq{key}{'ab'[i]}", 16 * i, loc - 70, events,
+                                       q))
+    return reads
+
+
+SOFTCLIP_T5 = 1000  # the clipped reads' aligned start: clips over 980-999
+SOFTCLIP_T6 = 2400  # clips over 2392-2399
+
+
+def softclip_reads(ref):
+    a = ref["gvA"]
+    reads = gv_layer(ref, "gvA", "sc")
+    c = SOFTCLIP_T5
+    for i, (flag, match) in enumerate(((0, True), (16, True), (0, False), (16, False))):
+        clip = a[c - 21:c - 1]
+        if not match:
+            clip = "".join(alt_of(b) for b in clip)
+        r = gv_clean(Read(f"scT5{'abcd'[i]}", flag, "gvA", c, f"20S{READ_LEN - 20}M",
+                          clip + a[c - 1:c - 1 + READ_LEN - 20]))
+        set_qual(r, 20, 10)  # the first aligned base: no activity from the clip edge
+        reads.append(r)
+    c = SOFTCLIP_T6
+    for i, (flag, mate_pos) in enumerate(((99, c + 250), (99, c + 256), (147, c - 300),
+                                          (147, c - 306))):
+        r = gv_clean(Read(f"scT6{'abcd'[i]}", flag, "gvA", c, f"8S{READ_LEN - 8}M",
+                          a[c - 9:c - 9 + READ_LEN]))
+        set_qual(r, 8, 10)
+        mate = gv_clean(Read(r.name, 147 if flag == 99 else 99, "gvA", mate_pos,
+                             f"{READ_LEN}M", a[mate_pos - 1:mate_pos - 1 + READ_LEN]))
+        end = c + READ_LEN - 8 - 1
+        if flag == 99:
+            tlen = mate_pos + READ_LEN - 1 - c + 1
+        else:
+            tlen = -(end - mate_pos + 1)
+        r.rnext, r.pnext, r.tlen = "=", mate_pos, tlen
+        mate.rnext, mate.pnext, mate.tlen = "=", c, -tlen
+        reads += [r, mate]
+    for pos in (c - 9, c + 1, SOFTCLIP_T5 - 21, SOFTCLIP_T5 + 1):
+        gv_barrier(reads, "gvA", pos)
+    return reads
+
+
+LOWMQ_T7 = 950  # the MQ 1/19/20 reads' start
+TAIL_T8 = 2400  # the tail reads' last base
+TAIL_QUALS = (2, 4, 6, 5, 7, 8, 9, 7)  # their last 8 bases (2393-2400)
+
+
+def lowmq_tails_reads(ref):
+    a = ref["gvA"]
+    reads = gv_layer(ref, "gvA", "lt")
+    s = LOWMQ_T7
+    for i, mq in enumerate((1, 19, 20)):
+        reads.append(gv_clean(Read(f"ltT7mq{mq}", 16 * (i % 2), "gvA", s, f"{READ_LEN}M",
+                                   a[s - 1:s - 1 + READ_LEN], mapq=mq)))
+    start = TAIL_T8 - READ_LEN + 1
+    for i in range(4):
+        r = gv_clean(Read(f"ltT8{'abcd'[i]}", 16 * (i % 2), "gvA", start, f"{READ_LEN}M",
+                          a[start - 1:start - 1 + READ_LEN]))
+        for k, q in enumerate(TAIL_QUALS):
+            set_qual(r, READ_LEN - len(TAIL_QUALS) + k, q)
+        reads.append(r)
+    for pos in (LOWMQ_T7 + 29, LOWMQ_T7 + 71, TAIL_T8 - 8, TAIL_T8 - 4, TAIL_T8 + 1):
+        gv_barrier(reads, "gvA", pos)
+    return reads
+
+
+# fg_disq's disqualified read: a clean (tp 0, quality 40) reference read over the SNP and the
+# deletion whose base at offset DISQ_MISMATCH mismatches every haplotype: its tags claim with
+# certainty what no haplotype has. Its best flow likelihood falls between the dynamic threshold
+# and the static one, so it is dropped with dynamic disqualification on and kept with it off
+# (checked against rgatk's flow VCF, which equals GATK's; other offsets give no such split).
+DISQ_START = 1640
+DISQ_MISMATCH = 20
+
+
+def disq_reads(ref):
+    b = ref["gvB"]
+    edits = {DISQ_SNP: ("X", alt_of(b[DISQ_SNP - 1])), DISQ_DEL: ("D", 1)}
+    reads = gv_layer(ref, "gvB", "dz", edits=({}, edits), clean=False)
+    seq = b[DISQ_START - 1:DISQ_START - 1 + READ_LEN]
+    seq = seq[:DISQ_MISMATCH] + alt_of(seq[DISQ_MISMATCH]) + seq[DISQ_MISMATCH + 1:]
+    reads.append(gv_clean(Read("dzBAD", 0, "gvB", DISQ_START, f"{READ_LEN}M", seq)))
+    return reads
+
+
+CALLS_PHASE = (400, 410)  # (e)
+# (a): a SNP on CALLS_ZERO[2] reads at mapping quality CALLS_ZERO[3], starting at CALLS_ZERO[1] + 3i.
+# DRAGEN FRD's foreign-allele prior is log10 P(F) = -MQ/10 - 3.477 per read
+# (GenotypeLikelihoodCalculatorDRAGEN.computeCriticalValues), so low-MQ alt reads make the
+# foreign-read hom-ref beat the het; allele filtering (no FRD) keeps the allele. CALLS_ZERO_REF more
+# reference reads (starting 1400 + 6i) deepen the site, which favours FRD's hom-ref (its
+# foreign fraction is the alt reads' share).
+CALLS_ZERO = (1500, 1430, 6, 5)
+CALLS_ZERO_REF = 25
+CALLS_FRD = (2000, 1930, 8)  # (b): SNP, the alt reads' one start, their number
+CALLS_WEAK_READS = 4  # (c)
+
+
+def weak_hmer_reads(b, pos, n, prefix, step, q=5):
+    """n reads with a 1-base insertion in the A-run at `pos` (AAAA -> AAAAA), the read run's ends
+    carrying tp -1 at quality q: their flows say the run may well be one shorter (the reference),
+    so the allele's flow likelihood is weak while the bases next to the insertion are Q40 (active).
+    Read i starts at pos - 70 + i * step."""
+    reads = []
+    for i in range(n):
+        start = pos - 70 + i * step
+        toks = gv_toks(b, start, READ_LEN, {pos: [("I", "A")]})
+        seq = "".join(t[2] for t in toks if t[0] != "D")
+        r = Read(f"{prefix}{i:02d}", 16 * (i % 2), "gvB", start,
+                 cigar_of([t[0] for t in toks]), seq)
+        r.tags()
+        first = next(k for k, t in enumerate(toks) if t[0] == "I")
+        for off in (first, first + 4):
+            r.tp[off] = -1
+            set_qual(r, off, q)
+        for off in range(first + 1, first + 4):
+            r.tp[off] = 0
+        reads.append(r)
+    return reads
+
+
+def calls_reads(ref):
+    b = ref["gvB"]
+    hap0 = {CALLS_DEL_SNP: ("X", alt_of(b[CALLS_DEL_SNP - 1]))}
+    hap1 = {p: ("X", alt_of(b[p - 1])) for p in CALLS_PHASE}
+    hap1[CALLS_DEL[0]] = ("D", CALLS_DEL[1])
+    reads = gv_layer(ref, "gvB", "ca", edits=(hap0, hap1), clean=False, clips=True)
+    snp, start, n = CALLS_FRD
+    for i in range(n):
+        r = Read(f"cab{i:02d}", 16 * (i % 2), "gvB", start, f"{READ_LEN}M",
+                 b[start - 1:snp - 1] + alt_of(b[snp - 1]) + b[snp:start - 1 + READ_LEN])
+        r.tags()
+        reads.append(r)
+    snp, start, n, mq = CALLS_ZERO
+    for i in range(n):
+        s0 = start + 3 * i
+        r = Read(f"caa{i:02d}", 16 * (i % 2), "gvB", s0, f"{READ_LEN}M",
+                 b[s0 - 1:snp - 1] + alt_of(b[snp - 1]) + b[snp:s0 - 1 + READ_LEN], mapq=mq)
+        r.tags()
+        reads.append(r)
+    for i in range(CALLS_ZERO_REF):
+        s0 = 1400 + 6 * i
+        r = Read(f"car{i:02d}", 16 * (i % 2), "gvB", s0, f"{READ_LEN}M",
+                 b[s0 - 1:s0 - 1 + READ_LEN])
+        r.tags()
+        reads.append(r)
+    reads += weak_hmer_reads(b, CALLS_WEAK, CALLS_WEAK_READS, "cac", 0)
+    return reads
+
+
+def gv_write_sam(name, m5, reads):
+    """latin-1, so that a quality above 93 is one byte (SAM text cannot hold it: see
+    scripts/oracle/sam-raw-qual-bam.py)."""
+    rank = {c: i for i, c in enumerate(GV_ORDER)}
+    hdr = ["@HD\tVN:1.6\tSO:coordinate"]
+    hdr += [f"@SQ\tSN:{c}\tLN:{GV_LEN[c]}\tM5:{m5[c]}" for c in GV_ORDER]
+    hdr.append(f"@RG\tID:rg1\tSM:s1\tPL:ULTIMA\tFO:{FO}")
+    with open(os.path.join(FIX, name), "w", encoding="latin-1", newline="\n") as out:
+        for h in hdr:
+            out.write(h + "\n")
+        for r in sorted(reads, key=lambda r: (rank[r.contig], r.pos)):
+            out.write(r.line() + "\n")
+
+
+def gvcf_loci():
+    """gvcf_loci.tsv: fixture, T (key), contig, pos, note."""
+    rows = []
+    notes = {
+        "T1": "1D left-aligned in GCAAAAAGT, next base Q25 (2 reads)",
+        "T2.q6": "1D left-aligned in GCAAAAAGT, next base Q6 (1 read) and Q30 (1 read)",
+        "T2.q7": "1D left-aligned in GCAAAAAGT, next base Q7 (1 read) and Q30 (1 read)",
+        "T3.nonhmer": "1M2D1M of AG in CAGT, next base T (2 reads); the second deleted base is pos+1",
+        "T3.right": "1D right-aligned (last A of GCAAAAAGT), next base G (2 reads)",
+        "T4.di": "1D then 2I (AC), the first inserted base equal to the deleted A, Q15 (2 reads)",
+        "T4.id": "2I (TG) then 1D, the base after the D equal to the deleted A, Q15 (2 reads)",
+        "T4.q200": "1D left-aligned in GCAAAAAGT, next base Q200 (1 read) and Q30 (1 read)",
+        "T4.N": "1D left-aligned in GCAAAAAGT, next base N (2 reads; BAM stores n as N)",
+    }
+    for key, (loc, _, _, _) in DELQUAL.items():
+        rows.append(("fg_delqual", key, "gvA", loc, notes[key]))
+    rows += [
+        ("fg_delqual", "T15", "gvE", 1, "gvE (600 bases): no read"),
+        ("fg_softclip", "T5", "gvA", SOFTCLIP_T5 - 10,
+         "single-end 20S130M at 1000, clips over 980-999 (2 matching, 2 mismatching); "
+         "barriers 979 and 1001"),
+        ("fg_softclip", "T6", "gvA", SOFTCLIP_T6 - 4,
+         "paired 8S142M at 2400 (2 forward, 2 reverse), clips over 2392-2399 matching; "
+         "barriers 2391 and 2401"),
+        ("fg_lowmq_tails", "T7", "gvA", LOWMQ_T7 + 50,
+         "reads at MQ 1, 19 and 20 over 950-1099; barriers 979 and 1021"),
+        ("fg_lowmq_tails", "T8.low", "gvA", TAIL_T8 - 6,
+         "4 reads ending at 2400, tail qualities 2,4,6 over 2393-2395; barriers 2392 and 2396"),
+        ("fg_lowmq_tails", "T8.high", "gvA", TAIL_T8 - 2,
+         "the same reads, tail qualities 7,8,9,7 over 2397-2400; barriers 2396 and 2401"),
+        ("fg_disq", "T9", "gvB", DISQ_SNP,
+         f"het SNP; het 1D at {DISQ_DEL}; read dzBAD ({DISQ_START}-{DISQ_START + READ_LEN - 1}) "
+         "disqualified"),
+        ("fg_calls", "e", "gvB", CALLS_PHASE[0], f"het SNPs at {CALLS_PHASE[0]} and "
+         f"{CALLS_PHASE[1]} on one haplotype (phasing)"),
+        ("fg_calls", "d", "gvB", CALLS_DEL[0] - 1,
+         f"het deletion of {CALLS_DEL[1]} bases at {CALLS_DEL[0]} (anchor {CALLS_DEL[0] - 1}, "
+         f"next base equal to the first deleted), het SNP at {CALLS_DEL_SNP} under it"),
+        ("fg_calls", "T11", "gvB", CALLS_ZERO[0],
+         f"SNP on {CALLS_ZERO[2]} reads at MQ {CALLS_ZERO[3]}: the allele survives filtering, FRD "
+         "makes the genotype 0/0"),
+        ("fg_calls", "T14", "gvB", CALLS_FRD[0],
+         f"SNP on {CALLS_FRD[2]} reads all starting at {CALLS_FRD[1]}, both strands (FRD)"),
+        ("fg_calls", "T10", "gvB", CALLS_WEAK - 1,
+         f"1I in AAAA on {CALLS_WEAK_READS} reads (anchor {CALLS_WEAK - 1}), run ends tp -1 at Q5: "
+         "a lone very weak allele that filtering removes"),
+    ]
+    with open(os.path.join(FIX, "gvcf_loci.tsv"), "w") as out:
+        out.write("# The loci of the GVCF fixtures (scripts/oracle/make-hc-flow-fixtures.py):\n")
+        out.write("# fixture\tT\tcontig\tpos\tnote\n")
+        for row in rows:
+            out.write("\t".join(str(x) for x in row) + "\n")
+
+
+def gvcf_fixtures():
+    ref, m5 = gv_reference()
+    gv_write_sam("fg_delqual.sam", m5, delqual_reads(ref))
+    gv_write_sam("fg_softclip.sam", m5, softclip_reads(ref))
+    gv_write_sam("fg_lowmq_tails.sam", m5, lowmq_tails_reads(ref))
+    gv_write_sam("fg_disq.sam", m5, disq_reads(ref))
+    gv_write_sam("fg_calls.sam", m5, calls_reads(ref))
+    gvcf_loci()
+
+
 def main():
     os.makedirs(FIX, exist_ok=True)
     ref, m5 = reference()
@@ -641,6 +1066,8 @@ def main():
     err("t0_type", snp300, change=set_attr(ERR_T0_TYPE, "t0_override", "t0:i:5"))
     err("rg_missing", {ERR_RG_MISSING}, change=set_attr(ERR_RG_MISSING, "rg", "rg9"))
     err("mc_text", snp300, hdr=header(m5, mc="x"))
+
+    gvcf_fixtures()
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,0 +1,58 @@
+##fileformat=VCFv4.2
+##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">
+##FILTER=<ID=LowQual,Description="Low quality">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Minimum DP observed within the GVCF block">
+##FORMAT=<ID=PGT,Number=1,Type=String,Description="Physical phasing haplotype information, describing how the alternate alleles are phased in relation to one another; will always be heterozygous and is not intended to describe called alleles">
+##FORMAT=<ID=PID,Number=1,Type=String,Description="Physical phasing ID information, where each unique ID within a given sample (but not across samples) connects records within a phasing group">
+##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">
+##FORMAT=<ID=PS,Number=1,Type=Integer,Description="Phasing set (typically the position of the first variant in the set)">
+##FORMAT=<ID=SB,Number=4,Type=Integer,Description="Per-sample component statistics which comprise the Fisher's Exact Test to detect strand bias.">
+##GVCFBlock0-10=minGQ=0(inclusive),maxGQ=10(exclusive)
+##GVCFBlock10-20=minGQ=10(inclusive),maxGQ=20(exclusive)
+##GVCFBlock20-30=minGQ=20(inclusive),maxGQ=30(exclusive)
+##GVCFBlock30-60=minGQ=30(inclusive),maxGQ=60(exclusive)
+##GVCFBlock60-100=minGQ=60(inclusive),maxGQ=100(exclusive)
+##INFO=<ID=BaseQRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt Vs. Ref base qualities">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">
+##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">
+##INFO=<ID=ExcessHet,Number=1,Type=Float,Description="Phred-scaled p-value for exact test of excess heterozygosity">
+##INFO=<ID=InbreedingCoeff,Number=1,Type=Float,Description="Inbreeding coefficient as estimated from the genotype likelihoods per-sample when compared against the Hardy-Weinberg expectation">
+##INFO=<ID=MLEAC,Number=A,Type=Integer,Description="Maximum likelihood expectation (MLE) for the allele counts (not necessarily the same as the AC), for each ALT allele, in the same order as listed">
+##INFO=<ID=MLEAF,Number=A,Type=Float,Description="Maximum likelihood expectation (MLE) for the allele frequency (not necessarily the same as the AF), for each ALT allele, in the same order as listed">
+##INFO=<ID=MQRankSum,Number=1,Type=Float,Description="Z-score From Wilcoxon rank sum test of Alt vs. Ref read mapping qualities">
+##INFO=<ID=RAW_MQandDP,Number=2,Type=Integer,Description="Raw data (sum of squared MQ and total depth) for improved RMS Mapping Quality calculation. Incompatible with deprecated RAW_MQ formulation.">
+##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">
+##contig=<ID=gvA,length=4000>
+##contig=<ID=gvB,length=3000>
+##contig=<ID=gvE,length=600>
+##source=HaplotypeCaller
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	s1
+gvA	1	.	G	<NON_REF>	.	.	END=18	GT:DP:GQ:MIN_DP:PL	0/0:2:3:1:0,3,45
+gvA	19	.	G	<NON_REF>	.	.	END=36	GT:DP:GQ:MIN_DP:PL	0/0:5:12:4:0,12,179
+gvA	37	.	A	<NON_REF>	.	.	END=54	GT:DP:GQ:MIN_DP:PL	0/0:8:21:7:0,21,313
+gvA	55	.	C	<NON_REF>	.	.	END=114	GT:DP:GQ:MIN_DP:PL	0/0:15:30:10:0,30,448
+gvA	115	.	A	<NON_REF>	.	.	END=399	GT:DP:GQ:MIN_DP:PL	0/0:25:60:20:0,60,895
+gvA	400	.	A	<NON_REF>	.	.	END=400	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	401	.	A	<NON_REF>	.	.	END=799	GT:DP:GQ:MIN_DP:PL	0/0:25:66:25:0,66,990
+gvA	800	.	A	<NON_REF>	.	.	END=800	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	801	.	A	<NON_REF>	.	.	END=1199	GT:DP:GQ:MIN_DP:PL	0/0:25:69:25:0,69,1035
+gvA	1200	.	A	<NON_REF>	.	.	END=1200	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	1201	.	A	<NON_REF>	.	.	END=1599	GT:DP:GQ:MIN_DP:PL	0/0:25:66:25:0,66,990
+gvA	1600	.	A	<NON_REF>	.	.	END=1601	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	1602	.	T	<NON_REF>	.	.	END=1999	GT:DP:GQ:MIN_DP:PL	0/0:25:66:25:0,66,990
+gvA	2000	.	A	<NON_REF>	.	.	END=2000	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	2001	.	G	<NON_REF>	.	.	END=3289	GT:DP:GQ:MIN_DP:PL	0/0:25:66:25:0,66,990
+gvA	3290	.	A	<NON_REF>	.	.	END=3290	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	3291	.	A	<NON_REF>	.	.	END=3699	GT:DP:GQ:MIN_DP:PL	0/0:25:66:25:0,66,990
+gvA	3700	.	A	<NON_REF>	.	.	END=3701	GT:DP:GQ:MIN_DP:PL	0/0:27:12:27:0,12,1050
+gvA	3702	.	A	<NON_REF>	.	.	END=3872	GT:DP:GQ:MIN_DP:PL	0/0:25:60:21:0,60,900
+gvA	3873	.	G	<NON_REF>	.	.	END=3932	GT:DP:GQ:MIN_DP:PL	0/0:16:30:11:0,30,450
+gvA	3933	.	T	<NON_REF>	.	.	END=3950	GT:DP:GQ:MIN_DP:PL	0/0:10:21:8:0,21,315
+gvA	3951	.	C	<NON_REF>	.	.	END=3968	GT:DP:GQ:MIN_DP:PL	0/0:7:12:5:0,12,180
+gvA	3969	.	C	<NON_REF>	.	.	END=4000	GT:DP:GQ:MIN_DP:PL	0/0:3:0:0:0,0,0
+gvB	1	.	A	<NON_REF>	.	.	END=3000	GT:DP:GQ:MIN_DP:PL	0/0:0:0:0:0,0,0
+gvE	1	.	A	<NON_REF>	.	.	END=600	GT:DP:GQ:MIN_DP:PL	0/0:0:0:0:0,0,0
