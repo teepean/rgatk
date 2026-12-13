@@ -111,3 +111,9 @@ fg_calls	fg_calls	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED
 fg_empty.g	fg_delqual	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 -L gvE:1-600
 fg_delins.g	fg_delins	flow/ref_flow_gvcf.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
 fg_delins.g.normal	fg_delins	flow/ref_flow_gvcf.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+# jukebox: real Ultima reads (4,543, PL:LS454, mc:12) from GATK 4.6.2.0's own test BAM
+# input_jukebox_for_test.bam (Apache-2.0, see NOTICE) on a 50 kb GRCh38 chr9 window
+# (scripts/oracle/make-hc-jukebox-fixture.sh). jukebox.g.normal runs without --flow-mode.
+jukebox	jukebox	flow/ref_jukebox.fa	bam	2	ok	--flow-mode ADVANCED
+jukebox.g	jukebox	flow/ref_jukebox.fa	bam	2	ok	--flow-mode ADVANCED -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
+jukebox.g.normal	jukebox	flow/ref_jukebox.fa	bam	2	ok	-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60

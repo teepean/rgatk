@@ -1,0 +1,101 @@
+##fileformat=VCFv4.2
+##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">
+##FILTER=<ID=LowQual,Description="Low quality">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Minimum DP observed within the GVCF block">
+##FORMAT=<ID=PGT,Number=1,Type=String,Description="Physical phasing haplotype information, describing how the alternate alleles are phased in relation to one another; will always be heterozygous and is not intended to describe called alleles">
+##FORMAT=<ID=PID,Number=1,Type=String,Description="Physical phasing ID information, where each unique ID within a given sample (but not across samples) connects records within a phasing group">
+##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">
+##FORMAT=<ID=PS,Number=1,Type=Integer,Description="Phasing set (typically the position of the first variant in the set)">
+##FORMAT=<ID=RGQ,Number=1,Type=Integer,Description="Unconditional reference genotype confidence, encoded as a phred quality -10*log10 p(genotype call is wrong)">
+##FORMAT=<ID=SB,Number=4,Type=Integer,Description="Per-sample component statistics which comprise the Fisher's Exact Test to detect strand bias.">
+##INFO=<ID=AC,Number=A,Type=Integer,Description="Allele count in genotypes, for each ALT allele, in the same order as listed">
+##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency, for each ALT allele, in the same order as listed">
+##INFO=<ID=AN,Number=1,Type=Integer,Description="Total number of alleles in called genotypes">
+##INFO=<ID=BaseQRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt Vs. Ref base qualities">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">
+##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">
+##INFO=<ID=ExcessHet,Number=1,Type=Float,Description="Phred-scaled p-value for exact test of excess heterozygosity">
+##INFO=<ID=FS,Number=1,Type=Float,Description="Phred-scaled p-value using Fisher's exact test to detect strand bias">
+##INFO=<ID=InbreedingCoeff,Number=1,Type=Float,Description="Inbreeding coefficient as estimated from the genotype likelihoods per-sample when compared against the Hardy-Weinberg expectation">
+##INFO=<ID=MLEAC,Number=A,Type=Integer,Description="Maximum likelihood expectation (MLE) for the allele counts (not necessarily the same as the AC), for each ALT allele, in the same order as listed">
+##INFO=<ID=MLEAF,Number=A,Type=Float,Description="Maximum likelihood expectation (MLE) for the allele frequency (not necessarily the same as the AF), for each ALT allele, in the same order as listed">
+##INFO=<ID=MQ,Number=1,Type=Float,Description="RMS Mapping Quality">
+##INFO=<ID=MQRankSum,Number=1,Type=Float,Description="Z-score From Wilcoxon rank sum test of Alt vs. Ref read mapping qualities">
+##INFO=<ID=QD,Number=1,Type=Float,Description="Variant Confidence/Quality by Depth">
+##INFO=<ID=RAW_MQandDP,Number=2,Type=Integer,Description="Raw data (sum of squared MQ and total depth) for improved RMS Mapping Quality calculation. Incompatible with deprecated RAW_MQ formulation.">
+##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">
+##INFO=<ID=SOR,Number=1,Type=Float,Description="Symmetric Odds Ratio of 2x2 contingency table to detect strand bias">
+##contig=<ID=chr9_81140000,length=50000>
+##source=GenotypeGVCFs
+##source=HaplotypeCaller
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	sm1
+chr9_81140000	8885	.	T	C	54.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=9;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=6.07;ReadPosRankSum=0.431;SOR=1.179	GT:AD:DP:GQ:PL	0/1:7,2:9:62:62,0,286
+chr9_81140000	9631	.	AT	A	94.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.511;DP=43;ExcessHet=0.0000;FS=4.064;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=2.25;ReadPosRankSum=-1.587e+00;SOR=1.712	GT:AD:DP:GQ:PL	0/1:35,7:42:99:102,0,1011
+chr9_81140000	10852	.	A	T	174.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=14;ExcessHet=0.0000;FS=2.363;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=12.47;ReadPosRankSum=0.579;SOR=1.675	GT:AD:DP:GQ:PL	0/1:9,5:14:99:182,0,361
+chr9_81140000	11367	.	G	A	783.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.30;DP=33;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=23.75;ReadPosRankSum=0.940;SOR=0.743	GT:AD:DP:GQ:PL	0/1:13,20:33:99:791,0,448
+chr9_81140000	11556	.	C	CA	39.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.516;DP=35;ExcessHet=0.0000;FS=2.188;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=1.24;ReadPosRankSum=-5.970e-01;SOR=0.230	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:27,5:32:47:0|1:11556_C_CA:47,0,739:11556
+chr9_81140000	11818	.	CA	C	572.93	.	AC=2;AF=1.00;AN=2;BaseQRankSum=1.31;DP=34;ExcessHet=0.0000;FS=2.127;MLEAC=2;MLEAF=1.00;MQ=60.00;MQRankSum=0.00;QD=17.90;ReadPosRankSum=-2.800e-02;SOR=0.283	GT:AD:DP:GQ:PL	1/1:4,28:32:18:587,18,0
+chr9_81140000	12019	.	T	A	824.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-9.780e-01;DP=46;ExcessHet=0.0000;FS=6.823;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=18.33;ReadPosRankSum=-1.192e+00;SOR=1.880	GT:AD:DP:GQ:PL	0/1:23,22:45:99:832,0,891
+chr9_81140000	12647	.	A	T	756.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=29;ExcessHet=0.0000;FS=3.617;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=27.02;ReadPosRankSum=0.787;SOR=0.430	GT:AD:DP:GQ:PL	0/1:9,19:28:99:764,0,319
+chr9_81140000	14370	.	T	TG	185.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=44;ExcessHet=0.0000;FS=32.830;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=4.32;ReadPosRankSum=2.45;SOR=4.608	GT:AD:DP:GQ:PL	0/1:34,9:43:99:193,0,1145
+chr9_81140000	15350	.	CTAT	C	633.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-2.480e-01;DP=41;ExcessHet=0.0000;FS=4.921;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=15.45;ReadPosRankSum=-5.560e-01;SOR=0.228	GT:AD:DP:GQ:PL	0/1:24,17:41:99:641,0,957
+chr9_81140000	15468	.	A	AG	53.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.296;DP=28;ExcessHet=0.0000;FS=19.221;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=1.99;ReadPosRankSum=1.16;SOR=3.225	GT:AD:DP:GQ:PL	0/1:23,4:27:61:61,0,738
+chr9_81140000	15738	.	A	C	504.06	.	AC=2;AF=1.00;AN=2;DP=13;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=25.36;SOR=3.611	GT:AD:DP:GQ:PL	1/1:0,12:12:36:518,36,0
+chr9_81140000	16114	.	G	T	401.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.65;DP=21;ExcessHet=0.0000;FS=7.991;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=19.13;ReadPosRankSum=0.355;SOR=2.649	GT:AD:DP:GQ:PL	0/1:9,12:21:99:409,0,254
+chr9_81140000	16195	.	A	C	464.06	.	AC=2;AF=1.00;AN=2;DP=11;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=28.73;SOR=1.802	GT:AD:DP:GQ:PL	1/1:0,11:11:33:478,33,0
+chr9_81140000	16491	.	T	TA	150.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-3.000e-01;DP=21;ExcessHet=0.0000;FS=7.384;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=7.17;ReadPosRankSum=-2.949e+00;SOR=1.472	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:14,7:21:99:0|1:16491_T_TA:158,0,257:16491
+chr9_81140000	16510	.	AT	A	31.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-1.322e+00;DP=24;ExcessHet=0.0000;FS=12.270;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=1.32;ReadPosRankSum=-4.370e-01;SOR=2.790	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:21,3:24:39:0|1:16491_T_TA:39,0,837:16491
+chr9_81140000	17098	.	T	TG	188.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.395;DP=45;ExcessHet=0.0000;FS=17.940;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=4.39;ReadPosRankSum=-4.630e-01;SOR=4.395	GT:AD:DP:GQ:PL	0/1:34,9:43:99:196,0,1054
+chr9_81140000	18274	.	ATTTT	A	804.03	.	AC=2;AF=1.00;AN=2;DP=20;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=30.97;SOR=0.793	GT:AD:DP:GQ:PL	1/1:0,19:19:57:818,57,0
+chr9_81140000	18690	.	C	CT	483.95	.	AC=2;AF=1.00;AN=2;BaseQRankSum=3.88;DP=15;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;MQRankSum=0.00;QD=34.57;ReadPosRankSum=-1.116e+00;SOR=0.446	GT:AD:DP:GQ:PL	1/1:1,13:14:14:498,14,0
+chr9_81140000	18712	.	A	G	305.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.728;DP=15;ExcessHet=0.0000;FS=5.497;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=20.38;ReadPosRankSum=-6.750e-01;SOR=0.078	GT:AD:DP:GQ:PL	0/1:7,8:15:99:313,0,266
+chr9_81140000	18856	.	C	A	364.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-9.530e-01;DP=21;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=17.36;ReadPosRankSum=-6.340e-01;SOR=0.582	GT:AD:DP:GQ:PL	0/1:11,10:21:99:372,0,429
+chr9_81140000	19097	.	T	C	209.96	.	AC=2;AF=1.00;AN=2;DP=5;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=27.24;SOR=1.022	GT:AD:DP:GQ:PL	1/1:0,5:5:15:224,15,0
+chr9_81140000	19505	.	G	A	687.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=3.29;DP=37;ExcessHet=0.0000;FS=1.289;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=18.58;ReadPosRankSum=0.289;SOR=1.051	GT:AD:DP:GQ:PL	0/1:19,18:37:99:695,0,587
+chr9_81140000	19970	.	G	A	901.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=40;ExcessHet=0.0000;FS=3.410;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=22.54;ReadPosRankSum=-1.204e+00;SOR=1.483	GT:AD:DP:GQ:PL	0/1:17,23:40:99:909,0,641
+chr9_81140000	20886	.	T	C	684.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.838;DP=41;ExcessHet=0.0000;FS=1.216;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=16.70;ReadPosRankSum=-5.750e-01;SOR=1.022	GT:AD:DP:GQ:PL	0/1:22,19:41:99:692,0,842
+chr9_81140000	21343	.	T	G	1402.06	.	AC=2;AF=1.00;AN=2;DP=32;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=28.20;SOR=1.284	GT:AD:DP:GQ:PL	1/1:0,32:32:96:1416,96,0
+chr9_81140000	23242	.	T	C	1379.06	.	AC=2;AF=1.00;AN=2;DP=35;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=25.00;SOR=1.483	GT:AD:DP:GQ:PL	1/1:0,35:35:99:1393,104,0
+chr9_81140000	23326	.	GA	G	98.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.535;DP=41;ExcessHet=0.0000;FS=15.304;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=2.47;ReadPosRankSum=-1.800e-02;SOR=4.062	GT:AD:DP:GQ:PL	0/1:33,7:40:99:106,0,940
+chr9_81140000	23374	.	G	C	1007.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.184;DP=39;ExcessHet=0.0000;FS=1.410;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=27.23;ReadPosRankSum=0.216;SOR=0.419	GT:AD:DP:GQ:PL	0/1:11,26:37:99:1015,0,339
+chr9_81140000	24455	.	CA	C	371.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=38;ExcessHet=0.0000;FS=55.055;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=10.04;ReadPosRankSum=-1.770e-01;SOR=5.546	GT:AD:DP:GQ:PL	0/1:22,15:37:99:379,0,583
+chr9_81140000	24621	.	C	A	372.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-1.220e+00;DP=18;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=59.73;MQRankSum=1.23;QD=20.70;ReadPosRankSum=-1.600e+00;SOR=0.551	GT:AD:DP:GQ:PL	0/1:8,10:18:99:380,0,304
+chr9_81140000	26244	.	T	C	1191.06	.	AC=2;AF=1.00;AN=2;BaseQRankSum=-8.390e-01;DP=38;ExcessHet=0.0000;FS=3.493;MLEAC=2;MLEAF=1.00;MQ=60.00;MQRankSum=0.00;QD=33.09;ReadPosRankSum=1.55;SOR=0.655	GT:AD:DP:GQ:PL	1/1:1,35:38:66:1205,66,0
+chr9_81140000	27016	.	C	T	826.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-8.800e-02;DP=49;ExcessHet=0.0000;FS=2.434;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=16.87;ReadPosRankSum=0.925;SOR=0.721	GT:AD:DP:GQ:PL	0/1:27,22:49:99:834,0,1025
+chr9_81140000	27741	.	GA	G	126.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-9.640e-01;DP=33;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=59.14;MQRankSum=0.489;QD=5.75;ReadPosRankSum=0.00;SOR=0.836	GT:AD:DP:GQ:PL	0/1:14,8:27:99:134,0,374
+chr9_81140000	27930	.	A	C	774.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.39;DP=51;ExcessHet=0.0000;FS=3.978;MLEAC=1;MLEAF=0.500;MQ=56.81;MQRankSum=-6.553e+00;QD=15.19;ReadPosRankSum=0.603;SOR=0.831	GT:AD:DP:GQ:PL	0/1:30,21:51:99:782,0,1096
+chr9_81140000	27962	.	A	G	774.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=53;ExcessHet=0.0000;FS=7.955;MLEAC=1;MLEAF=0.500;MQ=56.89;MQRankSum=-6.266e+00;QD=14.90;ReadPosRankSum=-1.408e+00;SOR=0.842	GT:AD:DP:GQ:PL	0/1:30,22:52:99:782,0,1144
+chr9_81140000	28436	.	CG	C	205.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-2.170e-01;DP=31;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=7.91;ReadPosRankSum=-9.490e-01;SOR=0.813	GT:AD:DP:GQ:PL	0/1:16,10:26:99:213,0,414
+chr9_81140000	29349	.	A	T	248.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=20;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=13.09;ReadPosRankSum=0.338;SOR=0.941	GT:AD:DP:GQ:PL	0/1:12,7:19:99:256,0,480
+chr9_81140000	29902	.	AT	A	77.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-1.952e+00;DP=27;ExcessHet=0.0000;FS=4.925;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=2.98;ReadPosRankSum=-3.300e-02;SOR=1.923	GT:AD:DP:GQ:PL	0/1:21,5:26:85:85,0,605
+chr9_81140000	30406	.	T	TA	234.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.661;DP=41;ExcessHet=0.0000;FS=42.744;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=5.72;ReadPosRankSum=-6.920e-01;SOR=4.971	GT:AD:DP:GQ:PL	0/1:30,11:41:99:242,0,904
+chr9_81140000	30476	.	T	C	678.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.45;DP=42;ExcessHet=0.0000;FS=4.368;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=16.16;ReadPosRankSum=-7.840e-01;SOR=1.251	GT:AD:DP:GQ:PL	0/1:23,19:42:99:686,0,802
+chr9_81140000	31255	.	AGTGTGTGTGTGTGT	A	49.22	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.253;DP=23;ExcessHet=0.0000;FS=2.616;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=4.92;ReadPosRankSum=-6.570e-01;SOR=0.169	GT:AD:DP:GQ:PL	0/1:8,2:12:59:59,0,300
+chr9_81140000	31289	.	T	G	131.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=13;ExcessHet=0.0000;FS=4.393;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=11.97;ReadPosRankSum=-1.870e-01;SOR=0.061	GT:AD:DP:GQ:PL	0/1:7,4:11:99:139,0,269
+chr9_81140000	31416	.	C	T	341.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=19;ExcessHet=0.0000;FS=2.077;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=18.98;ReadPosRankSum=-8.210e-01;SOR=1.781	GT:AD:DP:GQ:PL	0/1:9,9:18:99:349,0,349
+chr9_81140000	31537	.	A	G	582.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=2.15;DP=26;ExcessHet=0.0000;FS=6.641;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=22.41;ReadPosRankSum=0.104;SOR=0.108	GT:AD:DP:GQ:PL	0/1:11,15:26:99:590,0,388
+chr9_81140000	32937	.	AT	A	93.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.01;DP=31;ExcessHet=0.0000;FS=7.186;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=3.12;ReadPosRankSum=1.18;SOR=2.584	GT:AD:DP:GQ:PL	0/1:24,6:31:99:101,0,633
+chr9_81140000	33369	.	A	G	519.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.051;DP=29;ExcessHet=0.0000;FS=3.771;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=18.56;ReadPosRankSum=1.26;SOR=0.169	GT:AD:DP:GQ:PL	0/1:14,14:28:99:527,0,526
+chr9_81140000	33704	.	G	GA	105.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=16;ExcessHet=0.0000;FS=2.480;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=8.12;ReadPosRankSum=0.141;SOR=1.981	GT:AD:DP:GQ:PL	0/1:8,5:13:99:113,0,165
+chr9_81140000	34048	.	A	T	50.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=2.52;DP=18;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=3.16;ReadPosRankSum=-1.816e+00;SOR=0.446	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:13,3:16:58:0|1:34048_A_T:58,0,537:34048
+chr9_81140000	34049	.	AT	A	50.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.473;DP=17;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=3.16;ReadPosRankSum=-1.816e+00;SOR=0.446	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:13,3:16:58:0|1:34048_A_T:58,0,537:34048
+chr9_81140000	34058	.	CA	C	47.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=17;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=2.80;ReadPosRankSum=-1.816e+00;SOR=0.382	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:14,3:17:55:0|1:34048_A_T:55,0,559:34048
+chr9_81140000	34379	.	CA	C	693.03	.	AC=2;AF=1.00;AN=2;DP=30;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=25.67;SOR=0.922	GT:AD:DP:GQ:PL	1/1:0,27:27:80:707,80,0
+chr9_81140000	34478	.	A	C	1024.06	.	AC=2;AF=1.00;AN=2;DP=27;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=29.56;SOR=0.765	GT:AD:DP:GQ:PL	1/1:0,27:27:81:1038,81,0
+chr9_81140000	34678	.	CAAAA	C	286.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=2.41;DP=18;ExcessHet=0.0000;FS=2.515;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=19.11;ReadPosRankSum=1.04;SOR=1.802	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:4,11:15:56:0|1:34678_CAAAA_C:294,0,56:34678
+chr9_81140000	34691	.	A	G	36.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-2.479e+00;DP=19;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=1.93;ReadPosRankSum=-1.169e+00;SOR=0.399	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:15,4:19:44:1|0:34678_CAAAA_C:44,0,413:34678
+chr9_81140000	34692	.	AAAG	A	33.60	.	AC=1;AF=0.500;AN=2;BaseQRankSum=-3.410e+00;DP=24;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=1.68;ReadPosRankSum=-9.510e-01;SOR=0.340	GT:AD:DP:GQ:PGT:PID:PL:PS	0|1:16,4:20:41:1|0:34678_CAAAA_C:41,0,442:34678
+chr9_81140000	34795	.	A	C	376.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.04;DP=36;ExcessHet=0.0000;FS=1.447;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=11.08;ReadPosRankSum=0.718;SOR=0.682	GT:AD:DP:GQ:PL	0/1:23,11:34:99:384,0,900
+chr9_81140000	35021	.	T	A	618.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.82;DP=42;ExcessHet=0.0000;FS=2.845;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=15.09;ReadPosRankSum=1.73;SOR=1.260	GT:AD:DP:GQ:PL	0/1:24,17:41:99:626,0,891
+chr9_81140000	35377	.	C	T	1313.06	.	AC=2;AF=1.00;AN=2;DP=31;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=30.62;SOR=0.826	GT:AD:DP:GQ:PL	1/1:0,30:30:90:1327,90,0
+chr9_81140000	35482	.	C	T	1105.06	.	AC=2;AF=1.00;AN=2;DP=26;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=28.17;SOR=0.941	GT:AD:DP:GQ:PL	1/1:0,25:25:75:1119,75,0
+chr9_81140000	35509	.	C	T	413.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=2.01;DP=24;ExcessHet=0.0000;FS=1.569;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=17.23;ReadPosRankSum=0.840;SOR=1.085	GT:AD:DP:GQ:PL	0/1:13,11:24:99:421,0,409
+chr9_81140000	35533	.	G	A	418.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.09;DP=22;ExcessHet=0.0000;FS=1.740;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=19.03;ReadPosRankSum=-1.310e-01;SOR=0.561	GT:AD:DP:GQ:PL	0/1:11,11:22:99:426,0,412
+chr9_81140000	35569	.	A	G	706.06	.	AC=2;AF=1.00;AN=2;DP=18;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=26.80;SOR=1.371	GT:AD:DP:GQ:PL	1/1:0,17:17:51:720,51,0
+chr9_81140000	36204	.	A	G	490.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=0.00;DP=28;ExcessHet=0.0000;FS=0.000;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=17.52;ReadPosRankSum=-1.428e+00;SOR=0.709	GT:AD:DP:GQ:PL	0/1:15,13:28:99:498,0,587
+chr9_81140000	36255	.	T	C	532.64	.	AC=1;AF=0.500;AN=2;BaseQRankSum=1.04;DP=29;ExcessHet=0.0000;FS=1.455;MLEAC=1;MLEAF=0.500;MQ=60.00;MQRankSum=0.00;QD=18.37;ReadPosRankSum=-1.530e-01;SOR=0.399	GT:AD:DP:GQ:PL	0/1:15,14:29:99:540,0,563
+chr9_81140000	36533	.	T	A	232.97	.	AC=2;AF=1.00;AN=2;DP=6;ExcessHet=0.0000;FS=0.000;MLEAC=2;MLEAF=1.00;MQ=60.00;QD=26.00;SOR=1.329	GT:AD:DP:GQ:PL	1/1:0,6:6:18:247,18,0
