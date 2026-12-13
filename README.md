@@ -218,6 +218,9 @@ December 2026), rgatk's final outputs have the same records as real GATK's:
 - On the Mac, Ultima alignment (`reads realign --platform ultima`: bwa, then MarkDuplicates in flow
   mode) of a public 97,671-read HG002 slice against chr11 of GRCh38: identical records, duplicate
   flags (1,505 duplicates) and metrics.
+- On Linux (32 threads): the same Ultima alignment against all of GRCh38, 101,950 identical
+  records with 1,476 duplicates; scatter mode with 15 shards on the Ultima HG002 chr20, 127,044
+  identical VCF records (105.7 s against GATK's 401.5 s).
 - On Linux, every flow-mode run on the full Ultima HG002 chr20 BAM and CRAM matched Linux GATK
   exactly.
 - On Linux x86, GATK uses Intel's GKL PairHMM, which changes a few records. On chr20 of the
