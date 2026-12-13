@@ -104,8 +104,8 @@ fn record_difference(gatk: &[u8], rgatk: &[u8]) -> Option<String> {
         })
 }
 
-/// The records of GATK's 34 exit-0 GVCF goldens, in all.
-const GVCF_GOLDEN_RECORDS: usize = 2961;
+/// The records of GATK's 36 exit-0 GVCF goldens, in all (jukebox.g 1,271, jukebox.g.normal 1,612).
+const GVCF_GOLDEN_RECORDS: usize = 5844;
 
 #[test]
 fn flow_gvcf_matches_gatk_goldens() {

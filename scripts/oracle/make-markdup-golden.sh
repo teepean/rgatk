@@ -10,6 +10,10 @@
 # Exits non-zero if GATK is unusable, any fixture other than the expected failures fails, or an
 # expected failure succeeds. Expected failures: paired_error (pairs in flow mode) and cram_noqual (a
 # primary mapped read without QUAL).
+# Shared fixtures (SHARED below) live outside tests/fixtures/markdup and run only their listed
+# argsets: jukebox is tests/fixtures/hc/flow/jukebox.sam (real Ultima reads from GATK's own test
+# BAM, scripts/oracle/make-hc-jukebox-fixture.sh), kept out of tests/fixtures/markdup so that the
+# `*` rows of cases.tsv and companions.rs do not take it.
 set -uo pipefail
 # htsjdk rewrites @RG DT in the JVM's default time zone (Java reads TZ); the golden test runs
 # rgatk with the same TZ (crates/rgatk/tests/golden.rs GOLDEN_TZ).
@@ -20,6 +24,8 @@ GOLD="$ROOT/tests/golden/markdup"
 LOGS="$ROOT/data/golden-logs"
 mkdir -p "$GOLD" "$LOGS"
 EXPECTED_FAILURES=" paired_error cram_noqual "
+# name -> "SAM path relative to the repository root|argsets (space-separated)"
+declare -A SHARED=([jukebox]="tests/fixtures/hc/flow/jukebox.sam|flowdefault wgse")
 
 if ! "$ROOT/scripts/oracle/gatk" --version </dev/null >/dev/null 2>&1; then
   echo "GATK oracle is not usable (scripts/oracle/gatk --version failed)" >&2
@@ -32,14 +38,23 @@ if [ $# -gt 0 ]; then
 else
   fixtures=()
   for f in "$FIX"/*.sam; do fixtures+=("$(basename "$f" .sam)"); done
+  fixtures+=("${!SHARED[@]}")
   find "$GOLD" -maxdepth 1 -type f ! -name README.md -delete
 fi
 
 bad=0
 for fx in "${fixtures[@]}"; do
-  (cd "$GOLD" && samtools sort -o "$fx.sorted.bam" "../../fixtures/markdup/$fx.sam") || { echo "sort failed: $fx" >&2; exit 1; }
+  # relative to tests/golden/markdup (the path is in the sorted BAM's @PG line)
+  sam="../../fixtures/markdup/$fx.sam"
+  only=""
+  if [ -n "${SHARED[$fx]:-}" ]; then
+    sam="../../../${SHARED[$fx]%%|*}"
+    only=" ${SHARED[$fx]#*|} "
+  fi
+  (cd "$GOLD" && samtools sort -o "$fx.sorted.bam" "$sam") || { echo "sort failed: $fx" >&2; exit 1; }
   while IFS=$'\t' read -r name args; do
     [ -z "$name" ] && continue
+    [ -n "$only" ] && [[ "$only" != *" $name "* ]] && continue
     out="$GOLD/$fx.$name"
     tmp="$(mktemp -d)"
     # shellcheck disable=SC2086

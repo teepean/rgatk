@@ -103,9 +103,9 @@ fn ggvcf_matches_gatk_goldens() {
             ..GgvcfTuning::default()
         };
         let written = check_ggvcf_cases(&[1, 2, 3, 8], tuning);
-        // the records of the 141 ok goldens: 106 before plan 3c-2 (330 records), the 34 flow.*
-        // goldens (87) and flow_p1_note (1)
-        assert_eq!(written, 418, "chunks of {chunk_records}");
+        // the records of the 143 ok goldens: 106 before plan 3c-2 (330 records), the 36 flow.*
+        // goldens (87, and 116 from the two jukebox ones) and flow_p1_note (1)
+        assert_eq!(written, 534, "chunks of {chunk_records}");
     }
 }
 
@@ -113,15 +113,15 @@ fn ggvcf_matches_gatk_goldens() {
 fn goldens_are_complete() {
     let cases = ggvcf_cases();
     // 24 cases of cases.tsv (16 fixtures, 2 more ok runs, 6 failures), the 89 ok rows of
-    // gvcf_cases.tsv and the 34 ok/ok+note GVCF rows of flow_cases.tsv
-    assert_eq!(cases.len(), 147, "cases");
+    // gvcf_cases.tsv and the 36 ok/ok+note GVCF rows of flow_cases.tsv
+    assert_eq!(cases.len(), 149, "cases");
     assert_eq!(
         cases.iter().filter(|c| c.name.starts_with("hc.")).count(),
         89
     );
     assert_eq!(
         cases.iter().filter(|c| c.name.starts_with("flow.")).count(),
-        34
+        36
     );
     for case in &cases {
         let exit = ggvcf_golden_exit(case);
@@ -614,7 +614,7 @@ fn flow_mode_cases() -> Vec<common::ggvcfcases::GgvcfCase> {
 #[test]
 fn flow_info_keys_in_goldens() {
     let cases = flow_mode_cases();
-    assert_eq!(cases.len(), 31, "flow-mode cases");
+    assert_eq!(cases.len(), 32, "flow-mode cases");
     // per key: written records carrying it, and written sites whose input record carries it
     let mut written: HashMap<&str, usize> = HashMap::new();
     let mut in_input: HashMap<&str, usize> = HashMap::new();
