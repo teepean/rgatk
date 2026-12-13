@@ -68,7 +68,7 @@ fn same_records(a: &str, b: &str) {
 #[test]
 fn flow_goldens_answer_recon() {
     let cases = flow_cases();
-    assert_eq!(cases.len(), 45, "VCF rows of flow_cases.tsv");
+    assert_eq!(cases.len(), 46, "VCF rows of flow_cases.tsv");
     for case in &cases {
         let exit = flow_exit(&case.name);
         match case.failure_text() {
@@ -179,9 +179,9 @@ fn flow_goldens_answer_recon() {
     );
 }
 
-/// The records of GATK's 35 `ok` VCF goldens, in all (137, 2 for each of the three legacy
-/// `kr`/`ti` rows, and fg_calls's 5).
-const GOLDEN_RECORDS: usize = 148;
+/// The records of GATK's 36 `ok` VCF goldens, in all (137, 2 for each of the three legacy
+/// `kr`/`ti` rows, fg_calls's 5 and jukebox's 50).
+const GOLDEN_RECORDS: usize = 198;
 
 #[test]
 fn flow_matches_gatk_goldens() {
@@ -402,7 +402,7 @@ fn ref_alt_pls(record: &str) -> Vec<i32> {
 #[test]
 fn flow_gvcf_goldens_answer_recon() {
     let cases = flow_gvcf_cases();
-    assert_eq!(cases.len(), 36, "GVCF rows of flow_cases.tsv");
+    assert_eq!(cases.len(), 38, "GVCF rows of flow_cases.tsv");
     let mut ran = 0;
     for case in &cases {
         let exit = flow_exit(&case.name);
@@ -493,7 +493,7 @@ fn flow_gvcf_goldens_answer_recon() {
             }
         }
     }
-    assert_eq!(ran, 34, "exit-0 GVCF rows");
+    assert_eq!(ran, 36, "exit-0 GVCF rows");
     assert_eq!(flow_gvcf_ok_cases().len(), ran, "flow_gvcf_ok_cases");
 
     // No active region in the inactive fixtures, in either mode or at ploidy 1 (the ploidy-1

@@ -723,6 +723,6 @@ fn regenotype_matches_goldens() {
             kept += 1;
         }
     }
-    assert_eq!(cases, 141);
-    assert_eq!(kept, 418, "records kept across the goldens");
+    assert_eq!(cases, 143);
+    assert_eq!(kept, 534, "records kept across the goldens");
 }

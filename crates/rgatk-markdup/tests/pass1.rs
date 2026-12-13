@@ -457,7 +457,10 @@ fn duplicate_indexes_match_gatk_flags() {
     for fx in fixtures() {
         let input = golden(&format!("{fx}.sorted.bam"));
         for (argset, flow) in argsets() {
-            let exit = std::fs::read_to_string(golden(&format!("{fx}.{argset}.exit"))).unwrap();
+            // a shared fixture (make-markdup-golden.sh SHARED: jukebox) runs only some argsets
+            let Ok(exit) = std::fs::read_to_string(golden(&format!("{fx}.{argset}.exit"))) else {
+                continue;
+            };
             for max_in_ram in [1000, 2] {
                 let got = our_duplicates(&input, &flow, max_in_ram);
                 if exit.trim() != "0" {
@@ -480,8 +483,9 @@ fn duplicate_indexes_match_gatk_flags() {
         }
     }
     // 20 fixtures × 4 argsets (cram_edges, cram_multiref and cram_noqual joined in Task 4,
-    // past_end in hts-corpus Task 5, hex_lower in Task 6)
-    assert_eq!(checked, 20 * 4);
+    // past_end in hts-corpus Task 5, hex_lower in Task 6), and the shared jukebox fixture's 2
+    // (flowdefault, wgse)
+    assert_eq!(checked, 20 * 4 + 2);
     // guard against a vacuous comparison (307 flagged x 2 RAM settings at the time of writing)
     assert!(
         flagged_total > 100,

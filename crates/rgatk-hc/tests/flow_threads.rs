@@ -104,7 +104,7 @@ fn flow_small_window_same_output() {
             compared += records(&gatk).len();
         }
     }
-    assert_eq!(compared, 2 * 148, "golden records");
+    assert_eq!(compared, 2 * 198, "golden records");
 }
 
 /// Every exit-0 GVCF row (`ok`, `ok+note`) with a reader window of one byte and one region: the
@@ -135,5 +135,5 @@ fn flow_gvcf_small_window_same_output() {
             compared += 1;
         }
     }
-    assert_eq!(compared, 2 * 34, "exit-0 GVCF rows");
+    assert_eq!(compared, 2 * 36, "exit-0 GVCF rows");
 }
