@@ -194,8 +194,9 @@ wgsextract call small --caller gatk -r 20 ...
 
 The command lines wgsextract-cli builds work unchanged, including `--native-pair-hmm-threads`,
 `--native-pair-hmm-use-double-precision`, `-L` interval files, flow mode for Ultima input, GVCF
-bands, and its scatter mode (one HaplotypeCaller per interval shard). wgsextract-cli's GPU and
-NEON PairHMM options load native libraries into the GATK JVM and have not been tested with rgatk.
+bands, and its scatter mode (one HaplotypeCaller per interval shard). wgsextract-cli's
+`--pair-hmm-neon` and `--gpu` options do not go through the `gatk` command (they start GATK's jar
+with Java, or run Parabricks), so they do not use rgatk.
 
 **The version check.** wgsextract-cli runs `gatk --version` and parses the version number. rgatk
 prints `rgatk 0.1.0`, which wgsextract-cli (as of December 2026) reads as GATK version 0.1.0.
@@ -207,20 +208,22 @@ Two things follow:
 - Without a region, it refuses CRAM 3.1 input for any GATK older than 4.7, as it does for GATK
   4.6.2.0 itself, although rgatk reads CRAM 3.1. Give a region, or convert the input.
 
-**End-to-end results.** Run through wgsextract-cli's variant calling, rgatk's final VCFs and
-gVCFs have the same records as real GATK's:
+**End-to-end results.** Run through wgsextract-cli (last checked at its commit 48d715a,
+December 2026), rgatk's final outputs have the same records as real GATK's:
 
-- On the Mac: chr20 of a private whole genome (VCF and gVCF), and the Ultima HG002 chr20:1-10 Mb
-  (VCF, gVCF and scatter).
+- On the Mac, variant calling: chr20 of a private whole genome, 38,092 VCF records (31 s against
+  GATK's 363 s) and 1,341,415 gVCF records (38 s against 411 s); the Ultima HG002 chr20:1-10 Mb,
+  18,081 VCF records (46 s against 381 s), 199,645 gVCF records (52 s against 436 s), and scatter
+  mode. wgsextract-cli's own chrM end-to-end test passes.
+- On the Mac, Ultima alignment (`reads realign --platform ultima`: bwa, then MarkDuplicates in flow
+  mode) of a public 97,671-read HG002 slice against chr11 of GRCh38: identical records, duplicate
+  flags (1,505 duplicates) and metrics.
 - On Linux, every flow-mode run on the full Ultima HG002 chr20 BAM and CRAM matched Linux GATK
   exactly.
 - On Linux x86, GATK uses Intel's GKL PairHMM, which changes a few records. On chr20 of the
   private genome, 2 of 38,092 VCF records and 4 of 1,341,415 gVCF records differ between
   wgsextract with GKL GATK and wgsextract with rgatk; rgatk's records equal macOS GATK's. See
   [docs/known-differences.md](docs/known-differences.md#haplotypecaller).
-
-wgsextract-cli's alignment step was not run end to end with rgatk; its MarkDuplicates command line
-is the one used in all MarkDuplicates checks.
 
 ## Accuracy and performance
 
