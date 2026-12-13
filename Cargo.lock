@@ -613,8 +613,6 @@ dependencies = [
 [[package]]
 name = "noodles-cram"
 version = "0.104.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d388c1351a9b9ee67e16bbf0aa9ba742c64c73b2be0774a804cbc2c65232e8d4"
 dependencies = [
  "bitflags",
  "bstr",

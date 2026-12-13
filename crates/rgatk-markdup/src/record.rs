@@ -317,9 +317,33 @@ pub fn describe(rec: &impl BamRecord, info: &HeaderInfo) -> Result<String, MarkD
     Ok(s)
 }
 
+/// The first CIGAR operator code above 8 in `raw` (BAM CIGAR words, little-endian u32 of
+/// `len << 4 | op`). htsjdk throws `IllegalArgumentException("Unrecognized CigarOperator: N")`
+/// when it decodes (CigarOperator.java:130-145, `binaryToEnum`) or encodes (BAMRecordCodec.java:
+/// 110-121, `encode` via `BinaryCigarCodec`) such a code.
+pub fn check_cigar_codes(raw: &[u8]) -> Result<(), u32> {
+    for chunk in raw.as_chunks::<4>().0 {
+        let code = u32::from_le_bytes(*chunk) & 0xf;
+        if code > 8 {
+            return Err(code);
+        }
+    }
+    Ok(())
+}
+
+/// The error for an unrecognised CIGAR operator `code` in the record named `name`.
+pub fn cigar_code_error(name: &[u8], code: u32) -> MarkDupError {
+    MarkDupError::Bam(format!(
+        "record {}: Unrecognized CigarOperator: {code}",
+        String::from_utf8_lossy(name)
+    ))
+}
+
 fn collect_cigar(rec: &impl BamRecord, out: &mut Vec<(CigarOp, u32)>) -> Result<(), MarkDupError> {
     out.clear();
-    for op in rec.cigar().iter() {
+    let cigar = rec.cigar();
+    check_cigar_codes(cigar.as_ref()).map_err(|c| cigar_code_error(read_name(rec), c))?;
+    for op in cigar.iter() {
         let op = op.map_err(bam_err)?;
         out.push((op.kind(), op.len() as u32));
     }

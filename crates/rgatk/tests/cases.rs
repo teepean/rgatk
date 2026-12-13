@@ -18,10 +18,13 @@ use common::first_block_difference;
 /// Runs where rgatk stops with an error although GATK succeeds, as documented under "Known
 /// differences (CRAM)" in docs/superpowers/results/2026-12-markdup-cram.md: (fixture.case, text
 /// the error must contain). `cram_edges` has a mapped read with SEQ `*` (`sec_noseq`), which
-/// rgatk does not write to CRAM; the error names it and suggests BAM output.
+/// rgatk does not write to CRAM; the error names it and suggests BAM output. `past_end` has reads
+/// that run past their contig's end (`pe1` first), which rgatk does not write to CRAM either.
 const KNOWN_FAILURES: &[(&str, &str)] = &[
     ("cram_edges.cram_out", "sec_noseq"),
     ("cram_edges.cram_both", "sec_noseq"),
+    ("past_end.cram_out", "pe1"),
+    ("past_end.cram_both", "pe1"),
 ];
 
 /// The time zone the goldens were made in (scripts/oracle/make-markdup-cases.sh).

@@ -156,6 +156,20 @@ fn add_chained_program_records(
 /// (htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:108).
 const HTSJDK_HEADER_VERSION: (u32, u32) = (1, 6);
 
+/// The `@HD VN` of a header cloned by htsjdk: `SAMFileHeader.clone()` (SAMFileHeader.java:396-406)
+/// re-parses the text written by `SAMTextHeaderCodec.writeHDLine(false)`
+/// (SAMTextHeaderCodec.java:492-511), which puts `VN = CURRENT_VERSION` (SAMFileHeader.java:107-109)
+/// first and keeps the other `@HD` attributes in order; MarkDuplicates.java:287 clones the input
+/// header. A header without `@HD` gets one.
+fn set_header_version(header: &mut sam::Header) {
+    let (major, minor) = HTSJDK_HEADER_VERSION;
+    let version = map::header::Version::new(major, minor);
+    *header
+        .header_mut()
+        .get_or_insert_with(|| Map::<map::Header>::new(version))
+        .version_mut() = version;
+}
+
 /// Port of htsjdk/src/main/java/htsjdk/samtools/SAMFileHeader.java:257 (`setSortOrder`): sets
 /// `@HD SO`; a header without `@HD` gets one with htsjdk's current version.
 fn set_sort_order(header: &mut sam::Header, sort_order: &str) {
@@ -332,6 +346,7 @@ fn output_header(
     header_changes: &HeaderChanges,
 ) -> Result<(sam::Header, Option<ChainedPgIds>), MarkDupError> {
     let mut out_header = header.clone();
+    set_header_version(&mut out_header);
     if let Some(so) = header_changes.sort_order {
         set_sort_order(&mut out_header, so);
     }
@@ -452,6 +467,18 @@ impl Editor<'_> {
             Some(c) if edits.add_pg_tag_to_reads => Some(c.get(record::pg_tag_bytes(rec)?)),
             _ => None,
         };
+        // BAMRecordCodec.encode (BAMRecordCodec.java:110-121) writes the CIGAR through
+        // BinaryCigarCodec, which throws "Unrecognized CigarOperator" for a code above 8
+        // (CigarOperator.java:130-145); a long CIGAR in CG is checked in `take_long_cigar`, only where htsjdk decodes it.
+        let raw_cigar = block
+            .get(32 + usize::from(block[8])..)
+            .map(|b| {
+                let n = usize::from(u16::from_le_bytes([block[12], block[13]]));
+                &b[..(4 * n).min(b.len())]
+            })
+            .unwrap_or(&[]);
+        let cigar_error = |c| record::cigar_code_error(record::read_name(rec), c);
+        record::check_cigar_codes(raw_cigar).map_err(cigar_error)?;
         let long_cigar = take_long_cigar(block, &mut attrs).map_err(tag_error)?;
         match new_pg {
             Some(Some(v)) => attrs.insert(*b"PG", TagValue::Str(v)),
@@ -1137,6 +1164,8 @@ fn take_long_cigar<'a>(
         }) => (*count, payload.clone()),
         _ => return Err("CG tag is not an integer array".to_string()),
     };
+    // CigarOperator.java:130-145: decoding the CG ops throws before any length check.
+    record::check_cigar_codes(&payload).map_err(|c| format!("Unrecognized CigarOperator: {c}"))?;
     let (mut read_len, mut ref_len) = (0u64, 0u64);
     for chunk in payload.as_chunks::<4>().0 {
         let v = u32::from_le_bytes(*chunk);
@@ -1184,6 +1213,44 @@ mod tests {
 
     const HEADER_SAM: &str = "@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:100000\n\
 @RG\tID:rg1\tSM:s1\tLB:lib1\n@PG\tID:pgA\tPN:aligner\n@CO\texisting\n";
+
+    #[test]
+    fn output_header_rewrites_hd_version_as_htsjdk_clone() {
+        // SAMFileHeader.clone() -> SAMTextHeaderCodec.writeHDLine(false): VN = CURRENT_VERSION
+        // first, the other @HD attributes kept in order; a header without @HD gets "@HD\tVN:1.6".
+        for (input, first_line) in [
+            (
+                "@HD\tVN:1.4\tSO:coordinate\tGO:none\n@SQ\tSN:c\tLN:10\n",
+                "@HD\tVN:1.6\tSO:coordinate\tGO:none",
+            ),
+            (
+                "@HD\tVN:1.5\tSO:coordinate\n@SQ\tSN:c\tLN:10\n",
+                "@HD\tVN:1.6\tSO:coordinate",
+            ),
+            ("@SQ\tSN:c\tLN:10\n", "@HD\tVN:1.6"),
+        ] {
+            let header: sam::Header = input.parse().unwrap();
+            let run_dates = ReadGroupRunDates::from_header(&header).unwrap();
+            let program = ProgramInfo {
+                record_id: None,
+                name: "MarkDuplicates",
+                version: "1",
+                command_line: "",
+            };
+            let changes = HeaderChanges {
+                run_dates: &run_dates,
+                pg_ids_seen: &[],
+                program: &program,
+                comments: &[],
+                sort_order: None,
+            };
+            let (out, _) = output_header(&header, &changes).unwrap();
+            let mut w = sam::io::Writer::new(Vec::new());
+            w.write_header(&out).unwrap();
+            let text = String::from_utf8(w.into_inner()).unwrap();
+            assert_eq!(text.lines().next().unwrap(), first_line);
+        }
+    }
 
     /// SAM text with `HEADER_SAM` (minus its `@HD` line when `hd` is None, else with `SO:hd`)
     /// and records r1 (`PG:Z:pgA`, `DT:Z:LB`) and r2 (no `PG`), as a BAM in `dir`.
@@ -1665,6 +1732,64 @@ mod tests {
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
         let mut attrs = Attributes::parse(b"CGZx\0").unwrap();
         assert!(take_long_cigar(&block(&[(4, 10), (3, 10)], 10), &mut attrs).is_err());
+    }
+
+    #[test]
+    fn write_refuses_cigar_op_9_unless_removed() {
+        // 1M2B1M: op 9 is not a CigarOperator htsjdk can encode.
+        let mut b = block(&[(0, 1), (9, 2), (0, 1)], 2);
+        b[14..16].copy_from_slice(&0x4u16.to_le_bytes());
+        b.extend_from_slice(&[0x11, 30, 30]); // SEQ "AA", QUAL
+        let rec = bam::RecordRef::new(&b).unwrap();
+        let data_start = crate::input::data_offset(&b).unwrap();
+        let editor = |remove_duplicates| Editor {
+            edits: RecordEdits {
+                remove_duplicates,
+                ..RecordEdits::default()
+            },
+            chained: None,
+            reference_lengths: &[],
+        };
+        let mut out = Vec::new();
+        let e = editor(false)
+            .write(&b, data_start, &rec, rec.flags(), false, &mut out)
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("Unrecognized CigarOperator: 9"),
+            "{e}"
+        );
+        assert!(out.is_empty());
+        assert!(!editor(true)
+            .write(&b, data_start, &rec, rec.flags(), true, &mut out)
+            .unwrap());
+    }
+
+    #[test]
+    fn write_ignores_junk_cg_on_ordinary_cigar_but_refuses_it_on_sentinel() {
+        // htsjdk decodes CG only for a sentinel CIGAR (BAMRecord.java:278-279): on 2M the tag
+        // is an ordinary attribute, whatever its codes.
+        let junk = cg(&[(9, 1), (0, 1)], true);
+        let write = |ops: &[(u32, u32)]| {
+            let mut b = block(ops, 2);
+            b.extend_from_slice(&[0x11, 30, 30]); // SEQ "AA", QUAL
+            let data_start = crate::input::data_offset(&b).unwrap();
+            b.extend_from_slice(&junk);
+            let rec = bam::RecordRef::new(&b).unwrap();
+            let editor = Editor {
+                edits: RecordEdits::default(),
+                chained: None,
+                reference_lengths: &[],
+            };
+            let mut out = Vec::new();
+            editor.write(&b, data_start, &rec, rec.flags(), false, &mut out)
+        };
+        assert!(write(&[(0, 2)]).unwrap());
+        // A sentinel CIGAR does decode CG: op 9 fails, with the same message.
+        let e = write(&[(4, 2), (3, 1)]).unwrap_err();
+        assert!(
+            e.to_string().contains("Unrecognized CigarOperator: 9"),
+            "{e}"
+        );
     }
 
     // ---- Chunked (parallel) pass 2 against the sequential loop ----

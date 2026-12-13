@@ -246,8 +246,8 @@ clear error; none changes a record or metric that rgatk writes.
   header (test `bam_bytes_do_not_depend_on_thread_option`).
 - **CRAM encode refusals:** rgatk stops with an error naming the read (and suggests BAM output)
   for a placed read with SEQ `*` and a read-consuming CIGAR, a CIGAR over 65,535 operations, a
-  CIGAR/SEQ length mismatch, or a read past its contig's end; GATK writes the first two. None occurs
-  in the real-data inputs.
+  CIGAR/SEQ length mismatch, or a read past its contig's end; GATK writes all but the third. None
+  occurs in the real-data inputs.
 - The CRAM-specific decode/encode differences (read named `*`, htsjdk-written CRAM inputs, `M5` on
   BAM→CRAM output) are listed under "Known differences (CRAM)" below.
 
@@ -350,9 +350,18 @@ copy of the reference, not committed.
 - CRAM output of a read whose CIGAR has more than 65,535 operations (held in a `CG` tag in BAM):
   rgatk stops with an error naming the read and suggests BAM output (GATK writes the long CIGAR;
   a BAM record block, which rgatk hands to noodles, cannot hold it).
-- CRAM output of a placed read whose CIGAR and SEQ lengths differ, or that runs past the end of its
-  reference sequence: rgatk stops with an error naming the read (noodles' writer would panic).
-  Neither is valid SAM.
+- CRAM output of a placed read whose CIGAR and SEQ lengths differ: rgatk stops with an error naming
+  the read (noodles' writer would panic). It is not valid SAM.
+- CRAM output of a read that runs past the end of its reference sequence: rgatk stops with an error
+  naming the read and suggests BAM output (noodles' writer would panic; GATK writes it, golden
+  `past_end.cram_out`). CRAM input of such reads is read as htsjdk reads it, the missing reference
+  bases as `N` (vendored noodles-cram, `vendor/noodles-cram/RGATK-PATCHES.md`).
+- CRAM input, multi-reference slice, read starting past its contig's end (K9): GATK fails with
+  `Requested start … is beyond the sequence length` (`Slice.java:493-505` →
+  `CRAMReferenceRegion.java:166-170`); rgatk (vendored noodles-cram) decodes it with `N` bases and
+  exits 0. No corpus file and no known writer produces it.
+- CRAM input with an all-zero slice MD5 (K10, pre-existing): noodles skips the MD5 check, htsjdk
+  always checks it (`Slice.java:678-692`); with a wrong reference GATK fails and rgatk does not.
 - `CREATE_INDEX` with CRAM output: rgatk writes a CRAM index, `<out>.cram.crai`; GATK writes a BAI
   over the CRAM named `<out>.cram.bai` (`SAMFileWriterFactory.java:650-660`), which only htsjdk
   reads. samtools and noodles need the `.crai` (golden `basic.index_cram`).

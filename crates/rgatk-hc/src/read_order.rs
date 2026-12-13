@@ -155,7 +155,7 @@ pub fn adaptor_boundary(r: &HcRead) -> Option<i32> {
     if !has_well_defined_fragment_size(r) {
         None
     } else if is_reverse(r) {
-        Some(mate_start(r) - 1)
+        Some(mate_start(r).wrapping_sub(1))
     } else {
         Some(read_start(r).wrapping_add(r.template_len.wrapping_abs()))
     }

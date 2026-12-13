@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 
 use noodles::core::Position;
 use noodles::csi::BinningIndex;
-use noodles::sam::alignment::io::Write as _;
 use noodles::sam::alignment::record_buf::data::field::Value as ValueBuf;
 use noodles::sam::alignment::record_buf::Data;
 use noodles::{bam, bgzf, cram, csi, fasta, sam};
+use rgatk_common::cram21::CramInput;
 use rgatk_common::reference::Reference;
 
 use crate::{HcError, Interval};
@@ -114,7 +114,11 @@ pub fn iupac_transform(read: &mut HcRead) -> Result<(), HcError> {
 
 enum Format {
     Bam,
-    Cram,
+    /// CRAM of version `major.minor` (2.1 is read through `rgatk_common::cram21`).
+    Cram {
+        major: u8,
+        minor: u8,
+    },
 }
 
 enum Source {
@@ -123,7 +127,7 @@ enum Source {
         index: Box<dyn BinningIndex + Send>,
     },
     Cram {
-        reader: cram::io::Reader<BufReader<File>>,
+        reader: cram::io::Reader<BufReader<CramInput<File>>>,
         index: cram::crai::Index,
         repository: fasta::Repository,
         /// The contig of the last query: the repository is cleared when it changes.
@@ -214,7 +218,7 @@ impl ReadSource {
                 .map(|f| BufReader::with_capacity(1 << 16, f))
                 .map_err(io_err)
         };
-        let is_cram = matches!(format, Format::Cram);
+        let is_cram = matches!(format, Format::Cram { .. });
         let (header, source) = match format {
             Format::Bam => {
                 let mut reader = bam::io::Reader::new(file()?);
@@ -231,8 +235,11 @@ impl ReadSource {
                 };
                 (header, Source::Bam { reader, index })
             }
-            Format::Cram => {
-                let mut reader = cram::io::Reader::new(file()?);
+            Format::Cram { major, minor } => {
+                let input = File::open(input)
+                    .and_then(|f| CramInput::open(f, major, minor))
+                    .map_err(io_err)?;
+                let mut reader = cram::io::Reader::new(BufReader::with_capacity(1 << 16, input));
                 let header = reader.read_header().map_err(io_err)?;
                 let index = cram::crai::fs::read(&index_path).map_err(index_err)?;
                 let repository = reference.new_repository()?;
@@ -351,10 +358,7 @@ impl ReadSource {
                     }
                     let chunks = csi::binning_index::merge_chunks(&chunks);
                     Inner::Bam {
-                        reader: bam::io::Reader::from(csi::io::Query::new(
-                            reader.get_mut(),
-                            chunks,
-                        )),
+                        reader: csi::io::Query::new(reader.get_mut(), chunks),
                     }
                 }
                 Source::Cram {
@@ -384,7 +388,7 @@ impl ReadSource {
                 index: 0,
             },
             inner,
-            record: bam::Record::default(),
+            block: Vec::new(),
             done: false,
         })
     }
@@ -412,7 +416,7 @@ fn find_index(input: &Path, format: &Format) -> Option<PathBuf> {
                 }
                 sibling(format!("{name}.bai")).or_else(|| sibling(format!("{name}.csi")))
             }
-            Format::Cram => {
+            Format::Cram { .. } => {
                 if let Some(stem) = name.strip_suffix(".cram") {
                     if let Some(p) = sibling(format!("{stem}.crai")) {
                         return Some(p);
@@ -428,17 +432,34 @@ fn find_index(input: &Path, format: &Format) -> Option<PathBuf> {
     })
 }
 
-/// BAM (BGZF whose data starts `BAM\1`) or CRAM (`CRAM` magic), by content.
+/// BAM (BGZF whose data starts `BAM\1`) or CRAM (`CRAM` magic), by content. A CRAM of a version
+/// htsjdk does not read fails here, before any index is looked for: htsjdk reads the CRAM header
+/// first (`CramIO.readCramHeader`, CramIO.java:131-132).
 fn detect_format(input: &Path) -> Result<Format, HcError> {
     let io_err = |source| HcError::Io {
         path: input.to_path_buf(),
         source,
     };
-    let mut magic = [0u8; 4];
+    let mut magic = [0u8; 6];
     let mut file = File::open(input).map_err(io_err)?;
     let n = read_up_to(&mut file, &mut magic).map_err(io_err)?;
-    if n == 4 && &magic == b"CRAM" {
-        return Ok(Format::Cram);
+    if n >= 4 && &magic[..4] == b"CRAM" {
+        let reads_err = |message| HcError::Reads {
+            path: input.to_path_buf(),
+            message,
+        };
+        if n < 6 {
+            // htsjdk reads the missing version bytes as -1.
+            let byte = |i: usize| if i < n { i32::from(magic[i]) } else { -1 };
+            return Err(reads_err(format!(
+                "CRAM version {}.{} is not supported",
+                byte(4),
+                byte(5)
+            )));
+        }
+        let (major, minor) = (magic[4], magic[5]);
+        rgatk_common::cram21::check_cram_version(major, minor).map_err(reads_err)?;
+        return Ok(Format::Cram { major, minor });
     }
     if n >= 2 && magic[..2] == [0x1f, 0x8b] {
         let mut bgzf = bgzf::io::Reader::new(File::open(input).map_err(io_err)?);
@@ -548,13 +569,15 @@ fn optimize_intervals(mut input: Vec<QueryInterval>) -> Vec<QueryInterval> {
 }
 
 /// The fields of a record that htsjdk's query filter looks at.
+#[derive(Debug)]
 struct RecordPlace {
     /// `getReferenceIndex`: -1 for none.
     reference_index: i32,
     /// `getAlignmentStart`: 0 for none.
     start: i32,
     unmapped: bool,
-    /// Reference length of the CIGAR.
+    /// Reference length of the CIGAR; 0 for a read with the unmapped flag, whose CIGAR is not
+    /// decoded.
     reference_length: i32,
 }
 
@@ -661,14 +684,14 @@ fn cram_container_offsets(
 enum Inner<'a> {
     Empty,
     Bam {
-        reader: bam::io::Reader<csi::io::Query<'a, bgzf::io::Reader<BufReader<File>>>>,
+        reader: csi::io::Query<'a, bgzf::io::Reader<BufReader<File>>>,
     },
     Cram {
-        reader: &'a mut cram::io::Reader<BufReader<File>>,
+        reader: &'a mut cram::io::Reader<BufReader<CramInput<File>>>,
         offsets: std::vec::IntoIter<u64>,
         repository: fasta::Repository,
-        /// The current container's records, BAM-encoded.
-        records: VecDeque<bam::Record>,
+        /// The current container's records, BAM-encoded (record blocks without `block_size`).
+        records: VecDeque<Vec<u8>>,
     },
 }
 
@@ -677,7 +700,8 @@ struct Query<'a> {
     header: &'a sam::Header,
     filter: IntervalFilter,
     inner: Inner<'a>,
-    record: bam::Record,
+    /// The current record: a BAM record block without its `block_size`.
+    block: Vec<u8>,
     done: bool,
 }
 
@@ -689,12 +713,12 @@ impl Query<'_> {
         }
     }
 
-    /// The next record in file order (BAM-encoded) into `self.record`; false at the end.
+    /// The next record in file order (a BAM record block) into `self.block`; false at the end.
     fn next_record(&mut self) -> Result<bool, HcError> {
         match &mut self.inner {
             Inner::Empty => Ok(false),
-            Inner::Bam { reader } => match reader.read_record(&mut self.record) {
-                Ok(n) => Ok(n != 0),
+            Inner::Bam { reader } => match read_block(reader, &mut self.block) {
+                Ok(more) => Ok(more),
                 Err(e) => Err(self.reads_err(e.to_string())),
             },
             Inner::Cram {
@@ -704,7 +728,7 @@ impl Query<'_> {
                 records,
             } => loop {
                 if let Some(r) = records.pop_front() {
-                    self.record = r;
+                    self.block = r;
                     return Ok(true);
                 }
                 let Some(offset) = offsets.next() else {
@@ -735,11 +759,11 @@ impl Query<'_> {
 /// does on CRAM decode, and its CIGAR path keeps htsjdk's CIGAR for `SEQ *` records); the
 /// remaining htsjdk decode differences are applied in `hc_read`.
 fn read_cram_container(
-    reader: &mut cram::io::Reader<BufReader<File>>,
+    reader: &mut cram::io::Reader<BufReader<CramInput<File>>>,
     offset: u64,
     header: &sam::Header,
     repository: &fasta::Repository,
-) -> io::Result<VecDeque<bam::Record>> {
+) -> io::Result<VecDeque<Vec<u8>>> {
     reader.seek(SeekFrom::Start(offset))?;
     let mut container = cram::io::reader::Container::default();
     if reader.read_container(&mut container)? == 0 {
@@ -758,42 +782,144 @@ fn read_cram_container(
             &external,
         )?;
         for record in records.iter() {
-            writer.write_alignment_record(header, &record)?;
+            rgatk_common::cram_record::write_as_bam(&mut writer, header, &record)?;
         }
     }
     let bytes = writer.into_inner();
-    let mut reader = bam::io::Reader::from(&bytes[..]);
+    let mut src = &bytes[..];
     let mut out = VecDeque::new();
     loop {
-        let mut record = bam::Record::default();
-        if reader.read_record(&mut record)? == 0 {
+        let mut block = Vec::new();
+        if !read_block(&mut src, &mut block)? {
             break;
         }
-        out.push_back(record);
+        out.push_back(block);
     }
     Ok(out)
 }
 
-fn record_place(record: &bam::Record) -> io::Result<RecordPlace> {
+/// The smallest BAM record block: the 32 bytes of fixed fields.
+const MIN_BLOCK_SIZE: usize = 32;
+
+/// One BAM record into `block`, without its `block_size`: a u32 LE `block_size`, then that many
+/// bytes. False at a clean end of input (no byte of a `block_size`). The block is checked to hold
+/// the fields its lengths give (name, CIGAR, SEQ, QUAL), as noodles' BAM reader checks it, so
+/// `bam::RecordRef` can read them.
+fn read_block(reader: &mut impl Read, block: &mut Vec<u8>) -> io::Result<bool> {
+    let mut size = [0u8; 4];
+    match read_up_to(reader, &mut size)? {
+        0 => return Ok(false),
+        4 => {}
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            ))
+        }
+    }
+    let n = u32::from_le_bytes(size) as usize;
+    if n < MIN_BLOCK_SIZE {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    block.resize(n, 0);
+    reader.read_exact(block)?;
+    let name_len = usize::from(block[8]);
+    let cigar_ops = usize::from(u16::from_le_bytes([block[12], block[13]]));
+    let bases = u32::from_le_bytes([block[16], block[17], block[18], block[19]]) as usize;
+    if n < MIN_BLOCK_SIZE + name_len + 4 * cigar_ops + bases.div_ceil(2) + bases {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    Ok(true)
+}
+
+/// A view of a block `read_block` read.
+fn record_ref(block: &[u8]) -> io::Result<bam::RecordRef<'_>> {
+    bam::RecordRef::new(block).ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+}
+
+/// The i32 LE at `offset` of a record block.
+fn block_i32(block: &[u8], offset: usize) -> i32 {
+    i32::from_le_bytes([
+        block[offset],
+        block[offset + 1],
+        block[offset + 2],
+        block[offset + 3],
+    ])
+}
+
+/// htsjdk `CigarOperator.binaryToEnum` (CigarOperator.java:122-144): BAM op codes 0..=8 are
+/// `M I D N S H P = X`; any other code is an `IllegalArgumentException`.
+fn cigar_op(code: u32) -> Option<CigarOp> {
+    Some(match code {
+        0 => CigarOp::Match,
+        1 => CigarOp::Insertion,
+        2 => CigarOp::Deletion,
+        3 => CigarOp::Skip,
+        4 => CigarOp::SoftClip,
+        5 => CigarOp::HardClip,
+        6 => CigarOp::Pad,
+        7 => CigarOp::SequenceMatch,
+        8 => CigarOp::SequenceMismatch,
+        _ => return None,
+    })
+}
+
+/// Raw BAM CIGAR words as htsjdk's `BinaryCigarCodec.decode` reads them
+/// (BinaryCigarCodec.java:59-88: `op = w & 0xf`, `len = w >>> 4`), each op by
+/// [`cigar_op`]; `Err(code)` for the first code above 8.
+fn decode_cigar(raw: &[u8]) -> Result<Vec<(CigarOp, u32)>, u32> {
+    let mut ops = Vec::with_capacity(raw.len() / 4);
+    for w in raw.as_chunks::<4>().0 {
+        let w = u32::from_le_bytes(*w);
+        ops.push((cigar_op(w & 0xf).ok_or(w & 0xf)?, w >> 4));
+    }
+    Ok(ops)
+}
+
+/// The reference length of raw BAM CIGAR words (htsjdk `Cigar.getReferenceLength` of
+/// [`decode_cigar`]'s ops, without building them); `Err(code)` as there.
+fn cigar_reference_length(raw: &[u8]) -> Result<i32, u32> {
+    let mut length = 0i32;
+    for w in raw.as_chunks::<4>().0 {
+        let w = u32::from_le_bytes(*w);
+        if cigar_op(w & 0xf).ok_or(w & 0xf)?.consumes_reference() {
+            length += (w >> 4) as i32;
+        }
+    }
+    Ok(length)
+}
+
+/// htsjdk's message for a CIGAR op code above 8 (CigarOperator.java:143).
+fn unrecognized_cigar_op(code: u32) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Unrecognized CigarOperator: {code}"),
+    )
+}
+
+/// The place of a record block as htsjdk's query filter reads it from a `BAMRecord`.
+/// `getAlignmentStart` is raw POS + 1 (BAMRecordCodec.java:271), 0 for raw -1. `getAlignmentEnd`
+/// (SAMRecord.java:610-619) returns 0 for a read with the unmapped flag without decoding its
+/// CIGAR (a `BAMRecord` decodes it lazily, BAMRecord.java:270-288), so such a read's CIGAR is not
+/// read here (reference length 0; `compare_interval_to_record` does not use it); any other read's
+/// CIGAR is decoded, and an op code above 8 fails as htsjdk's does.
+fn record_place(block: &[u8]) -> io::Result<RecordPlace> {
+    let record = record_ref(block)?;
     let reference_index = match record.reference_sequence_id().transpose()? {
         Some(id) => id as i32,
         None => -1,
     };
-    let start = match record.alignment_start().transpose()? {
-        Some(p) => usize::from(p) as i32,
-        None => 0,
+    let start = block_i32(block, 4).wrapping_add(1);
+    let unmapped = record.flags().is_unmapped();
+    let reference_length = if unmapped {
+        0
+    } else {
+        cigar_reference_length(record.cigar().as_ref()).map_err(unrecognized_cigar_op)?
     };
-    let mut reference_length = 0i32;
-    for op in record.cigar().iter() {
-        let op = op?;
-        if op.kind().consumes_reference() {
-            reference_length += op.len() as i32;
-        }
-    }
     Ok(RecordPlace {
         reference_index,
         start,
-        unmapped: record.flags().is_unmapped(),
+        unmapped,
         reference_length,
     })
 }
@@ -801,14 +927,15 @@ fn record_place(record: &bam::Record) -> io::Result<RecordPlace> {
 /// htsjdk's `SAMRecord` of a BAM record (BAMRecord.java) or of a CRAM record (`cram`: the
 /// noodles BAM encoding of it, then CRAMCompressionRecord.java's decode rules that noodles does
 /// not share, as in rgatk-markdup `cram_decode::apply_htsjdk_decoding`).
-fn hc_read(record: &bam::Record, place: &RecordPlace, cram: bool) -> io::Result<HcRead> {
+fn hc_read(block: &[u8], place: &RecordPlace, cram: bool) -> io::Result<HcRead> {
+    let record = record_ref(block)?;
     let mut flags = u16::from(record.flags());
     let mut mapq = record.mapping_quality().map_or(255, u8::from);
     let mut mate_contig = record.mate_reference_sequence_id().transpose()?;
-    let mut mate_start = record
-        .mate_alignment_start()
-        .transpose()?
-        .map(|p| usize::from(p) as i32);
+    // BAMRecordCodec.java:279 and BAMRecord.java:118: `mateAlignmentStart` is raw PNEXT + 1,
+    // whatever its value (htsjdk's 0, raw -1, is none).
+    let raw_pnext = block_i32(block, 24);
+    let mut mate_start = (raw_pnext != -1).then(|| raw_pnext.wrapping_add(1));
     let raw_quals = record.quality_scores();
     let raw_quals = raw_quals.as_ref();
     let quals = if cram {
@@ -840,11 +967,22 @@ fn hc_read(record: &bam::Record, place: &RecordPlace, cram: bool) -> io::Result<
     } else {
         raw_quals.to_vec()
     };
-    let mut cigar = Vec::new();
-    for op in record.cigar().iter() {
-        let op = op?;
-        cigar.push((op.kind(), op.len() as u32));
-    }
+    // A read with the unmapped flag whose CIGAR does not decode: htsjdk never decodes it on
+    // HaplotypeCaller's path (its place needs no CIGAR, and the read filters reject the read
+    // before any filter reads the CIGAR), so it is kept with no CIGAR.
+    let (cigar, reference_length) = match decode_cigar(record.cigar().as_ref()) {
+        Ok(cigar) if place.unmapped => {
+            let length = cigar
+                .iter()
+                .filter(|(op, _)| op.consumes_reference())
+                .map(|&(_, n)| n as i32)
+                .sum();
+            (cigar, length)
+        }
+        Ok(cigar) => (cigar, place.reference_length),
+        Err(_) if place.unmapped => (Vec::new(), 0),
+        Err(code) => return Err(unrecognized_cigar_op(code)),
+    };
     let mut data = Data::default();
     for field in record.data().iter() {
         let (tag, value) = field?;
@@ -857,7 +995,7 @@ fn hc_read(record: &bam::Record, place: &RecordPlace, cram: bool) -> io::Result<
         flags,
         contig: place.reference_index as usize,
         start: place.start,
-        end: place.start + place.reference_length - 1,
+        end: place.start + reference_length - 1,
         cigar,
         bases: record.sequence().iter().collect(),
         quals,
@@ -882,7 +1020,7 @@ impl Iterator for Query<'_> {
                 Ok(false) => break None,
                 Err(e) => break Some(Err(e)),
             }
-            let place = match record_place(&self.record) {
+            let place = match record_place(&self.block) {
                 Ok(p) => p,
                 Err(e) => break Some(Err(self.reads_err(e.to_string()))),
             };
@@ -891,7 +1029,7 @@ impl Iterator for Query<'_> {
                 FilterState::Stop => break None,
                 FilterState::Matches => {
                     break Some(
-                        hc_read(&self.record, &place, self.is_cram())
+                        hc_read(&self.block, &place, self.is_cram())
                             .map_err(|e| self.reads_err(e.to_string())),
                     )
                 }
@@ -942,8 +1080,9 @@ mod tests {
         }
     }
 
-    /// A BAM record with `flags`, `quals` (raw), mate on contig 0 at 500.
-    fn bam_record(flags: u16, quals: &[u8]) -> bam::Record {
+    /// A BAM record block (no `block_size`) with `flags`, `quals` (raw), mate on contig 0 at 500.
+    fn bam_record(flags: u16, quals: &[u8]) -> Vec<u8> {
+        use noodles::sam::alignment::io::Write as _;
         use noodles::sam::alignment::record::cigar::Op;
         use noodles::sam::alignment::record::{Flags, MappingQuality};
         use noodles::sam::alignment::RecordBuf;
@@ -967,16 +1106,137 @@ mod tests {
         // noodles will not write 0xFF scores: patch them in after block_size, the 32 fixed
         // bytes, the name "r\0", one CIGAR op and one byte of packed bases.
         bytes[43..43 + quals.len()].copy_from_slice(quals);
-        let mut out = bam::Record::default();
-        bam::io::Reader::from(&bytes[..])
-            .read_record(&mut out)
-            .unwrap();
-        out
+        let mut block = Vec::new();
+        assert!(read_block(&mut &bytes[..], &mut block).unwrap());
+        block
+    }
+
+    /// A record block on contig 0 at POS 1 (raw 0), named `r`, with `flags`, RNEXT `rnext`, raw
+    /// PNEXT `raw_pnext`, the CIGAR words `ops` as `(code, len)`, and SEQ `A`s and QUAL 30s as
+    /// long as the read length the codes 0..=8 give.
+    fn block_with(flags: u16, rnext: i32, raw_pnext: i32, ops: &[(u32, u32)]) -> Vec<u8> {
+        let read_len: u32 = ops
+            .iter()
+            .filter(|(code, _)| matches!(code, 0 | 1 | 4 | 7 | 8))
+            .map(|&(_, n)| n)
+            .sum();
+        let mut b = Vec::new();
+        b.extend(0i32.to_le_bytes()); // refID
+        b.extend(0i32.to_le_bytes()); // POS
+        b.push(2); // l_read_name
+        b.push(60); // MAPQ
+        b.extend(4680u16.to_le_bytes()); // bin
+        b.extend((ops.len() as u16).to_le_bytes());
+        b.extend(flags.to_le_bytes());
+        b.extend(read_len.to_le_bytes());
+        b.extend(rnext.to_le_bytes());
+        b.extend(raw_pnext.to_le_bytes());
+        b.extend(0i32.to_le_bytes()); // TLEN
+        b.extend(b"r\0");
+        for &(code, len) in ops {
+            b.extend(((len << 4) | code).to_le_bytes());
+        }
+        b.extend(std::iter::repeat_n(0x11, read_len.div_ceil(2) as usize)); // A
+        b.extend(std::iter::repeat_n(30, read_len as usize));
+        b
     }
 
     fn decoded(flags: u16, quals: &[u8], cram: bool) -> HcRead {
-        let r = bam_record(flags, quals);
-        hc_read(&r, &record_place(&r).unwrap(), cram).unwrap()
+        let b = bam_record(flags, quals);
+        hc_read(&b, &record_place(&b).unwrap(), cram).unwrap()
+    }
+
+    #[test]
+    fn decode_cigar_follows_htsjdk_binary_to_enum() {
+        let words: Vec<u8> = (0u32..=8)
+            .flat_map(|op| ((3 << 4) | op).to_le_bytes())
+            .collect();
+        let ops = decode_cigar(&words).unwrap();
+        assert_eq!(
+            ops.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            [
+                CigarOp::Match,
+                CigarOp::Insertion,
+                CigarOp::Deletion,
+                CigarOp::Skip,
+                CigarOp::SoftClip,
+                CigarOp::HardClip,
+                CigarOp::Pad,
+                CigarOp::SequenceMatch,
+                CigarOp::SequenceMismatch
+            ]
+        );
+        assert!(ops.iter().all(|&(_, n)| n == 3));
+        assert_eq!(decode_cigar(&((2u32 << 4) | 9).to_le_bytes()), Err(9));
+        assert_eq!(decode_cigar(&((2u32 << 4) | 15).to_le_bytes()), Err(15));
+    }
+
+    #[test]
+    fn pnext_below_minus_one_is_htsjdk_mate_start() {
+        // mpileup-SCR.bam: RNEXT *, PNEXT -155264056 (raw -155264057)
+        let b = block_with(99, -1, -155_264_057, &[(0, 5)]);
+        let r = hc_read(&b, &record_place(&b).unwrap(), false).unwrap();
+        assert_eq!((r.mate_contig, r.mate_start), (None, Some(-155_264_056)));
+        let b = block_with(99, 0, -1, &[(0, 5)]);
+        assert_eq!(
+            hc_read(&b, &record_place(&b).unwrap(), false)
+                .unwrap()
+                .mate_start,
+            None
+        );
+    }
+
+    #[test]
+    fn op_9_is_ignored_on_unmapped_reads_and_fatal_on_mapped_ones() {
+        let ops = [(0, 1), (9, 2), (0, 1)]; // 1M2B1M (view.003.expected.sam p005)
+        let b = block_with(0x4, 0, 24, &ops);
+        let p = record_place(&b).unwrap();
+        assert_eq!(p.reference_length, 0);
+        assert!(hc_read(&b, &p, false).unwrap().cigar.is_empty());
+        let e = record_place(&block_with(0, 0, 24, &ops)).unwrap_err();
+        assert_eq!(e.to_string(), "Unrecognized CigarOperator: 9");
+    }
+
+    #[test]
+    fn unmapped_read_keeps_its_decodable_cigar_and_end() {
+        // An unmapped read's CIGAR is not needed for its place, but `HcRead` keeps it, as before.
+        let b = block_with(0x4, 0, 24, &[(0, 3), (2, 2), (0, 1)]);
+        let r = hc_read(&b, &record_place(&b).unwrap(), false).unwrap();
+        assert_eq!(
+            r.cigar,
+            [
+                (CigarOp::Match, 3),
+                (CigarOp::Deletion, 2),
+                (CigarOp::Match, 1)
+            ]
+        );
+        assert_eq!((r.start, r.end), (1, 6));
+    }
+
+    #[test]
+    fn read_block_splits_on_block_size() {
+        let a = block_with(0, -1, -1, &[(0, 3)]);
+        let b = block_with(0x4, -1, -1, &[]);
+        let mut bytes = Vec::new();
+        for blk in [&a, &b] {
+            bytes.extend((blk.len() as u32).to_le_bytes());
+            bytes.extend(blk.iter());
+        }
+        let mut src = &bytes[..];
+        let mut block = Vec::new();
+        assert!(read_block(&mut src, &mut block).unwrap());
+        assert_eq!(block, a);
+        assert!(read_block(&mut src, &mut block).unwrap());
+        assert_eq!(block, b);
+        assert!(!read_block(&mut src, &mut block).unwrap());
+        // A truncated record, a block_size cut short and a block too small for its fields fail.
+        assert!(read_block(&mut &bytes[..bytes.len() - 1], &mut block).is_ok());
+        let mut src = &bytes[a.len() + 4..bytes.len() - 1];
+        assert!(read_block(&mut src, &mut block).is_err());
+        assert!(read_block(&mut &[1u8, 0][..], &mut block).is_err());
+        let mut short = (a.len() as u32 - 1).to_le_bytes().to_vec();
+        short.extend(&a[..a.len() - 1]);
+        assert!(read_block(&mut &short[..], &mut block).is_err());
     }
 
     #[test]
