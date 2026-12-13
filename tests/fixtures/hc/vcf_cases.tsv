@@ -2,7 +2,8 @@
 # tests/golden/hc/vcf/<case>.{exit,vcf}; crates/rgatk-hc/tests/vcf_golden.rs checks rgatk.
 # case	fixture	ref	input	ploidy	expect	args
 # Columns as in cases.tsv. input: bam (inputs/<fixture>.bam + .bai), cram (inputs/<fixture>.cram
-#   + .crai, CRAM 3.0, multi_seq_per_slice=1), both in tests/golden/hc/inputs/.
+#   + .crai, CRAM 3.0, multi_seq_per_slice=1), bam-raw (inputs/<fixture>.raw.bam + .bai, built by
+#   scripts/oracle/sam-raw-pnext-bam.py: a PNEXT below 0 stored raw), all in tests/golden/hc/inputs/.
 # expect: ok, or fail:<text> (GATK exits non-zero; rgatk returns an error containing <text> and
 #   leaves no output file; GATK's own message is in vcf/<case>.error).
 # args: `-`, or -L tokens (files relative to the repository root) and `-AX QualByDepth`.
@@ -64,3 +65,20 @@ pairs_rev.p2	pairs_rev	ref_asm.fa	bam	2	ok	-
 synthetic_extra.p2	synthetic_extra	ref.fa	bam	2	ok	-
 synthetic_chr2.p2	synthetic_chr2	ref.fa	bam	2	ok	-
 synthetic_chr2.cram	synthetic_chr2	ref.fa	cram	2	ok	-
+as_tag.p2	as_tag	ref.fa	bam	2	ok	-
+cigar_b.p2	cigar_b	ref.fa	bam	2	ok	-
+cigar_b_mapped.fail	cigar_b_mapped	ref.fa	bam	2	fail:Unrecognized CigarOperator: 9	-
+mate_neg.p2	mate_neg	ref.fa	bam-raw	2	ok	-
+# Reads past their contig's end (hts-corpus B4): past_end is synthetic.sam plus 12 reads that run
+# past chr2's end (LN 1500); htsjdk reads the missing reference bases as N. zero_span (B6) is
+# synthetic.sam's chr1 reads plus 5 chr2 reads with a zero-length CIGAR, which samtools writes
+# (kind cram30, one contig per slice) as a chr2 container and slice of span 0.
+past_end.p2	past_end	ref.fa	bam	2	ok	-
+past_end.cram	past_end	ref.fa	cram	2	ok	-
+zero_span.p2	zero_span	ref.fa	bam	2	ok	-
+zero_span.cram30	zero_span	ref.fa	cram30	2	ok	-
+# Lower-case H tag values in a CRAM (hts-corpus B5): hex_lower is synthetic.sam with XH:H:dead00beef on s00001-s00010, XU:H:CAFE on s00011-s00020, XM:H:Ab0F on s00021. htsjdk reads H as hex in either case.
+hex_lower.cram	hex_lower	ref.fa	cram	2	ok	-
+# CRAM 2.1 input (hts-corpus B3): the synthetic fixture as CRAM 2.1, read whole and with -L on both contigs (the chr2 interval seeks to a mid-file container from the .crai).
+synthetic.cram21	synthetic	ref.fa	cram21	2	ok	-
+synthetic.cram21.L	synthetic	ref.fa	cram21	2	ok	-L chr1:600-1300 -L chr2:200-1000

@@ -166,6 +166,39 @@ const GVCF_INFO_LINES: &[&str] = &[
 /// The `#CHROM` line's fixed columns.
 const CHROM_PREFIX: &str = "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t";
 
+/// htsjdk's `##contig` line for a sequence record: `ID`, `length`, then `assembly` when the
+/// record has one (`VCFContigHeaderLine(SAMSequenceRecord, String)`,
+/// `VCFContigHeaderLine.java:64-71`; `VCFHeaderLine.toStringEncoding`, `VCFHeaderLine.java:148-175`).
+/// A value holding `,` or a space is wrapped in `"`, with its inner quotes escaped as
+/// `replaceAll("([^\\\\])\"", "$1\\\\\"")` does: matches do not overlap, so a `"` that is the
+/// first character or directly follows a just-matched `"` stays as it is.
+pub fn contig_header_line(name: &str, length: u64, assembly: Option<&str>) -> String {
+    let mut s = format!("##contig=<ID={name},length={length}");
+    if let Some(a) = assembly {
+        s.push_str(",assembly=");
+        if a.contains(',') || a.contains(' ') {
+            s.push('"');
+            let chars: Vec<char> = a.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                if chars[i] != '\\' && chars.get(i + 1) == Some(&'"') {
+                    s.push(chars[i]);
+                    s.push_str("\\\"");
+                    i += 2;
+                } else {
+                    s.push(chars[i]);
+                    i += 1;
+                }
+            }
+            s.push('"');
+        } else {
+            s.push_str(a);
+        }
+    }
+    s.push('>');
+    s
+}
+
 /// A VCF header: the meta lines in output order, the `#CHROM` line, and the contig names (record
 /// contigs are indexes into them) with the sets of declared INFO, FILTER and FORMAT IDs
 /// (htsjdk's `VCFEncoder` rejects an undeclared key).
@@ -254,7 +287,7 @@ impl VcfHeader {
 
     fn finish(mut lines: Vec<String>, dict: &[(String, u64)], sample: &str) -> VcfHeader {
         for (name, len) in dict {
-            lines.push(format!("##contig=<ID={name},length={len}>"));
+            lines.push(contig_header_line(name, *len, None));
         }
         lines.push("##source=HaplotypeCaller".to_owned());
         lines.push(format!("{CHROM_PREFIX}{sample}"));
@@ -275,6 +308,32 @@ impl VcfHeader {
             contigs,
             lines,
         }
+    }
+
+    /// The header with the i-th `##contig` line rewritten as
+    /// `contig_header_line(name_i, len_i, assemblies[i])`: GATK builds the contig lines from the
+    /// reads header's sequence dictionary, so a record's `@SQ AS` becomes `assembly=`
+    /// (`HaplotypeCaller.java:269`, htsjdk `VCFHeader.setSequenceDictionary`,
+    /// `VCFHeader.java:285-298`). A contig past the end of `assemblies` keeps its line.
+    pub fn with_contig_assemblies(mut self, assemblies: &[Option<String>]) -> VcfHeader {
+        let mut i = 0;
+        for line in self.lines.iter_mut() {
+            if !line.starts_with("##contig=") {
+                continue;
+            }
+            if let (Some(Some(assembly)), Some(name)) = (assemblies.get(i), self.contigs.get(i)) {
+                let len = line
+                    .split(",length=")
+                    .nth(1)
+                    .and_then(|r| r.split([',', '>']).next())
+                    .and_then(|n| n.parse::<u64>().ok());
+                if let Some(len) = len {
+                    *line = contig_header_line(name, len, Some(assembly));
+                }
+            }
+            i += 1;
+        }
+        self
     }
 
     /// The header without the INFO line of `id`, as GATK writes it when the annotation that
@@ -1165,6 +1224,17 @@ impl RecordOutput {
             sample,
             &gatk_command_line_header_now("HaplotypeCaller", command_line.unwrap_or("")),
         );
+        use sam::header::record::value::map::reference_sequence::tag::ASSEMBLY_ID;
+        let assemblies: Vec<Option<String>> = reads_header
+            .reference_sequences()
+            .values()
+            .map(|rs| {
+                rs.other_fields()
+                    .get(&ASSEMBLY_ID)
+                    .map(|v| String::from_utf8_lossy(v.as_ref()).into_owned())
+            })
+            .collect();
+        vcf_header = vcf_header.with_contig_assemblies(&assemblies);
         if command_line.is_none() {
             vcf_header = vcf_header.without_tool_lines();
         }
@@ -1214,6 +1284,30 @@ impl RecordOutput {
 mod tests {
     use super::*;
     use crate::variant::{Allele, Genotype};
+
+    #[test]
+    fn contig_line_quotes_like_htsjdk() {
+        assert_eq!(
+            contig_header_line("chr1", 3000, None),
+            "##contig=<ID=chr1,length=3000>"
+        );
+        assert_eq!(
+            contig_header_line("17", 4200, Some("NCBI37")),
+            "##contig=<ID=17,length=4200,assembly=NCBI37>"
+        );
+        assert_eq!(
+            contig_header_line("chr2", 1500, Some("GRCh37 alt, v2")),
+            "##contig=<ID=chr2,length=1500,assembly=\"GRCh37 alt, v2\">"
+        );
+        assert_eq!(
+            contig_header_line("c", 1, Some("a \"b\"")),
+            "##contig=<ID=c,length=1,assembly=\"a \\\"b\\\"\">"
+        );
+        assert_eq!(
+            contig_header_line("c", 1, Some("\"x y")),
+            "##contig=<ID=c,length=1,assembly=\"\"x y\">"
+        );
+    }
 
     /// The writer pipeline's encoder hands the records back to be dropped by the calling thread,
     /// in order, in batches of [`SPENT_BATCH`]; the records of a last, partial batch are dropped

@@ -256,6 +256,6 @@ fn records_match_goldens() {
             kept += 1;
         }
     }
-    assert_eq!(cases, 140);
-    assert_eq!(kept, 395);
+    assert_eq!(cases, 141);
+    assert_eq!(kept, 418);
 }

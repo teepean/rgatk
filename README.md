@@ -281,8 +281,8 @@ Normal mode (VCF output, one sample). The command line wgsextract-cli uses works
       -O out.vcf.gz --tmp-dir tmpdir --sample-ploidy 2 -L regions.bed \
       --native-pair-hmm-threads 4 --native-pair-hmm-use-double-precision true
 
-- **Input**: one coordinate-sorted, indexed BAM or CRAM (`--read-index` when the index is not
-  beside it). **Output**: `-O` ending in `.gz` (also `.gzip`, `.bgz`, `.bgzf`) is BGZF-compressed
+- **Input**: one coordinate-sorted, indexed BAM or CRAM (2.1, 3.0 or 3.1; GATK reads 2.1 and
+  3.0) (`--read-index` when the index is not beside it). **Output**: `-O` ending in `.gz` (also `.gzip`, `.bgz`, `.bgzf`) is BGZF-compressed
   with a `.tbi` (`--create-output-variant-index false`: none), anything else plain VCF without an
   index (GATK writes a Tribble `.idx` there); `.bcf` is refused. The records and the header equal
   GATK's except the `##GATKCommandLine` line (`--add-output-vcf-command-line false` drops it and

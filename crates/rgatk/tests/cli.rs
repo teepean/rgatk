@@ -866,3 +866,21 @@ fn bam_bytes_do_not_depend_on_thread_option() {
         assert!(legacy(extra) == unset, "{extra:?}");
     }
 }
+
+/// A CIGAR operator code above 8 fails as htsjdk's encoder does (GATK exits 3 on the
+/// IllegalArgumentException), whether the read is unmapped (pass 2 only) or mapped (pass 1).
+#[test]
+fn markdup_cigar_op_9_exits_1() {
+    for name in ["cigar_b.bam", "cigar_b_mapped.bam"] {
+        let p = paths();
+        let input = golden("inputs").join(name);
+        let o = rgatk(&wgsextract_args(s(&input), &p, &[]));
+        assert_eq!(o.status.code(), Some(1), "{name}: {}", stderr(&o));
+        assert!(
+            stderr(&o).contains("Unrecognized CigarOperator: 9"),
+            "{name}: {}",
+            stderr(&o)
+        );
+        assert_no_outputs(&p);
+    }
+}

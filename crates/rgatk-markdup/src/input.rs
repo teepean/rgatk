@@ -483,24 +483,7 @@ fn peek_container_reference(reader: &mut impl BufRead) -> Option<i32> {
     itf8(buf.get(4..)?).map(|(v, _)| v)
 }
 
-/// An `itf8` integer (CRAM spec 3.1, section 2.3) from the start of `src`, and its length in
-/// bytes.
-pub(crate) fn itf8(src: &[u8]) -> Option<(i32, usize)> {
-    let first = *src.first()?;
-    let b0 = u32::from(first);
-    let byte = |i: usize| src.get(i).map(|&b| u32::from(b));
-    let len = (first.leading_ones() as usize + 1).min(5);
-    let v = match first.leading_ones() {
-        0 => b0,
-        1 => (b0 & 0x3f) << 8 | byte(1)?,
-        2 => (b0 & 0x1f) << 16 | byte(1)? << 8 | byte(2)?,
-        3 => (b0 & 0x0f) << 24 | byte(1)? << 16 | byte(2)? << 8 | byte(3)?,
-        _ => {
-            (b0 & 0x0f) << 28 | byte(1)? << 20 | byte(2)? << 12 | byte(3)? << 4 | (byte(4)? & 0x0f)
-        }
-    };
-    Some((v as i32, len))
-}
+pub(crate) use rgatk_common::cram_bytes::itf8;
 
 /// Largest record block accepted (256 MiB): bounds the allocation for a corrupt `block_size`.
 const MAX_BLOCK_SIZE: usize = 256 << 20;

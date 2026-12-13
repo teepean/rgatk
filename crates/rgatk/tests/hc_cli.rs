@@ -537,6 +537,31 @@ fn runtime_errors_exit_one_without_output() {
     assert!(names_in(dir.path()).is_empty());
 }
 
+/// A CRAM of a version htsjdk does not read (2.0) fails as GATK fails (`CramIO.java:131-132`;
+/// GATK exits 3, rgatk 1), before any index is looked for, and leaves no output.
+#[test]
+fn cram_2_0_is_refused_like_gatk() {
+    let inputs = tempfile::tempdir().unwrap();
+    let input = inputs.path().join("v20.cram");
+    let mut bytes = b"CRAM\x02\x00".to_vec();
+    bytes.extend_from_slice(&[0u8; 20]);
+    std::fs::write(&input, bytes).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.vcf");
+    let o = rgatk_hc(
+        dir.path(),
+        &strs(&["-R", &s(&reference()), "-I", &s(&input), "-O", &s(&out)]),
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("CRAM version 2.0 is not supported"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!out.exists());
+    assert!(names_in(dir.path()).is_empty());
+}
+
 #[test]
 fn help_and_version() {
     let bins = tempfile::tempdir().unwrap();

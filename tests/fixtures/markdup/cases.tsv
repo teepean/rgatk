@@ -1,6 +1,7 @@
 # Option cases (scripts/oracle/make-markdup-cases.sh, crates/rgatk/tests/cases.rs). Tab-separated:
 # case fixture input output invocation expect args
 # fixture: tests/fixtures/markdup/<f>.sam or nosort/<f>.sam; * = every tests/fixtures/markdup/*.sam.
+# (nosort/ also holds sorted fixtures kept out of *.)
 # input: bam | cram | cram-lossy | cram31 | cram-gatk (written by GATK PrintReads). output: bam | cram.
 # invocation: gatk | picard (picard rows spell every argument NAME=value).
 # expect: oracle | reject (no oracle run; rgatk exits 2 naming the first option of args, or
@@ -55,3 +56,6 @@ level0	basic	bam	bam	gatk	oracle	--COMPRESSION_LEVEL 0
 level9	basic	bam	bam	gatk	oracle	--COMPRESSION_LEVEL 9
 level_bad	basic	bam	bam	gatk	oracle	--COMPRESSION_LEVEL 10
 legacy_companions	basic	bam	bam	picard	oracle	CREATE_INDEX=true CREATE_MD5_FILE=true
+hd_version	hd_version	bam	bam	gatk	oracle	
+cigar_b	cigar_b	bam	bam	gatk	oracle	
+cigar_b_mapped	cigar_b_mapped	bam	bam	gatk	oracle	

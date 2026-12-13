@@ -182,3 +182,11 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE
+
+noodles-cram (https://github.com/zaeleus/noodles), version 0.104.0
+Copyright (c) 2018 Michael Macias
+Licensed under the MIT License; a copy is in vendor/noodles-cram/LICENSE.
+Vendored and modified under vendor/noodles-cram/: reads past the end of their contig decode with
+`N` for the missing reference bases, and containers and slices of alignment span 0 are read, as
+htsjdk reads them. The changes are listed in vendor/noodles-cram/RGATK-PATCHES.md and marked
+`// rgatk:` in the source.
