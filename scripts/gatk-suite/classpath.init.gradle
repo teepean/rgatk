@@ -1,0 +1,10 @@
+// ./gradlew -I classpath.init.gradle -q suiteClasspath: prints the test runtime classpath.
+allprojects {
+    afterEvaluate {
+        if (project == rootProject) {
+            tasks.register('suiteClasspath') {
+                doLast { println 'CLASSPATH=' + sourceSets.test.runtimeClasspath.asPath }
+            }
+        }
+    }
+}

@@ -25,7 +25,7 @@ pub enum HcError {
     NotBamOrCram { path: PathBuf },
     /// No index beside the reads file and none given (GATK needs one to query by interval).
     #[error(
-        "{}: no index found (a .bai or .csi beside a BAM, a .crai beside a CRAM, or \
+        "{}: no index found (a .bai or .csi beside a BAM, a .crai or .cram.bai beside a CRAM, or \
          --read-index); HaplotypeCaller needs an indexed input",
         path.display()
     )]

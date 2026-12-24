@@ -39,3 +39,4 @@ err_contig_length	bgzf:contig_length	hc/ref_asm.fa	fail:Found contigs with the s
 err_no_common_contigs	bgzf:no_common	hc/ref_asm.fa	fail:No overlapping contigs found	-
 err_nodict	bgzf:qd_draws	nodict:hc/ref_asm.fa	fail:Fasta dict file	-
 err_nofai	bgzf:qd_draws	nofai:hc/ref_asm.fa	fail:Fasta index file	-
+header_rewrite	bgzf:header_rewrite	hc/ref_asm.fa	ok	-

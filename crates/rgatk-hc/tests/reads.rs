@@ -396,6 +396,99 @@ fn cram_query_matches_bam_with_htsjdk_cram_decoding() {
     }
 }
 
+/// GATK's PrintReads writes `x.cram` with a BAI over it, `x.cram.bai` (htsjdk `CRAMBAIIndexer`),
+/// and HaplotypeCaller reads it. `gatk_bai.cram` is PrintReads' output; its `.crai` is samtools'.
+#[test]
+fn cram_with_htsjdk_bai_matches_crai() {
+    let inputs = fixture("../../golden/hc/inputs");
+    let dir = tempfile::tempdir().unwrap();
+    let only_bai = dir.path().join("x.cram");
+    std::fs::copy(inputs.join("gatk_bai.cram"), &only_bai).unwrap();
+    std::fs::copy(
+        inputs.join("gatk_bai.cram.bai"),
+        dir.path().join("x.cram.bai"),
+    )
+    .unwrap();
+    let reference = reference();
+    let mut bai = ReadSource::open(&only_bai, None, &reference).unwrap();
+    let mut crai = ReadSource::open(&inputs.join("gatk_bai.cram"), None, &reference).unwrap();
+    let mut total = 0;
+    for contig in 0..2 {
+        for padded in [
+            vec![iv(contig, 1, 100_000)],
+            vec![iv(contig, 900, 1000)],
+            vec![iv(contig, 1, 1), iv(contig, 2500, 2600)],
+        ] {
+            let a = names(&query_all(&mut bai, contig, &padded));
+            assert_eq!(
+                a,
+                names(&query_all(&mut crai, contig, &padded)),
+                "{padded:?}"
+            );
+            total += a.len();
+        }
+    }
+    assert!(total > 0);
+}
+
+/// Over a CRAM of many containers, htsjdk's BAI and samtools' CRAI find the reads the BAM holds.
+#[test]
+fn cram_indexes_select_every_overlapping_container() {
+    let inputs = fixture("../../golden/hc/inputs");
+    let reference = reference::open(&fixture("flow/ref_jukebox.fa")).unwrap();
+    let cram = inputs.join("slices.cram");
+    let open = |input: &Path, index: &str| {
+        ReadSource::open(input, Some(&inputs.join(index)), &reference).unwrap()
+    };
+    let mut bam = open(&inputs.join("jukebox.bam"), "jukebox.bam.bai");
+    let mut bai = open(&cram, "slices.cram.bai");
+    let mut crai = open(&cram, "slices.cram.crai");
+    let mut windows: Vec<Vec<Interval>> = (1..50_000)
+        .step_by(977)
+        .map(|s| vec![iv(0, s, s + 40)])
+        .collect();
+    windows.push(vec![iv(0, 1, 50_000)]);
+    windows.push(vec![
+        iv(0, 5000, 5001),
+        iv(0, 16_384, 16_385),
+        iv(0, 40_000, 41_000),
+    ]);
+    let mut total = 0;
+    for padded in windows {
+        let want = names(&query_all(&mut bam, 0, &padded));
+        assert_eq!(names(&query_all(&mut bai, 0, &padded)), want, "{padded:?}");
+        assert_eq!(names(&query_all(&mut crai, 0, &padded)), want, "{padded:?}");
+        total += want.len();
+    }
+    assert!(total > 4543, "{total}");
+}
+
+/// htsjdk tells a CRAM's index by its content, not its name (`SamIndexes.asBaiSeekableStreamOrNull`):
+/// `samtools index x.cram x.cram.bai` writes a CRAI under a BAI's name.
+#[test]
+fn cram_index_type_is_told_by_content() {
+    let inputs = fixture("../../golden/hc/inputs");
+    let dir = tempfile::tempdir().unwrap();
+    let cram = dir.path().join("x.cram");
+    std::fs::copy(inputs.join("gatk_bai.cram"), &cram).unwrap();
+    let reference = reference();
+    let all = [iv(0, 1, 100_000)];
+    let mut want = ReadSource::open(&inputs.join("gatk_bai.cram"), None, &reference).unwrap();
+    let want = names(&query_all(&mut want, 0, &all));
+    let crai_as_bai = dir.path().join("x.cram.bai");
+    std::fs::copy(inputs.join("gatk_bai.cram.crai"), &crai_as_bai).unwrap();
+    let bai_as_other = dir.path().join("my.index");
+    std::fs::copy(inputs.join("gatk_bai.cram.bai"), &bai_as_other).unwrap();
+    for index in [
+        None,
+        Some(crai_as_bai.as_path()),
+        Some(bai_as_other.as_path()),
+    ] {
+        let mut source = ReadSource::open(&cram, index, &reference).unwrap();
+        assert_eq!(names(&query_all(&mut source, 0, &all)), want, "{index:?}");
+    }
+}
+
 /// Confirmed with the GATK 4.6.2.0 oracle (`HaplotypeCaller -R ref.fa -I reads.bam -L chr1`,
 /// BAM made by samtools): "1 read(s) filtered by" each of MappingQuality, MappingQualityAvailable,
 /// Mapped, NotSecondaryAlignment, NotDuplicate, PassesVendorQualityCheck and

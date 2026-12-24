@@ -121,6 +121,13 @@ enum Format {
     },
 }
 
+enum CramIndex {
+    Crai(cram::crai::Index),
+    /// htsjdk's BAI over a CRAM (`CRAMBAIIndexer`): a chunk's "virtual position" is the
+    /// container's file offset << 16 | the slice's number in it.
+    Bai(bam::bai::Index),
+}
+
 enum Source {
     Bam {
         reader: bam::io::Reader<bgzf::io::Reader<BufReader<File>>>,
@@ -128,7 +135,7 @@ enum Source {
     },
     Cram {
         reader: cram::io::Reader<BufReader<CramInput<File>>>,
-        index: cram::crai::Index,
+        index: CramIndex,
         repository: fasta::Repository,
         /// The contig of the last query: the repository is cleared when it changes.
         last_contig: Option<usize>,
@@ -241,7 +248,16 @@ impl ReadSource {
                     .map_err(io_err)?;
                 let mut reader = cram::io::Reader::new(BufReader::with_capacity(1 << 16, input));
                 let header = reader.read_header().map_err(io_err)?;
-                let index = cram::crai::fs::read(&index_path).map_err(index_err)?;
+                // Told apart by content, as htsjdk does (SamIndexes.asBaiSeekableStreamOrNull).
+                let mut magic = Vec::new();
+                File::open(&index_path)
+                    .and_then(|f| f.take(4).read_to_end(&mut magic))
+                    .map_err(index_err)?;
+                let index = if magic == b"BAI\x01" {
+                    CramIndex::Bai(bam::bai::fs::read(&index_path).map_err(index_err)?)
+                } else {
+                    CramIndex::Crai(cram::crai::fs::read(&index_path).map_err(index_err)?)
+                };
                 let repository = reference.new_repository()?;
                 (
                     header,
@@ -371,9 +387,18 @@ impl ReadSource {
                         repository.clear();
                         *last_contig = Some(reads_id);
                     }
+                    let offsets = match index {
+                        CramIndex::Crai(index) => {
+                            cram_container_offsets(index, reads_id, &intervals)
+                        }
+                        CramIndex::Bai(index) => {
+                            cram_container_offsets_bai(index, reads_id, &intervals)
+                                .map_err(reads_err)?
+                        }
+                    };
                     Inner::Cram {
                         reader,
-                        offsets: cram_container_offsets(index, reads_id, &intervals).into_iter(),
+                        offsets: offsets.into_iter(),
                         repository: repository.clone(),
                         records: VecDeque::new(),
                     }
@@ -396,8 +421,8 @@ impl ReadSource {
 
 /// Port of htsjdk SamFiles.java:37-106 (`findIndex`, `lookForIndex`, `unsymlinkAndLookForIndex`),
 /// for the index kinds rgatk reads: `x.bam` → `x.bai`, `x.csi`, `x.bam.bai`, `x.bam.csi`;
-/// `x.cram` → `x.crai`, `x.cram.crai` (htsjdk would also take `x.cram.bai`/`x.cram.csi`, a
-/// CRAM index format noodles does not read); then the same beside the file the path links to.
+/// `x.cram` → `x.crai`, `x.cram.crai`, `x.cram.bai` (htsjdk would also take `x.cram.csi`, which
+/// it never writes); then the same beside the file the path links to.
 fn find_index(input: &Path, format: &Format) -> Option<PathBuf> {
     fn look(path: &Path, format: &Format) -> Option<PathBuf> {
         let name = path.file_name()?.to_string_lossy().into_owned();
@@ -422,7 +447,7 @@ fn find_index(input: &Path, format: &Format) -> Option<PathBuf> {
                         return Some(p);
                     }
                 }
-                sibling(format!("{name}.crai"))
+                sibling(format!("{name}.crai")).or_else(|| sibling(format!("{name}.bai")))
             }
         }
     }
@@ -669,7 +694,9 @@ fn cram_container_offsets(
                 return true;
             };
             let start = usize::from(start) as i64;
-            let end = start + (r.alignment_span().max(1) as i64) - 1;
+            // One base more than the span: htsjdk records a multi-reference slice's span one base
+            // short (Slice.java), and the record filter decides anyway.
+            let end = start + r.alignment_span().max(1) as i64;
             intervals
                 .iter()
                 .any(|iv| start <= i64::from(iv.end) && end >= i64::from(iv.start))
@@ -679,6 +706,29 @@ fn cram_container_offsets(
     offsets.sort_unstable();
     offsets.dedup();
     offsets
+}
+
+/// [`cram_container_offsets`] from a BAI over the CRAM. htsjdk writes one chunk per slice and
+/// merges only chunks of one container, so the containers are the chunks' starts.
+fn cram_container_offsets_bai(
+    index: &bam::bai::Index,
+    reads_id: usize,
+    intervals: &[QueryInterval],
+) -> io::Result<Vec<u64>> {
+    let mut offsets = Vec::new();
+    for iv in intervals {
+        let (Ok(start), Ok(end)) = (
+            Position::try_from(iv.start.max(1) as usize),
+            Position::try_from(iv.end.max(1) as usize),
+        ) else {
+            continue;
+        };
+        let chunks = index.query(reads_id, (start..=end).into())?;
+        offsets.extend(chunks.iter().map(|c| c.start().compressed()));
+    }
+    offsets.sort_unstable();
+    offsets.dedup();
+    Ok(offsets)
 }
 
 enum Inner<'a> {

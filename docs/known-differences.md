@@ -65,7 +65,7 @@ Details: [2026-12-phase1-markdup.md](superpowers/results/2026-12-phase1-markdup.
 - **CRAM output** files are not byte-identical to GATK's (nor from run to run); their records are.
   BAM to CRAM output carries `M5` on every `@SQ` (GATK's has none).
 - **`CREATE_INDEX true` with CRAM output** writes a CRAM index `<out>.cram.crai`; GATK writes a BAI
-  over the CRAM named `<out>.cram.bai`, which only htsjdk reads.
+  over the CRAM named `<out>.cram.bai`, which only htsjdk (and rgatk HaplotypeCaller) reads.
 - **Reads rgatk cannot write as CRAM** (K8): a mapped read with SEQ `*`, a CIGAR over 65,535
   operations, a CIGAR/SEQ length mismatch, or a read past its contig's end. rgatk stops with an
   error naming the read and suggests BAM output; GATK writes all but the third. Full list:
