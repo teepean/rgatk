@@ -262,7 +262,7 @@ a private Ultima whole genome (CRAM, GRCh37, 32.7M records) and the public Ultim
 - Against known answers: the public HG002 sample, chr20 (GRCh38), unfiltered calls scored with RTG
   Tools 3.13 vcfeval in the Genome in a Bottle v4.2.1 benchmark regions; the genotype must match.
   "Found" is the share of known variants found (recall), "right" the share of calls that are right
-  (precision). Calls are from rgatk 0.2.1, except flow mode, which is from an older build.
+  (precision). All calls are from rgatk 0.2.1.
 
   | Reads and mode | SNPs found | SNPs right | Indels found | Indels right |
   |---|---:|---:|---:|---:|
@@ -271,9 +271,9 @@ a private Ultima whole genome (CRAM, GRCh37, 32.7M records) and the public Ultim
   | Ultima, 41x, normal mode | 98.74% | 98.78% | 75.91% | 16.56% |
 
   Indels from Ultima reads are much less reliable, above all in normal mode, so use flow mode when
-  the file has the flow tags it needs. GATK's flow-mode calls get the same scores. On the Illumina
-  file, all 98,701 VCF records compared are identical to GATK's (Java PairHMM); 28.5-31.7 Mb, around
-  the centromere, was not compared.
+  the file has the flow tags it needs. In flow mode, all 127,067 records are identical to GATK's.
+  On the Illumina file, all 98,701 VCF records compared are identical to GATK's (Java PairHMM);
+  28.5-31.7 Mb, around the centromere, was not compared.
 - Records are identical at every thread count tested (1, 2, 3, 8, 10 and 32).
 - The htslib, samtools and bcftools test files (1,332 input variants): every difference is a
   documented scope limit or known difference.
