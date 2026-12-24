@@ -57,6 +57,35 @@ CI runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
 - `scripts/oracle/hts-corpus.sh` runs the differential corpus against the htslib, samtools and
   bcftools test files ([results](superpowers/results/2026-12-hts-corpus.md#reproducing)).
 
+## GATK's own test suite
+
+`cargo test -p rgatk --test gatk_suite` runs the commands of GATK's HaplotypeCaller and
+GenotypeGVCFs integration tests and of Picard's flow-mode MarkDuplicates tests, with GATK's outputs
+as goldens ([results](superpowers/results/2026-12-gatk-suite.md)). It needs no Java. Cases whose
+inputs are too large for the repo run only when the prepared checkout below exists
+(`RGATK_GATK_SUITE`, default `data/gatk-suite/gatk`). An option rgatk starts to support makes its
+`refused` cases fail: regenerate the list then.
+
+To run GATK's Java tests themselves, and to regenerate the cases (JDK 17, samtools, bgzip; downloads
+552 MB):
+
+    S=scripts/gatk-suite; D=data/gatk-suite; L=$D/log
+    git clone reference/gatk $D/gatk; git clone reference/picard $D/picard   # 4.6.2.0, 3.4.0
+    $S/fetch-lfs.py $D/gatk $S/lfs-files.txt
+    bash $S/make-refs.sh $D/gatk hg38.fa hs37d5.fa       # local FASTAs, checked against GATK's M5
+    bash $S/patch.sh $D/gatk; bash $S/patch-picard.sh $D/picard
+    # in each checkout: ./gradlew testClasses, then
+    #   ./gradlew -I classpath.init.gradle -q suiteClasspath | sed -n 's/^CLASSPATH=//p' >suite.classpath
+    P=org.broadinstitute.hellbender.tools.walkers
+    T=$P.GenotypeGVCFsIntegrationTest,$P.haplotypecaller.HaplotypeCallerIntegrationTest
+    bash $S/run-tests.sh $D/gatk $L/gatk-java -- -testclass $T                          # GATK
+    bash $S/run-tests.sh $D/gatk $L/gatk-rgatk -r $PWD/target/release/rgatk -- -testclass $T
+    python3 $S/results.py $L/gatk-rgatk                  # refused commands are skipped tests
+    python3 $S/make-cases.py $D/gatk target/release/rgatk tests/golden/gatk-suite $L/gatk-java $L/gg-derived
+
+`derive-ggvcf.py` makes `gg-derived`, `make-markdup-cases.sh` the Picard cases and
+`make-ci-inputs.sh` the cropped inputs in `tests/fixtures/gatk-suite`.
+
 ## Real-data gates and benchmarks
 
 The scripts in `scripts/gate/` run GATK and rgatk on the same input and compare the outputs; each
