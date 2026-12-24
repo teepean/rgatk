@@ -84,7 +84,8 @@ files are to htsjdk 5.0.0). noodles gives only the stored tags, and still does i
   segment with the leftmost start and, at equal starts, for the first segment, as in htsjdk 5's
   `computeInsertSize`; noodles compared the ends too. New unit test
   `test_resolve_mate_pair_with_equal_starts`. Templates of three or more segments are left as noodles
-  computes them.
+  computes them. The length itself (leftmost to rightmost base) is noodles' and equals htsjdk 5's;
+  htsjdk 4.2.0 took the distance between the 5' ends (`computeInsertSize`, `:443-455`).
 
 ## Test access
 

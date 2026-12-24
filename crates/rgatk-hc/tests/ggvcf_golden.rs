@@ -103,21 +103,21 @@ fn ggvcf_matches_gatk_goldens() {
             ..GgvcfTuning::default()
         };
         let written = check_ggvcf_cases(&[1, 2, 3, 8], tuning);
-        // the records of the 144 ok goldens: 106 before plan 3c-2 (330 records), the 36 flow.*
+        // the records of the 145 ok goldens: 107 hc.* and others (340 records), the 36 flow.*
         // goldens (87, and 116 from the two jukebox ones) and flow_p1_note (1)
-        assert_eq!(written, 534, "chunks of {chunk_records}");
+        assert_eq!(written, 544, "chunks of {chunk_records}");
     }
 }
 
 #[test]
 fn goldens_are_complete() {
     let cases = ggvcf_cases();
-    // 25 cases of cases.tsv (17 fixtures, 2 more ok runs, 6 failures), the 89 ok rows of
+    // 25 cases of cases.tsv (17 fixtures, 2 more ok runs, 6 failures), the 90 ok rows of
     // gvcf_cases.tsv and the 36 ok/ok+note GVCF rows of flow_cases.tsv
-    assert_eq!(cases.len(), 150, "cases");
+    assert_eq!(cases.len(), 151, "cases");
     assert_eq!(
         cases.iter().filter(|c| c.name.starts_with("hc.")).count(),
-        89
+        90
     );
     assert_eq!(
         cases.iter().filter(|c| c.name.starts_with("flow.")).count(),

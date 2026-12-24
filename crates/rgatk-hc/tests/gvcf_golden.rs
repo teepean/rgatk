@@ -21,9 +21,9 @@ use rgatk_hc::run_haplotype_caller;
 #[test]
 fn gvcf_matches_gatk_goldens() {
     let cases = gvcf_cases();
-    // 89 `ok` cases (32 without calls, 6 with `*` alleles), 6 `fail:` cases (malformed bands, a
+    // 90 `ok` cases (32 without calls, 6 with `*` alleles), 6 `fail:` cases (malformed bands, a
     // reads contig the reference lacks; no output file is left behind)
-    assert_eq!(cases.len(), 95, "gvcf_cases.tsv");
+    assert_eq!(cases.len(), 96, "gvcf_cases.tsv");
     let dir = tempfile::tempdir().unwrap();
     for threads in [1, 2, 3, 8] {
         let (failures, total_records) = check_cases(&cases, dir.path(), threads, |config| {
@@ -39,7 +39,7 @@ fn gvcf_matches_gatk_goldens() {
 }
 
 /// The records of all `ok` goldens.
-const GOLDEN_RECORDS: usize = 12920;
+const GOLDEN_RECORDS: usize = 13461;
 
 /// The fixtures of the cases with `*` alleles (`spandel`, `gvcf_spandel_queue`).
 fn with_span_deletions(case: &common::vcfcases::Case) -> bool {

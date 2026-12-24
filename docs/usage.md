@@ -29,7 +29,7 @@ rgatk is one executable. It picks its command-line rules from the name it is run
 - **Picard syntax** (MarkDuplicates only): `NAME=value`, e.g. `I=in.bam O=out.bam M=metrics.txt`.
   GATK tools have no Picard syntax.
 - **Version**: `rgatk --version` (also `gatk --version`, `picard --version`) prints
-  `rgatk 0.2.1`.
+  `rgatk 0.3.0`.
 
 Every option that GATK 4.7.0.0 / Picard 3.5.0 lists in `--help` for the three tools is known to
 rgatk (options GATK hides, such as the pileup-calling details, are refused as unrecognized). Each

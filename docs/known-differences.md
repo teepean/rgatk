@@ -126,6 +126,11 @@ Details: [2026-12-hc-vcf.md](superpowers/results/2026-12-hc-vcf.md#known-differe
   emulated, and a malformed read lying only past the last interval locus is not reported (GATK
   throws). No record difference was seen on any gate.
 
+- **rgatk 0.2.1 and earlier against GATK 4.6.2.0, CRAM input.** For read pairs that run past each
+  other's start and whose template length the CRAM leaves out, GATK 4.6.2.0 computes another length
+  than GATK 4.7.0.0 and rgatk do, and can call from CRAM differently than from BAM
+  ([details](superpowers/results/2026-12-gatk-4.7.md#template-length-of-read-pairs-in-cram)).
+
 ## GenotypeGVCFs
 
 Details: [2026-12-ggvcf-gate.md](superpowers/results/2026-12-ggvcf-gate.md).
