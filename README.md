@@ -7,9 +7,9 @@ with no Java and no C libraries. It uses every core and writes the same records 
 whatever the thread count. On a 10-core Mac a whole-genome HaplotypeCaller run took 1,426 s
 against GATK's 18,962 s.
 
-Status: version 0.3.0, not released yet, matches GATK 4.7.0.0. The latest release, 0.2.1, matches
-GATK 4.6.2.0
-([what changed](docs/superpowers/results/2026-12-gatk-4.7.md)). The real-data checks against GATK are listed under
+Status: version 0.3.0, which matches GATK 4.7.0.0
+([what changed](docs/superpowers/results/2026-12-gatk-4.7.md)). To match GATK 4.6.2.0, use rgatk
+0.2.1. The real-data checks against GATK are listed under
 [Accuracy and performance](#accuracy-and-performance).
 
 - [Supported tools](#supported-tools)
@@ -79,7 +79,7 @@ macOS and Linux.
 macOS and Linux:
 
 ```sh
-VERSION=0.2.1
+VERSION=0.3.0
 TARGET=aarch64-apple-darwin      # or one of the other targets above
 NAME=rgatk-v$VERSION-$TARGET
 BASE=https://github.com/teepean/rgatk/releases/download/v$VERSION
@@ -95,7 +95,7 @@ rgatk --version
 Windows (PowerShell):
 
 ```powershell
-$Version = "0.2.1"
+$Version = "0.3.0"
 $Target  = "x86_64-pc-windows-msvc"     # or aarch64-pc-windows-msvc
 $Name    = "rgatk-v$Version-$Target"
 $Base    = "https://github.com/teepean/rgatk/releases/download/v$Version"
@@ -194,8 +194,8 @@ on `PATH` before it uses its own pixi GATK environment, so putting rgatk's direc
 `PATH` is enough:
 
 ```sh
-export PATH="$HOME/opt/rgatk-v0.2.1-aarch64-apple-darwin:$PATH"
-gatk --version                  # rgatk 0.2.1
+export PATH="$HOME/opt/rgatk-v0.3.0-aarch64-apple-darwin:$PATH"
+gatk --version                  # rgatk 0.3.0
 wgsextract call small --caller gatk -r 20 ...
 ```
 
@@ -205,7 +205,7 @@ bands, and its scatter mode (one HaplotypeCaller per interval shard). wgsextract
 `--pair-hmm-neon` and `--gpu` options do not go through the `gatk` command (they start GATK's jar
 with Java, or run Parabricks), so they do not use rgatk.
 
-**The version check.** wgsextract-cli recognises rgatk by the `rgatk 0.2.1` that `gatk --version`
+**The version check.** wgsextract-cli recognises rgatk by the `rgatk 0.3.0` that `gatk --version`
 prints. It then lets rgatk read an indexed CRAM directly, CRAM 3.1 included.
 
 **End-to-end results.** Run through wgsextract-cli (last checked at its commit 48d715a,
