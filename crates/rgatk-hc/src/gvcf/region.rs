@@ -3,7 +3,7 @@
 // nonVariantRightFlankRegion), AssemblyRegion.java (trim) and AssemblyBasedCallerUtils.java
 // (finalizeRegion, createReferenceHaplotype, createDummyStratifiedReadMap) and
 // HaplotypeCallerGenotypingEngine.java (calledHaplotypes, the phaseCalls call) (Copyright Broad
-// Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated
+// Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated
 // to Rust by rgatk contributors, 2026.
 //! The GVCF region stage: one assembly region through `HaplotypeCallerEngine.callRegion` in
 //! `-ERC GVCF` mode, as a pure function of the region (no random generator, no state shared

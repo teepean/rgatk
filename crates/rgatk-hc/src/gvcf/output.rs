@@ -1,6 +1,6 @@
 // Ported from GATK 4.6.2.0 HaplotypeCaller.java (onTraversalStart, apply, closeTool),
 // HaplotypeCallerEngine.java (makeVCFWriter, the GVCF header) and GVCFWriter.java (add, close)
-// (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE).
+// (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE).
 // Changes: translated to Rust by rgatk contributors, 2026.
 //! The ordered GVCF output stage and the GVCF file of a run.
 //!

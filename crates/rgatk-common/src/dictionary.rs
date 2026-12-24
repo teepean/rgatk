@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 SequenceDictionaryUtils.java, UserException.java and ReadUtils.java (messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 SequenceDictionaryUtils.java, UserException.java and ReadUtils.java (messages reproduced verbatim) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `dict_path` ports htsjdk 4.2.0 ReferenceSequenceFileFactory.java (MIT).
 //! A reference's sequence dictionary (`.dict`) and GATK's comparison of two dictionaries
 //! (`SequenceDictionaryUtils.validateDictionaries` without contig-order checks).

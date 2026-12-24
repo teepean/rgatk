@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 LoglessPairHMM.java, PairHMM.java, PairHMMModel.java, QualityUtils.java and MathUtils.java (test inputs only; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 LoglessPairHMM.java, PairHMM.java, PairHMMModel.java, QualityUtils.java and MathUtils.java (test inputs only; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::pairhmm` against GATK 4.6.2.0's `LoglessPairHMM` (double precision, the
 //! implementation `FASTEST_AVAILABLE` resolves to on macOS arm64): the quality and
 //! match-to-match tables, 400 explicit random cases (`tests/data/pairhmm_probe.tsv`, a subset

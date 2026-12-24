@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypingEngine.java and HaplotypeCallerGenotypingEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypingEngine.java and HaplotypeCallerGenotypingEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The ordered output stage: the state GATK's genotyping engine carries across regions, the
 //! upstream-deletion queue (`GenotypingEngine.upstreamDeletionsLoc`), and the draws from the run's
 //! single `JavaRandom` (`Utils.getRandomGenerator()`, seeded 47382911) that the QD annotation

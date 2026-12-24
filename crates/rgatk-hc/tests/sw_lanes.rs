@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 SmithWatermanJavaAligner.java and SmithWatermanAlignmentConstants.java (test inputs only; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 SmithWatermanJavaAligner.java and SmithWatermanAlignmentConstants.java (test inputs only; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `sw::align_at` at every matrix kernel this CPU has against the scalar row-major loop
 //! (`Level::Scalar`, itself checked against GATK in `tests/sw.rs`): the same CIGAR and offset, or
 //! the same error, for every parameter set and overhang.

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 CachingIndexedFastaSequenceFile.java and BaseUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026. (Only `Reference::contig_bases` ports GATK code; the rest of this file ports htsjdk, MIT, as cited per item.)
+// Ported from GATK 4.6.2.0 CachingIndexedFastaSequenceFile.java and BaseUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026. (Only `Reference::contig_bases` ports GATK code; the rest of this file ports htsjdk, MIT, as cited per item.)
 //! The `REFERENCE_SEQUENCE` FASTA: the check GATK applies to it whatever the input format, the
 //! sequence repository CRAM decoding reads from, and the check of the header's `@SQ` lines
 //! (`LN`, `M5`) against it.

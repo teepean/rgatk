@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 QualByDepth.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 QualByDepth.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `QualByDepth`: INFO QD, the call's QUAL over the depth of its variant genotypes, with GATK's
 //! random fix-up of values ≥ 35.
 //!

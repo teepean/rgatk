@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 PairHMMLikelihoodCalculationEngine.java, ReadLikelihoodCalculationEngine.java, StandardPairHMMInputScoreImputator.java, PairHMM.java (computeLog10Likelihoods), ReadUtils.java (base insertion and deletion qualities) and GATKVariantContextUtils.java (findNumberOfRepetitions) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 PairHMMLikelihoodCalculationEngine.java, ReadLikelihoodCalculationEngine.java, StandardPairHMMInputScoreImputator.java, PairHMM.java (computeLog10Likelihoods), ReadUtils.java (base insertion and deletion qualities) and GATKVariantContextUtils.java (findNumberOfRepetitions) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `PairHMMLikelihoodCalculationEngine.computeReadLikelihoods` as HaplotypeCaller runs it in
 //! normal mode (`AssemblyBasedCallerUtils.createLikelihoodCalculationEngine` with the default
 //! arguments): GCP 10, no DRAGstr, `--pcr-indel-model CONSERVATIVE`, base-quality threshold 18,

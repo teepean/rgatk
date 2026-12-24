@@ -1,6 +1,6 @@
 // Ported from Apache Commons Math 3.5 `util/CombinatoricsUtils.java`, `util/ArithmeticUtils.java`,
 // Copyright 2001-2015 The Apache Software Foundation, licensed under the Apache License 2.0
-// (see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// (see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `org.apache.commons.math3.util.CombinatoricsUtils` (Commons Math 3.5): `factorialLog`,
 //! `binomialCoefficient`, `binomialCoefficientDouble` and `binomialCoefficientLog`, with the
 //! `ArithmeticUtils.gcd`/`mulAndCheck` they use. Line numbers refer to

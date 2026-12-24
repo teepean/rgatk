@@ -310,11 +310,11 @@ Repository layout, the GATK oracle used for the test goldens, and the real-data 
 
 ## Licence
 
-rgatk is free software under the GNU General Public License, version 3 or later
-(GPL-3.0-or-later); see [LICENSE](LICENSE).
+rgatk is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE). Release 0.1.0
+was published under GPL-3.0-or-later.
 
 It ports code from GATK and Apache Commons Math (Apache License 2.0, text in
-[LICENSE-APACHE-2.0](LICENSE-APACHE-2.0)), Picard and htsjdk (MIT), Barclay (BSD 3-Clause),
+[LICENSE](LICENSE)), Picard and htsjdk (MIT), Barclay (BSD 3-Clause),
 fdlibm, and W3C Jigsaw's date parser. It vendors a modified noodles-cram 0.104.0 (MIT,
 [vendor/noodles-cram/](vendor/noodles-cram/); changes in
 [RGATK-PATCHES.md](vendor/noodles-cram/RGATK-PATCHES.md)). Java behaviour is implemented from the

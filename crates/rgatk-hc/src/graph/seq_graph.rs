@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 SeqGraph.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 SeqGraph.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `SeqGraph`: a [`BaseGraph`] of [`SeqVertex`] and [`BaseEdge`]. Its kmer size is
 //! informational (the kmer of the read-threading graph it came from).
 //!

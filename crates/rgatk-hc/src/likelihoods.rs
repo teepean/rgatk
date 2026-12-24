@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AlleleLikelihoods.java and LikelihoodMatrix.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AlleleLikelihoods.java and LikelihoodMatrix.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `AlleleLikelihoods<GATKRead, A>` for one sample (normal mode genotypes one sample): the
 //! log10 likelihood of every read (the evidence) given every allele, `values[allele][read]` as
 //! GATK lays it out, plus the reads removed as poorly modelled (the filtered evidence).

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ReadThreadingGraphUnitTest.java, ChainPrunerUnitTest.java (the LowWeightChainPruner cases), MultiDeBruijnVertexUnitTest.java and KmerUnitTest.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ReadThreadingGraphUnitTest.java, ChainPrunerUnitTest.java (the LowWeightChainPruner cases), MultiDeBruijnVertexUnitTest.java and KmerUnitTest.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::graph::{kmer, read_threading, chain_pruner, dangling}` against GATK 4.6.2.0: the
 //! ported GATK unit tests, hand cases, and `tests/data/rtg_values.tsv` / `rtg_digests.tsv`
 //! (written by `scripts/oracle/hc-rtg-fixtures.jsh`, whose `genCase` / `runCase` the twins below

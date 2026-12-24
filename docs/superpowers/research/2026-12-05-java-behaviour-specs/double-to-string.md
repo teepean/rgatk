@@ -1,6 +1,6 @@
 # Behaviour specification: `Double.toString(double)` in JDK 17
 
-Status: clean-room behaviour specification for rgatk (GPL-3.0-or-later). It describes, as
+Status: clean-room behaviour specification for rgatk (Apache-2.0). It describes, as
 mathematics and rules, exactly which string JDK 17 returns from `Double.toString(double)` (and
 hence `String.valueOf(double)` and string concatenation of a `double`). It contains no source code.
 It is complete enough to reproduce every line of the committed fixtures, including the outputs that

@@ -1,7 +1,7 @@
 // Ported from GATK 4.6.2.0 AssemblyBasedCallerUtils.java (phaseCalls, constructHaplotypeMapping,
 // constructPhaseSetMapping, constructPhaseGroups, phaseVC and their helpers, PhaseGroup) and
 // HaplotypeCallerGenotypingEngine.java (calledHaplotypes) (Copyright Broad Institute, Inc.;
-// Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk
+// Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk
 // contributors, 2026.
 // The genotype type test follows htsjdk 4.2.0 (MIT) Genotype.determineType.
 //! Physical phasing: `AssemblyBasedCallerUtils.phaseCalls` (AssemblyBasedCallerUtils.java:

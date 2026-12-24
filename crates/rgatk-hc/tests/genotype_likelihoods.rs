@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypeAlleleCountsUnitTest.java, GenotypeIndexCalculatorUnitTest.java and GenotypeLikelihoodCalculatorUnitTest.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypeAlleleCountsUnitTest.java, GenotypeIndexCalculatorUnitTest.java and GenotypeLikelihoodCalculatorUnitTest.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::genotype_counts` and `rgatk_hc::genotype_likelihoods` against GATK 4.6.2.0's real
 //! `GenotypeAlleleCounts`, `GenotypeIndexCalculator` and `GenotypeLikelihoodCalculator`: explicit
 //! cases in `tests/data/genotype_values.tsv` and digests over generated inputs in

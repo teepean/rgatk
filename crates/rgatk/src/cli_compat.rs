@@ -1,6 +1,6 @@
 // Ported from Barclay 5.0.0 Argument.java (suppressFileExpansion) and others (BSD 3-Clause, see
 // NOTICE) and GATK 4.6.2.0 GATKReadFilterPluginDescriptor.java, GATKAnnotationPluginDescriptor.java
-// (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE).
+// (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE).
 // Changes: translated to Rust by rgatk contributors, 2026.
 
 //! GATK / Picard command-line compatibility: invocation name, tool split and a normaliser that

@@ -2,7 +2,7 @@
 // FlowBasedReadUtils.java (hasFlowTags), CigarUtils.java (countClippedBases),
 // SAMRecordToGATKReadAdapter.java (getLength), QualityUtils.java (qualToErrorProb) and
 // GATKException.java (ReadAttributeTypeMismatch) (Copyright Broad Institute, Inc.; Apache License
-// 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The tag errors and the read's text follow htsjdk 4.2.0 SAMRecord.java (getStringAttribute,
 // getByteArrayAttribute, getSignedByteArrayAttribute, toString), SAMUtils.java (fastqToPhred) and
 // SequenceUtil.java (reverseComplement) (MIT).

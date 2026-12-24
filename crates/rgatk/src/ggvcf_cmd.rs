@@ -1,5 +1,5 @@
 // Ported from GATK 4.6.2.0 CommandLineProgram.java (BadTempDir) and GenotypeGVCFs.java (onTraversalStart:
-// the gVCF input) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and
+// the gVCF input) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and
 // NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! `rgatk GenotypeGVCFs`: GATK's options for genotyping one single-sample HaplotypeCaller gVCF.

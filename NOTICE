@@ -1,9 +1,8 @@
 Copyright 2026 rgatk contributors
 
-rgatk is free software: you can redistribute it and/or modify it under the terms of the GNU General
-Public License as published by the Free Software Foundation, either version 3 of the License, or
-(at your option) any later version (SPDX: GPL-3.0-or-later; see LICENSE). It contains code ported
-from, or derived from, the third-party projects below, each used under the licence stated.
+rgatk is licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0; see LICENSE). Release
+0.1.0 was published under GPL-3.0-or-later. rgatk contains code ported from, or derived from, the
+third-party projects below, each used under the licence stated.
 
 Java (OpenJDK) behaviour that rgatk reproduces (java.lang.Math/StrictMath, java.util.Random,
 java.util.HashMap iteration order, Double.toString, String.format, String.hashCode and friends) is
@@ -13,7 +12,7 @@ clean-room behaviour specifications. No OpenJDK source code is used.
 GATK (https://github.com/broadinstitute/gatk), tag 4.6.2.0
 Copyright 2021 Broad Institute, Inc.
 Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0);
-a copy is in LICENSE-APACHE-2.0.
+a copy is in LICENSE.
 rgatk matches GATK 4.6.2.0 behaviour and, from Phase 3 on, ports GATK code.
 tests/fixtures/hc/flow/jukebox.sam (and the test inputs and goldens built from it) is derived from
 GATK's src/test/resources/large/input_jukebox_for_test.bam (real Ultima Genomics reads). Changes:
@@ -24,7 +23,7 @@ is GRCh38 chr9:81,140,001-81,190,000 (Genome Reference Consortium).
 
 Apache Commons Math (https://commons.apache.org/proper/commons-math/), release 3.5
 Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0);
-a copy is in LICENSE-APACHE-2.0.
+a copy is in LICENSE.
 crates/rgatk-java/src/commons_math/ is a Rust port of parts of it (FastMath, Gamma, Erf,
 CombinatoricsUtils, HypergeometricDistribution, NormalDistribution), and
 crates/rgatk-hc/src/gatk_math.rs (commons_median) ports its Percentile (the LEGACY median). Its

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ReadCoordinateComparator.java, ReadUtils.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ReadCoordinateComparator.java, ReadUtils.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // Unclipped starts and ends follow htsjdk 4.2.0 (MIT) SAMUtils.java.
 //! Read geometry and ordering as GATK's `GATKRead` presents it: the positions of a mapped read
 //! (0 for an unmapped one, `ReadConstants.UNSET_POSITION`), soft and unclipped starts and ends,

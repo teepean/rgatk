@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyRegionWalker.java and IGVUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyRegionWalker.java and IGVUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Region outputs: `--assembly-region-out` (`AssemblyRegionWalker.writeAssemblyRegion` through
 //! `IGVUtils`, AssemblyRegionWalker.java:110-121, 209-216; IGVUtils.java) and the fields of GATK's
 //! DEBUG line `Processing assembly region at <span> isActive: <bool> numReads: <n>`

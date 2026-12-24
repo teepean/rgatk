@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCaller.java, AssemblyRegionWalker.java and HaplotypeCallerEngine.java (makeVCFWriter: the GQ bands checked before any output) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCaller.java, AssemblyRegionWalker.java and HaplotypeCallerEngine.java (makeVCFWriter: the GQ bands checked before any output) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! A HaplotypeCaller run in normal VCF mode or `-ERC GVCF` mode: the inputs opened,
 //! `onTraversalStart`'s header, the traversal (`AssemblyRegionWalker.traverse`), every region
 //! through `callRegion` and its records written as it is applied (`HaplotypeCaller.apply`), with

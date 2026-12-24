@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 PositionalDownsampler.java, ReservoirDownsampler.java, ReadCoordinateComparator.java, ReadUtils.java and PushToPullIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 PositionalDownsampler.java, ReservoirDownsampler.java, ReadCoordinateComparator.java, ReadUtils.java and PushToPullIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `PositionalDownsampler` (AssemblyRegionWalker.java:143-145: one per shard, 50 reads per
 //! alignment start, random replacement) over a `ReservoirDownsampler`.
 //!

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 BaseGraph.java, BaseVertex.java, BaseEdge.java and AbstractReadThreadingGraph.java (getHeaviestIncomingEdge / getHeaviestOutgoingEdge) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 BaseGraph.java, BaseVertex.java, BaseEdge.java and AbstractReadThreadingGraph.java (getHeaviestIncomingEdge / getHeaviestOutgoingEdge) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `BaseGraph<V, E>`: the operations the local assembler (read-threading graph, sequence
 //! graph, k-best haplotypes) runs on top of the jgrapht-ordered [`DiGraph`].
 //!

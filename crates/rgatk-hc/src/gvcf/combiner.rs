@@ -1,6 +1,6 @@
 // Ported from GATK 4.6.2.0 GVCFBlockCombiner.java, GVCFBlock.java, HomRefBlock.java, GVCFWriter.java
 // and GATKVariantContextUtils.java (calculateGQFromPLs) (Copyright Broad Institute, Inc.; Apache
-// License 2.0, see LICENSE-APACHE-2.0 and NOTICE), with htsjdk 4.2.0 Genotype.java
+// License 2.0, see LICENSE and NOTICE), with htsjdk 4.2.0 Genotype.java
 // (determineType), Locatable.java (withinDistanceOf) and CoordMath.java (overlaps) (Copyright The
 // Broad Institute; MIT License). Changes: translated to Rust by rgatk contributors, 2026; a
 // block's DP values are kept as a histogram instead of a list (the same median and minimum).

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AdaptiveChainPruner.java and ChainPruner.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AdaptiveChainPruner.java and ChainPruner.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `AdaptiveChainPruner` (`--adaptive-pruning`, which `--flow-mode ADVANCED` sets):
 //! `ChainPruner.pruneLowWeightChains` with the adaptive rule.
 //!

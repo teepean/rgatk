@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypeGVCFs.java (onTraversalStart, apply), GenotypeGVCFsEngine.java (setupVCFWriter), GATKTool.java (createVCFWriter) and VariantLocusWalker.java (traverse) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypeGVCFs.java (onTraversalStart, apply), GenotypeGVCFsEngine.java (setupVCFWriter), GATKTool.java (createVCFWriter) and VariantLocusWalker.java (traverse) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! A GenotypeGVCFs run (recon §2–§4, §8, §10): the inputs opened in GATK's order, the output
 //! header written, then every gVCF record in file order through [`process_line`] and the

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 LoglessPairHMM.java, N2MemoryPairHMM.java, PairHMM.java, PairHMMModel.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 LoglessPairHMM.java, N2MemoryPairHMM.java, PairHMM.java, PairHMMModel.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `LoglessPairHMM`, the double-precision Java implementation that
 //! `PairHMM.Implementation.FASTEST_AVAILABLE` resolves to on macOS arm64 (GKL's native libraries
 //! are x86_64 only), bit for bit.

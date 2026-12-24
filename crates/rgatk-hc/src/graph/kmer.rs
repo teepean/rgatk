@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 Kmer.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 Kmer.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `Kmer`: a run of bases compared by value.
 //!
 //! GATK's `Kmer` may view a range of a shared array until `bases()` copies it out; this one

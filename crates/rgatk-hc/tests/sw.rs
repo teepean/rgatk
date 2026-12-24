@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 SmithWatermanAlignerAbstractUnitTest.java, SmithWatermanJavaAlignerUnitTest.java, CigarUtilsUnitTest.java, CigarBuilderUnitTest.java and AlignmentUtilsUnitTest.java (test data providers; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 SmithWatermanAlignerAbstractUnitTest.java, SmithWatermanJavaAlignerUnitTest.java, CigarUtilsUnitTest.java, CigarBuilderUnitTest.java and AlignmentUtilsUnitTest.java (test data providers; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::{sw, cigar, cigar_utils}` against GATK 4.6.2.0: ported GATK unit-test cases,
 //! explicit cases in `tests/data/sw_values.tsv` and digests over generated inputs in
 //! `tests/data/sw_digests.tsv` (both written by `scripts/oracle/hc-sw-fixtures.jsh`, whose

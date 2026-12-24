@@ -74,6 +74,6 @@ on Linux, reported in the same layout. Gate data and outputs go under the git-ig
 
 ## Clean-room rule
 
-rgatk is GPL-3.0-or-later. It ports GATK, Picard, htsjdk and Barclay code under their licences
+rgatk is Apache-2.0. It ports GATK, Picard, htsjdk and Barclay code under their licences
 (see [NOTICE](../NOTICE)), but no OpenJDK source: Java behaviour is implemented from the Java SE
 API specification, black-box tests against a JVM, and clean-room behaviour specifications.

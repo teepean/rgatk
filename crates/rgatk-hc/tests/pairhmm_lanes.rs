@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 LoglessPairHMM.java and PairHMM.java (test inputs only; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 LoglessPairHMM.java and PairHMM.java (test inputs only; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `pairhmm::compute_likelihoods` at every kernel level this CPU has, against the pairwise loop
 //! (`compute_read_likelihood_given_haplotype_log10` per read and haplotype, reads outer), bit
 //! for bit, including which error comes first. The pairwise loop is itself checked against

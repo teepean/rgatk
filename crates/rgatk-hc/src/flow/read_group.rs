@@ -2,7 +2,7 @@
 // FlowBasedRead.java (MAX_CLASS, MAX_CLASS_READ_GROUP_TAG), AssemblyBasedCallerUtils.java
 // (determineFlowAssemblyColapseHmer), SamplePartitioner.java (its message) and
 // SAMRecordToGATKReadAdapter.java (hardClipAttributes' read-group guard) (Copyright Broad
-// Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to
+// Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to
 // Rust by rgatk contributors, 2026.
 // `SAMReadGroupRecord`'s text in the Ultima error follows htsjdk 4.2.0 AbstractSAMHeaderRecord.java
 // and SAMTextHeaderCodec.java (MIT).

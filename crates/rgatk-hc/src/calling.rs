@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypingEngine.java, HaplotypeCallerGenotypingEngine.java, HaplotypeCallerEngine.java, MinimalGenotypingEngine.java, GenotypeGVCFsEngine.java (createMinimalArgs), AlleleSubsettingUtils.java, GATKVariantContextUtils.java and AlignmentUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypingEngine.java, HaplotypeCallerGenotypingEngine.java, HaplotypeCallerEngine.java, MinimalGenotypingEngine.java, GenotypeGVCFsEngine.java (createMinimalArgs), AlleleSubsettingUtils.java, GATKVariantContextUtils.java and AlignmentUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `gq_log10_from_likelihoods` ports htsjdk 4.2.0 GenotypeLikelihoods.java and GeneralUtils.java,
 // the GQ of `genotype_log10_p_error` htsjdk GenotypeBuilder.java (Copyright The Broad Institute;
 // MIT License).

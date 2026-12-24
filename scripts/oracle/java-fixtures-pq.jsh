@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 //
 // Black-box validation of the clean-room PriorityQueue / max-min tie specification in
 // docs/superpowers/research/2026-12-05-java-behaviour-specs/priority-queue.md.

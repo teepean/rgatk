@@ -1,5 +1,5 @@
 // Ported from GATK 4.6.2.0 FlowBasedKeyCodec.java and FlowBasedReadUtils.java (findLeftClipping,
-// findRightClipping) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0
+// findRightClipping) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE
 // and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! Flow keys: a base sequence in flow space. Under the flow order `TGCA`, `GGAAT` is the key

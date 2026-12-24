@@ -2,7 +2,7 @@
 // CommandLineProgram.java (plugin argument checks, BadTempDir), HaplotypeCallerEngine.java
 // (validateAndInitializeArgs: the --floor-blocks error), HaplotypeCaller.java and
 // ModeArgumentUtils.java (the --flow-mode values) (Copyright Broad Institute, Inc.; Apache License
-// 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! `rgatk HaplotypeCaller`: GATK's options for germline calling in normal (VCF) mode and in
 //! `-ERC GVCF` mode, and `--flow-mode ADVANCED`'s command line.

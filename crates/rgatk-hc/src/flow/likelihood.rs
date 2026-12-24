@@ -3,7 +3,7 @@
 // calculateLog10DynamicReadQualThreshold and its table), FlowBasedReadUtils.java
 // (getReadGroupInfo, findFirstUsableFlowOrder), GATKRead.java (commonToString) and ReadUtils.java
 // (getReadIndexForReferenceCoordinate) (Copyright Broad Institute, Inc.; Apache License 2.0, see
-// LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! GATK's flow likelihood engine, `FlowBasedAlignmentLikelihoodEngine`, as `--flow-mode ADVANCED`
 //! builds it: `fbargs` at the mode's values (`flow-likelihood-optimized-comp`, trimming to the

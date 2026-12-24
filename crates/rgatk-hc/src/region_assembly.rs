@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, AssemblyResultSet.java, AssemblyRegion.java, AlignmentUtils.java and ReadFilterLibrary.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, AssemblyResultSet.java, AssemblyRegion.java, AlignmentUtils.java and ReadFilterLibrary.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! One assembly region through `HaplotypeCallerEngine.callRegion` (HaplotypeCallerEngine.java:
 //! 754-873) in normal mode, up to the point where the region's haplotypes and reads go to the
 //! PairHMM:

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 BaseEdge.java and MultiSampleEdge.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 BaseEdge.java and MultiSampleEdge.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The assembly-graph edges. GATK edges compare by identity; here identity is the graph's
 //! [`EdgeId`](super::digraph::EdgeId). Multiplicities are Java `int`s: additions wrap.
 

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyRegionTrimmer.java, AssemblyRegion.java (trim), AssemblyRegionArgumentCollection.java, TandemRepeat.java, GATKVariantContextUtils.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyRegionTrimmer.java, AssemblyRegion.java (trim), AssemblyRegionArgumentCollection.java, TandemRepeat.java, GATKVariantContextUtils.java and SimpleInterval.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `AssemblyRegionTrimmer.trim` (the default, non-legacy trimming): the span of the events that
 //! overlap the region's active span, and that span padded per event (20 for a SNP, 75 for an
 //! indel, 75 plus the longest tandem-repeat stretch for an indel in a short tandem repeat),

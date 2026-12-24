@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ChromosomeCounts.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ChromosomeCounts.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The counts are htsjdk 4.2.0 (MIT) VariantContextUtils.calculateChromosomeCounts and
 // VariantContext.getCalledChrCount.
 //! `ChromosomeCounts`: INFO AN, AC and AF from the called genotype.
