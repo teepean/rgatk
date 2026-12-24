@@ -153,7 +153,7 @@ pub struct ReadSource {
     source: Source,
     /// Set by [`ReadSource::name_missing_sample`]: reads that name no read group of `header`
     /// get this one's ID.
-    default_read_group: Option<&'static str>,
+    default_read_group: Option<Vec<u8>>,
 }
 
 /// The sample, and the ID of the read group added for it, of reads whose header names none
@@ -306,8 +306,9 @@ impl ReadSource {
 
     /// Not in GATK, which refuses such reads: when the header names no sample (no `@RG` line, or
     /// none with `SM`), makes all reads one sample, [`DEFAULT_SAMPLE`], and returns true. Every
-    /// `@RG` line gets that `SM` and keeps its other fields, a read group of that ID is added,
-    /// and from here on a read without `RG`, or whose `RG` is not in the header, gets it. So the
+    /// `@RG` line gets that `SM` and keeps its other fields. From here on a read without `RG`, or
+    /// whose `RG` is not in the header, gets the header's read group if there is exactly one (so
+    /// in flow mode it has its flow order), else one added with the ID [`DEFAULT_SAMPLE`]. So the
     /// rest of the run sees the reads as if they had been given a read group (`samtools
     /// addreplacerg`). A header that names a sample is left alone, and false is returned.
     pub fn name_missing_sample(&mut self) -> bool {
@@ -315,13 +316,19 @@ impl ReadSource {
             return false;
         }
         let groups = self.header.read_groups_mut();
-        groups.entry(DEFAULT_SAMPLE.into()).or_default();
+        let default = match groups.keys().next() {
+            Some(id) if groups.len() == 1 => id.to_vec(),
+            _ => {
+                groups.entry(DEFAULT_SAMPLE.into()).or_default();
+                DEFAULT_SAMPLE.into()
+            }
+        };
         for group in groups.values_mut() {
             group
                 .other_fields_mut()
                 .insert(rg_tag::SAMPLE, DEFAULT_SAMPLE.into());
         }
-        self.default_read_group = Some(DEFAULT_SAMPLE);
+        self.default_read_group = Some(default);
         true
     }
 
@@ -380,7 +387,7 @@ impl ReadSource {
         );
         let path = &self.path;
         let header = &self.header;
-        let default_read_group = self.default_read_group;
+        let default_read_group = self.default_read_group.as_deref();
         let reads_err = |e: io::Error| HcError::Reads {
             path: path.clone(),
             message: e.to_string(),
@@ -787,7 +794,7 @@ struct Query<'a> {
     block: Vec<u8>,
     done: bool,
     /// [`ReadSource::default_read_group`].
-    default_read_group: Option<&'static str>,
+    default_read_group: Option<&'a [u8]>,
 }
 
 impl Query<'_> {

@@ -163,6 +163,29 @@ fn flow_mode_needs_a_flow_order() {
     }
 }
 
+/// The header's only read group has no `SM`, and some reads lack `RG`: they belong to it, so flow
+/// mode has their flow order.
+#[test]
+fn reads_without_rg_join_the_only_read_group() {
+    let case = flow_case("flow_basic");
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = flow_run_config(&case, dir.path(), "vcf", 8);
+    let text = sam_text(&flow_input(&case), Form::NoSm);
+    let mut mixed = String::new();
+    for (i, line) in text.lines().enumerate() {
+        let drop_rg = !line.starts_with('@') && i % 3 == 0;
+        let fields = line
+            .split('\t')
+            .filter(|f| !(drop_rg && f.starts_with("RG:Z:")));
+        mixed.push_str(&fields.collect::<Vec<_>>().join("\t"));
+        mixed.push('\n');
+    }
+    assert!(mixed.len() < text.len());
+    c.input = bam_from_sam_text(dir.path(), "mixed", &mixed);
+    let golden = String::from_utf8(flow_golden("flow_basic", "vcf")).unwrap();
+    assert!(run(&c) == golden.replace("\tFORMAT\ts1\n", "\tFORMAT\tsample\n"));
+}
+
 /// A header that names a sample is left alone: a read without `RG` is still filtered out and a
 /// dangling `RG` is still GATK's error (the golden suites' cases), so nothing is renamed.
 #[test]
