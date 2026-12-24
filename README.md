@@ -7,8 +7,8 @@ with no Java and no C libraries. It uses every core and writes the same records 
 whatever the thread count. On a 10-core Mac a whole-genome HaplotypeCaller run took 1,426 s
 against GATK's 18,962 s.
 
-Status: version 0.1.0, the first release. The real-data checks against GATK are listed under
-[Accuracy and performance](#accuracy-and-performance).
+Status: the source is at version 0.2.0, not released yet; the latest release is 0.1.0. The
+real-data checks against GATK are listed under [Accuracy and performance](#accuracy-and-performance).
 
 - [Supported tools](#supported-tools)
 - [Install](#install)

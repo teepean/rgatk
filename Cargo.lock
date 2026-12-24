@@ -806,7 +806,7 @@ checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 
 [[package]]
 name = "rgatk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "rgatk-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "md-5",
  "noodles",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "rgatk-compare"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "noodles",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "rgatk-hc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "noodles",
@@ -853,11 +853,11 @@ dependencies = [
 
 [[package]]
 name = "rgatk-java"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "rgatk-markdup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bstr",
  "jiff",
