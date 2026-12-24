@@ -7,8 +7,8 @@ with no Java and no C libraries. It uses every core and writes the same records 
 whatever the thread count. On a 10-core Mac a whole-genome HaplotypeCaller run took 1,426 s
 against GATK's 18,962 s.
 
-Status: the source is at version 0.2.0, not released yet; the latest release is 0.1.0. The
-real-data checks against GATK are listed under [Accuracy and performance](#accuracy-and-performance).
+Status: version 0.2.0. The real-data checks against GATK are listed under
+[Accuracy and performance](#accuracy-and-performance).
 
 - [Supported tools](#supported-tools)
 - [Install](#install)
@@ -73,7 +73,7 @@ macOS and Linux.
 macOS and Linux:
 
 ```sh
-VERSION=0.1.0
+VERSION=0.2.0
 TARGET=aarch64-apple-darwin      # or one of the other targets above
 NAME=rgatk-v$VERSION-$TARGET
 BASE=https://github.com/teepean/rgatk/releases/download/v$VERSION
@@ -89,7 +89,7 @@ rgatk --version
 Windows (PowerShell):
 
 ```powershell
-$Version = "0.1.0"
+$Version = "0.2.0"
 $Target  = "x86_64-pc-windows-msvc"     # or aarch64-pc-windows-msvc
 $Name    = "rgatk-v$Version-$Target"
 $Base    = "https://github.com/teepean/rgatk/releases/download/v$Version"
@@ -182,13 +182,14 @@ rgatk records in the output. GATK's own thread and JVM options (`--java-options`
 ## Using rgatk with wgsextract-cli
 
 wgsextract-cli runs `gatk` for MarkDuplicates (when it aligns Ultima reads), HaplotypeCaller
-(`call small --caller gatk`) and GenotypeGVCFs (`--reference-evidence gvcf`). It looks for `gatk`
+(`call small --caller gatk`) and GenotypeGVCFs (`--reference-evidence gvcf`). Its own command
+`wgsextract tools get rgatk` installs the rgatk release it is pinned to. It also looks for `gatk`
 on `PATH` before it uses its own pixi GATK environment, so putting rgatk's directory first on
 `PATH` is enough:
 
 ```sh
-export PATH="$HOME/opt/rgatk-v0.1.0-aarch64-apple-darwin:$PATH"
-gatk --version                  # rgatk 0.1.0
+export PATH="$HOME/opt/rgatk-v0.2.0-aarch64-apple-darwin:$PATH"
+gatk --version                  # rgatk 0.2.0
 wgsextract call small --caller gatk -r 20 ...
 ```
 
@@ -198,15 +199,8 @@ bands, and its scatter mode (one HaplotypeCaller per interval shard). wgsextract
 `--pair-hmm-neon` and `--gpu` options do not go through the `gatk` command (they start GATK's jar
 with Java, or run Parabricks), so they do not use rgatk.
 
-**The version check.** wgsextract-cli runs `gatk --version` and parses the version number. rgatk
-prints `rgatk 0.1.0`, which wgsextract-cli (as of December 2026) reads as GATK version 0.1.0.
-Two things follow:
-
-- With a region (`-r`), wgsextract-cli reads an indexed CRAM 3.0 directly only when the banner is
-  GATK 4.6.2.0's; with rgatk it first copies the region into a temporary BAM with samtools. The
-  results are the same.
-- Without a region, it refuses CRAM 3.1 input for any GATK older than 4.7, as it does for GATK
-  4.6.2.0 itself, although rgatk reads CRAM 3.1. Give a region, or convert the input.
+**The version check.** wgsextract-cli recognises rgatk by the `rgatk 0.2.0` that `gatk --version`
+prints. It then lets rgatk read an indexed CRAM directly, CRAM 3.1 included.
 
 **End-to-end results.** Run through wgsextract-cli (last checked at its commit 48d715a,
 December 2026), rgatk's final outputs have the same records as real GATK's:
