@@ -67,6 +67,10 @@ record decoded with the same reader; for VCF and gVCF output, the header apart f
   ([2026-12-hc-flow-gvcf.md](superpowers/results/2026-12-hc-flow-gvcf.md)).
 - **Flow mode at ploidy 1 with allele filtering**, where GATK stops: an indirect gate passed
   (7,205 VCF and 50,359 gVCF records, identical at 1, 2, 3, 8 and 10 threads).
+- **Files from DNA testing companies** (tellmeGen, MyHeritage, Nebula Genomics, Dante Labs, YSEQ,
+  Sequencing.com), on Linux: every gVCF and GenotypeGVCFs record compared is identical to GATK
+  with its Java PairHMM, on whole chromosomes of three files and small regions of ten
+  ([2026-12-company-files.md](superpowers/results/2026-12-company-files.md)).
 
 ### GenotypeGVCFs
 

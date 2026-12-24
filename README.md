@@ -238,17 +238,26 @@ a private Ultima whole genome (CRAM, GRCh37, 32.7M records) and the public Ultim
   records.
 - Flow mode, Ultima HG002 chr20: 127,067 identical VCF records and 1,408,835 identical gVCF
   records (BAM input; CRAM input also identical).
-- HaplotypeCaller gVCFs from two private whole genomes on Linux, with GATK's Java PairHMM: every
-  record compared is identical.
+- HaplotypeCaller gVCFs from files delivered by DNA testing companies, on Linux, with GATK's Java
+  PairHMM: every record compared is identical.
 
-  | Sample | Compared with GATK | Identical records | Complete file, rgatk only |
-  |---|---|---:|---:|
-  | tellmeGen (MGI T7) | chr20, X, Y, M | 10,376,845 | 132,124,090 records |
-  | MyHeritage (Ultima) | chr1, 6, 20, X | 24,814,324 | 136,529,275 records |
+  | Company | Sequencer | Compared with GATK | Identical gVCF records |
+  |---|---|---|---:|
+  | tellmeGen | MGI DNBSEQ-T7 | chr20, X, Y, M | 10,376,845 |
+  | tellmeGen, second file | MGI DNBSEQ-T7 | small regions | 49,238 |
+  | MyHeritage | Ultima | chr1, 6, 20, X | 24,814,324 |
+  | Nebula Genomics | MGI DNBSEQ-T7 | small regions | 59,377 |
+  | Nebula Genomics, 0.4x | Illumina HiSeq X | chr20, X, Y, M | 80,171 |
+  | Dante Labs | Illumina NovaSeq 6000 | small regions | 126,449 |
+  | YSEQ | MGI DNBSEQ-G400 | small regions | 259,833 |
+  | Sequencing.com | MGI DNBSEQ-G400 or T7+ | small regions | 41,479 |
 
-  rgatk also ran on both complete files without errors, but that output was not compared with a
-  whole-genome GATK run. Against GATK's default (Intel GKL) PairHMM, 211 records differ on
-  tellmeGen chr20 and 50 on the four MyHeritage chromosomes, none in genotype.
+  "Small regions" are about 1.7 Mb from six chromosomes. These are private files, one or two per
+  company, so other files from the same company can differ. GATK's default (Intel GKL) PairHMM
+  differs in a few records, none in genotype. The YSEQ file and the 0.4x Nebula file have no read
+  group: GATK and rgatk 0.2.0 need one added, rgatk 0.2.1 and later do not. Regions, complete-file
+  runs and limits:
+  [company files](docs/superpowers/results/2026-12-company-files.md).
 - GenotypeGVCFs, whole genome: 1,777,249 identical records.
 - Records are identical at every thread count tested (1, 2, 3, 8, 10 and 32).
 - The htslib, samtools and bcftools test files (1,332 input variants): every difference is a
@@ -282,6 +291,7 @@ in [docs/superpowers/results/](docs/superpowers/results/):
 [flow mode VCF](docs/superpowers/results/2026-12-hc-flow-vcf.md),
 [flow mode GVCF](docs/superpowers/results/2026-12-hc-flow-gvcf.md),
 [GenotypeGVCFs](docs/superpowers/results/2026-12-ggvcf-gate.md),
+[company files](docs/superpowers/results/2026-12-company-files.md),
 [differential corpus](docs/superpowers/results/2026-12-hts-corpus.md).
 
 ## Known differences from GATK
