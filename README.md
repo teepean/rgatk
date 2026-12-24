@@ -234,6 +234,17 @@ a private Ultima whole genome (CRAM, GRCh37, 32.7M records) and the public Ultim
   records.
 - Flow mode, Ultima HG002 chr20: 127,067 identical VCF records and 1,408,835 identical gVCF
   records (BAM input; CRAM input also identical).
+- HaplotypeCaller gVCFs from two private whole genomes on Linux, with GATK's Java PairHMM: every
+  record compared is identical.
+
+  | Sample | Compared with GATK | Identical records | Complete file, rgatk only |
+  |---|---|---:|---:|
+  | tellmeGen (MGI T7) | chr20, X, Y, M | 10,376,845 | 132,124,090 records |
+  | MyHeritage (Ultima) | chr1, 6, 20, X | 24,814,324 | 136,529,275 records |
+
+  rgatk also ran on both complete files without errors, but that output was not compared with a
+  whole-genome GATK run. Against GATK's default (Intel GKL) PairHMM, 211 records differ on
+  tellmeGen chr20 and 50 on the four MyHeritage chromosomes, none in genotype.
 - GenotypeGVCFs, whole genome: 1,777,249 identical records.
 - Records are identical at every thread count tested (1, 2, 3, 8, 10 and 32).
 - The htslib, samtools and bcftools test files (1,332 input variants): every difference is a
