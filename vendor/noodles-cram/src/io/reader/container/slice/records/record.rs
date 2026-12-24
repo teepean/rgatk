@@ -67,6 +67,7 @@ impl<'c> Record<'c> {
         &'a self,
         header: &'a sam::Header,
         reference_sequences: &'a ReferenceSequences<'c>,
+        slice_reference_end: Option<usize>,
         substitution_matrix: &'a SubstitutionMatrix,
         data: &'a [(Tag, Value<'c>)],
         features: &'a [Feature<'c>],
@@ -75,9 +76,17 @@ impl<'c> Record<'c> {
             .reference_sequence_index
             .and_then(|i| reference_sequences.get(i));
 
+        // rgatk: in a multi-reference slice htsjdk fetches the reference per record, over the
+        // record's span (Slice.java:593-596).
+        let reference_region_end = match reference_sequences {
+            ReferenceSequences::Many(_) => self.alignment_end().map(usize::from),
+            _ => slice_reference_end,
+        };
+
         crate::Record {
             header: Some(header),
             reference_sequence,
+            reference_region_end,
             substitution_matrix,
             bam_flags: self.bam_flags,
             cram_flags: self.cram_flags,

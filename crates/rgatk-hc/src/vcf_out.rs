@@ -91,7 +91,7 @@ const FLOW_INFO_LINES: &[(&str, bool)] = &[
 
 /// What rgatk says about `--flow-mode ADVANCED` at `--sample-ploidy 1` with allele filtering,
 /// where GATK 4.6.2.0 has no answer: the header note's description and the run's warning.
-pub const FLOW_PLOIDY1_NOTE_TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.";
+pub const FLOW_PLOIDY1_NOTE_TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.";
 
 /// Whether a flow-mode run at `ploidy` with `cfg` gets the ploidy-1 note and warning: ploidy 1
 /// with allele filtering.

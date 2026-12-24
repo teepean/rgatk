@@ -13,7 +13,7 @@ GATK (https://github.com/broadinstitute/gatk), tag 4.6.2.0
 Copyright 2021 Broad Institute, Inc.
 Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0);
 a copy is in LICENSE.
-rgatk matches GATK 4.6.2.0 behaviour and, from Phase 3 on, ports GATK code.
+rgatk matches GATK 4.7.0.0 behaviour and, from Phase 3 on, ports GATK code.
 tests/fixtures/hc/flow/jukebox.sam (and the test inputs and goldens built from it) is derived from
 GATK's src/test/resources/large/input_jukebox_for_test.bam (real Ultima Genomics reads). Changes:
 converted to SAM, the reads moved from chr9 to the contig chr9_81140000 (positions shifted by
@@ -57,15 +57,15 @@ notice is preserved.
 crates/rgatk-java/src/jmath.rs is written from it (and from the Java SE specification of
 StrictMath, which requires fdlibm results).
 
-Picard (https://github.com/broadinstitute/picard), tag 3.4.0
+Picard (https://github.com/broadinstitute/picard), tags 3.4.0 and 3.5.0
 Copyright (c) 2017-2021 Broad Institute
 Licensed under the MIT License.
 
-htsjdk (https://github.com/samtools/htsjdk), tag 4.2.0
+htsjdk (https://github.com/samtools/htsjdk), tags 4.2.0 and 5.0.0
 Copyright (c) 2012 The Broad Institute
 Licensed under the MIT License.
 
-Behaviour is matched to GATK 4.6.2.0 (https://github.com/broadinstitute/gatk).
+Behaviour is matched to GATK 4.7.0.0 (https://github.com/broadinstitute/gatk).
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in

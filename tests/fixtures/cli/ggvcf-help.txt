@@ -2,7 +2,7 @@ USAGE: GenotypeGVCFs [arguments]
 
 Perform joint genotyping on a single-sample GVCF from HaplotypeCaller or a multi-sample GVCF from CombineGVCFs or
 GenomicsDBImport
-Version:4.6.2.0
+Version:4.7.0.0
 
 
 Required Arguments:
@@ -219,6 +219,10 @@ Optional Arguments:
 --num-reference-samples-if-no-call <Integer>
                               Number of hom-ref genotypes to infer at sites not present in a panel  Default value: 0. 
 
+--output-cram-version <String>The CRAM version ('3.0' or '3.1') to write for CRAM output. Ignored for BAM/SAM output.
+                              Note that CRAM 3.1 (the default) cannot be read by tools that only support CRAM 3.0. 
+                              Default value: 3.1. 
+
 --pedigree,-ped <GATKPath>    Pedigree file for determining the population "founders"  Default value: null. 
 
 --population-callset,-population <FeatureInput>
@@ -277,6 +281,9 @@ Optional Arguments:
 --sites-only-vcf-output <Boolean>
                               If true, don't emit genotype fields when writing vcf file output.  Default value: false.
                               Possible values: {true, false} 
+
+--somatic-quality-threshold <Double>
+                              SQ threshold to emit variant to VCF.  Default value: 3.0. 
 
 --standard-min-confidence-threshold-for-calling,-stand-call-conf <Double>
                               The minimum phred-scaled confidence threshold at which variants should be called  Default

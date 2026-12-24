@@ -1,4 +1,7 @@
-# MarkDuplicates flow-mode golden set (GATK 4.6.2.0)
+# MarkDuplicates flow-mode golden set (GATK 4.7.0.0)
+
+Files whose records are the same under 4.6.2.0 and 4.7.0.0 were not replaced, so their headers still
+name 4.6.2.0 ([what changed](../../../docs/superpowers/results/2026-12-gatk-4.7.md)).
 
 Inputs: `tests/fixtures/markdup/*.sam` (hand-designed; `scripts/gen-markdup-fixtures.py` emits them
 deterministically, but the committed `.sam` files are authoritative). Argument sets: `tests/fixtures/markdup/argsets.tsv`.

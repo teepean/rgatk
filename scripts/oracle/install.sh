@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Install the GATK 4.6.2.0 oracle into oracle/ (idempotent), with the JDK 17 it runs on: Homebrew's
+# Install the GATK 4.7.0.0 oracle (GATK_VERSION: another one) into oracle/ (idempotent), with the JDK 17 it runs on: Homebrew's
 # openjdk@17 on macOS, otherwise Eclipse Temurin 17 unpacked into oracle/jdk-17 (no root needed).
 # With ORACLE_JAVA_HOME set, that JDK is used and nothing is installed for Java.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VER=4.6.2.0
+VER="${GATK_VERSION:-4.7.0.0}"
 JAR="$ROOT/oracle/gatk-$VER/gatk-package-$VER-local.jar"
 if [ -n "${ORACLE_JAVA_HOME:-}" ]; then
   :

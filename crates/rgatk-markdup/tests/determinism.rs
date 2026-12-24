@@ -422,7 +422,7 @@ fn chunked_cram_equals_sequential_writer() {
     w.write_alignment_header(&header).unwrap();
     for i in 0..N {
         large_record(i, &mut b);
-        prepare(&mut b, &header).unwrap();
+        prepare(&mut b, &header, None).unwrap();
         w.write_alignment_record(&header, &CramRecord::new(&b).unwrap())
             .unwrap();
     }

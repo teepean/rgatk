@@ -433,6 +433,8 @@ pub const GGVCF_OPTIONS: &[OptionSpec] = &[
         RejectedUnlessDefault,
         Is("0"),
     ),
+    // GATK reads it only when it writes a CRAM, which this tool never does.
+    opt("output-cram-version", &[], Value, NoEffect, Is("3.1")),
     opt("pedigree", &["ped"], Value, RejectedUnlessDefault, Null),
     opt(
         "population-callset",
@@ -478,6 +480,13 @@ pub const GGVCF_OPTIONS: &[OptionSpec] = &[
         Flag,
         RejectedUnlessDefault,
         Is("false"),
+    ),
+    opt(
+        "somatic-quality-threshold",
+        &[],
+        Value,
+        RejectedUnlessDefault,
+        Is("3.0"),
     ),
     opt(
         "standard-min-confidence-threshold-for-calling",
@@ -848,7 +857,7 @@ mod tests {
             })
             .collect();
         from_table.sort();
-        assert_eq!(from_help.len(), 116);
+        assert_eq!(from_help.len(), 118);
         assert_eq!(from_help, from_table);
         let blocks = help_blocks();
         for o in GGVCF_OPTIONS.iter().filter(|o| o.class != Rgatk) {
@@ -920,6 +929,7 @@ mod tests {
             no_effect,
             [
                 "QUIET",
+                "output-cram-version",
                 "read-validation-stringency",
                 "seconds-between-progress-updates",
                 "showHidden",

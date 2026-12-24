@@ -2,13 +2,13 @@
 //!
 //! Implements the "rgatk action" column of the decoding table in
 //! docs/superpowers/results/2026-12-markdup-cram.md ("CRAM decode/encode facts"); rows whose
-//! action is "None" (read names, attached mates' TLEN, missing SEQ, MD/NM, multi-ref slices,
-//! CRAM 3.1) need no code here.
+//! action is "None" (read names, attached mates' TLEN, missing SEQ, multi-ref slices, CRAM 3.1)
+//! need no code here.
 use noodles::sam::alignment::Record as _;
 use noodles::{bam, cram, sam};
 
 use crate::error::MarkDupError;
-use crate::tags::Attributes;
+use crate::tags::{Attributes, TagValue};
 
 const POSITION_OFFSET: usize = 4;
 const MAPQ_OFFSET: usize = 9;
@@ -40,7 +40,8 @@ const DEFAULT_QUALITY_SCORE: u8 = b'?' - b'!';
 /// - not paired: no mate reference or position, 0x8 and 0x20 cleared (TLEN kept);
 /// - qualities stored with some 0xFF entries: those become 30 (all 0xFF stays "missing");
 /// - tags: one `RG` (the read-group series value wins over a stored `RG`), arrays signed, then
-///   htsjdk's order and integer types (`tags::Attributes`, as for BAM input).
+///   htsjdk's order and integer types (`tags::Attributes`, as for BAM input);
+/// - mapped: `MD` and `NM` computed from the reference when the CRAM stores none (htsjdk 5).
 ///
 /// `bin` is left as noodles computes it: pass 2 rewrites it for every record.
 pub fn encode_as_htsjdk_bam(
@@ -60,7 +61,7 @@ pub fn encode_as_htsjdk_bam(
         MarkDupError::Cram(format!("record {name}: {e}"))
     })?;
     dst.drain(..4); // block_size
-    apply_htsjdk_decoding(dst)
+    apply_htsjdk_decoding(dst, || record.md_and_nm())
 }
 
 fn read_name(block: &[u8]) -> String {
@@ -68,8 +69,12 @@ fn read_name(block: &[u8]) -> String {
     String::from_utf8_lossy(&block[32..32 + l.saturating_sub(1)]).into_owned()
 }
 
-/// The decode-side fixes on a BAM-encoded block (see `encode_as_htsjdk_bam`).
-fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
+/// The decode-side fixes on a BAM-encoded block (see `encode_as_htsjdk_bam`). `md_and_nm` gives
+/// the record's `MD` and `NM` values, where they can be computed.
+fn apply_htsjdk_decoding(
+    block: &mut Vec<u8>,
+    md_and_nm: impl FnOnce() -> Option<(String, usize)>,
+) -> Result<(), MarkDupError> {
     let data_start = crate::input::data_offset(block)
         .ok_or_else(|| MarkDupError::Cram("malformed BAM encoding of a CRAM record".into()))?;
     let i32_at = |b: &[u8], p: usize| i32::from_le_bytes(b[p..p + 4].try_into().unwrap());
@@ -127,8 +132,33 @@ fn apply_htsjdk_decoding(block: &mut Vec<u8>) -> Result<(), MarkDupError> {
     // `H` is a `byte[]` (`B:c`) and integers take the narrowest type, as `Attributes` does for
     // BAM input.
     let tags = block.split_off(data_start);
+    let computed;
     let mut attrs = Attributes::parse(&tags)
         .map_err(|e| MarkDupError::Cram(format!("record {}: {e}", read_name(block))))?;
+    // Port of htsjdk 5.0.0
+    // htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:541-603
+    // (`restoreBasesAndTags`, called for mapped reads only, Slice.java:584-600): htslib's `cF` tag
+    // says which of the two tags the read had none of (1: `MD`, 2: `NM`) and is dropped; a tag that
+    // is neither stored nor ruled out is computed.
+    if flags & UNMAPPED == 0 {
+        let absent = match attrs.remove(*b"cF") {
+            Some(TagValue::Int(v)) => v,
+            _ => 0,
+        };
+        let need_md = absent & 1 == 0 && attrs.get(*b"MD").is_none();
+        let need_nm = absent & 2 == 0 && attrs.get(*b"NM").is_none();
+        if need_md || need_nm {
+            computed = md_and_nm();
+            if let Some((md, nm)) = &computed {
+                if need_md {
+                    attrs.insert(*b"MD", TagValue::Str(md.as_bytes()));
+                }
+                if need_nm {
+                    attrs.insert(*b"NM", TagValue::Int(*nm as i64));
+                }
+            }
+        }
+    }
     attrs.make_arrays_signed();
     attrs.write(block);
     Ok(())
@@ -161,8 +191,32 @@ mod tests {
     }
 
     fn decoded(mut b: Vec<u8>) -> Vec<u8> {
-        apply_htsjdk_decoding(&mut b).unwrap();
+        apply_htsjdk_decoding(&mut b, || None).unwrap();
         b
+    }
+
+    /// The tags of a decoded block whose computed values are `MD:Z:2`, `NM:i:0`.
+    fn decoded_tags(flags: u16, tags: &[u8]) -> Vec<u8> {
+        let mut b = block(flags, [30, 30], tags);
+        apply_htsjdk_decoding(&mut b, || Some(("2".to_string(), 0))).unwrap();
+        b.split_off(32 + 2 + 4 + 1 + 2)
+    }
+
+    #[test]
+    fn md_and_nm_are_added_when_not_stored() {
+        // Tag codes (little-endian i16): MD 0x444d < NM 0x4d4e.
+        assert_eq!(decoded_tags(0, b""), b"MDZ2\0NMc\0");
+        assert_eq!(decoded_tags(0, b"NMC\x05"), b"MDZ2\0NMc\x05");
+        assert_eq!(decoded_tags(0, b"MDZ1A0\0"), b"MDZ1A0\0NMc\0");
+        assert_eq!(decoded_tags(UNMAPPED, b""), b"");
+    }
+
+    #[test]
+    fn htslibs_cf_tag_rules_md_and_nm_out() {
+        assert_eq!(decoded_tags(0, b"cFC\x01"), b"NMc\0");
+        assert_eq!(decoded_tags(0, b"cFC\x02"), b"MDZ2\0");
+        assert_eq!(decoded_tags(0, b"cFC\x03"), b"");
+        assert_eq!(decoded_tags(UNMAPPED, b"cFC\x03"), b"cFc\x03");
     }
 
     #[test]

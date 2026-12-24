@@ -3,7 +3,7 @@
 //!
 //! Implements the "rgatk action" column of the encoding table in
 //! docs/superpowers/results/2026-12-markdup-cram.md ("CRAM decode/encode facts"); rows whose
-//! action is "None" (MD/NM, lowercase and IUPAC bases, mate attachment, container layout) and
+//! action is "None" (lowercase and IUPAC bases, mate attachment, container layout) and
 //! the header row (noodles' added `@SQ M5`: an accepted, documented difference) need no code
 //! here.
 use std::io;
@@ -27,6 +27,7 @@ const MATE_POSITION_OFFSET: usize = 24;
 
 const PAIRED: u16 = 0x1;
 const PROPER_PAIR: u16 = 0x2;
+const UNMAPPED: u16 = 0x4;
 const MATE_UNMAPPED: u16 = 0x8;
 const MATE_REVERSE: u16 = 0x20;
 const FIRST_OF_PAIR: u16 = 0x40;
@@ -48,13 +49,18 @@ const MISSING_QUALITY_SCORE: u8 = 0xff;
 ///   kept);
 /// - missing QUAL (first byte 0xFF): 0xFF for every base, which both readers decode as `*`;
 /// - tags: an `RG` naming no read group of `header` removed, arrays signed, integers in the
-///   narrowest type, sorted by name;
+///   narrowest type, sorted by name; for a mapped record, `MD` and `NM` equal to what readers
+///   compute from the reference removed (`contig`: the bases of the record's reference sequence);
 /// - a placed record whose CIGAR consumes read bases but has no SEQ (`*`), that keeps a long
 ///   CIGAR in a `CG` tag, or that runs past the end of its reference sequence, is refused
 ///   (`Unsupported`: GATK writes it, rgatk's CRAM writer cannot reproduce it, noodles' writer
 ///   would panic on the last; BAM output can); one whose CIGAR and SEQ lengths differ is an error
 ///   (`Cram`), where noodles would panic.
-pub fn prepare(block: &mut Vec<u8>, header: &sam::Header) -> Result<(), MarkDupError> {
+pub fn prepare(
+    block: &mut Vec<u8>,
+    header: &sam::Header,
+    contig: Option<&[u8]>,
+) -> Result<(), MarkDupError> {
     let data_start = crate::input::data_offset(block)
         .ok_or_else(|| MarkDupError::Cram("malformed BAM record for CRAM output".to_string()))?;
     let i32_at = |b: &[u8], p: usize| i32::from_le_bytes(b[p..p + 4].try_into().unwrap());
@@ -116,6 +122,9 @@ pub fn prepare(block: &mut Vec<u8>, header: &sam::Header) -> Result<(), MarkDupE
             attrs.remove(*b"RG");
         }
     }
+    if flags & UNMAPPED == 0 {
+        strip_md_and_nm(block, &mut attrs, &ops, l_seq, contig);
+    }
     // Port of htsjdk/src/main/java/htsjdk/samtools/cram/structure/ReadTag.java:164-166
     // (`getValueAsByteArray` writes arrays signed) and :175-233 (integers in the narrowest type,
     // as `Attributes::write`; `H` is already a `byte[]`, `B:c`), then the tag order of
@@ -124,6 +133,131 @@ pub fn prepare(block: &mut Vec<u8>, header: &sam::Header) -> Result<(), MarkDupE
     attrs.make_arrays_signed();
     attrs.write_in_name_order(block);
     Ok(())
+}
+
+/// Port of htsjdk 5.0.0
+/// htsjdk/src/main/java/htsjdk/samtools/cram/structure/CRAMCompressionRecord.java:203-239: a mapped
+/// record's `NM` and `MD` are not stored when readers compute the same values (htslib and htsjdk 5
+/// both do); other values are stored as they are. Without a CIGAR or bases nothing is compared and
+/// both are dropped.
+///
+/// Different from htsjdk: both are stored for a read with an insertion after its last aligned
+/// base. htsjdk's reader leaves such an insertion out of `NM` when the read ends its slice
+/// (`noodles_cram::Record::md_and_nm`), so GATK's own files lose the value.
+fn strip_md_and_nm(
+    block: &[u8],
+    attrs: &mut Attributes,
+    ops: &[u32],
+    l_seq: usize,
+    contig: Option<&[u8]>,
+) {
+    if attrs.get(*b"MD").is_none() && attrs.get(*b"NM").is_none() {
+        return;
+    }
+    let (mut strip_md, mut strip_nm) = (true, true);
+    if let (Some(contig), false, false) = (contig, ops.is_empty(), l_seq == 0) {
+        let ends_with_insertion = ops
+            .iter()
+            .rev()
+            .take_while(|&op| !matches!(op & 0xf, 0 | 2 | 3 | 7 | 8))
+            .any(|op| op & 0xf == 1);
+        if ends_with_insertion {
+            return;
+        }
+        let position = i32::from_le_bytes(
+            block[POSITION_OFFSET..POSITION_OFFSET + 4]
+                .try_into()
+                .unwrap(),
+        );
+        let sequence = &block[block.len() - l_seq - l_seq.div_ceil(2)..block.len() - l_seq];
+        let (md, nm) = calculate_md_and_nm(ops, sequence, contig, position.max(0) as usize);
+        if let Some(value) = attrs.get(*b"NM") {
+            strip_nm = *value == TagValue::Int(nm);
+        }
+        if let Some(value) = attrs.get(*b"MD") {
+            strip_md = *value == TagValue::Str(md.as_bytes());
+        }
+    }
+    if strip_nm {
+        attrs.remove(*b"NM");
+    }
+    if strip_md {
+        attrs.remove(*b"MD");
+    }
+}
+
+/// Port of htsjdk 5.0.0 htsjdk/src/main/java/htsjdk/samtools/util/SequenceUtil.java:1013-1077
+/// (`calculateMdAndNm`): `MD` and `NM` of a read from its CIGAR, its bases (`sequence`, in BAM's
+/// 4-bit encoding) and its contig, from the 0-based `position` on.
+fn calculate_md_and_nm(
+    ops: &[u32],
+    sequence: &[u8],
+    contig: &[u8],
+    position: usize,
+) -> (String, i64) {
+    let (mut md, mut nm, mut run) = (String::new(), 0i64, 0usize);
+    let (mut read, mut reference) = (0usize, position);
+    for op in ops {
+        let len = (op >> 4) as usize;
+        match op & 0xf {
+            0 | 7 | 8 => {
+                for i in 0..len {
+                    let Some(&base) = contig.get(reference + i) else {
+                        break;
+                    };
+                    let at = read + i;
+                    let code = (sequence[at / 2] >> if at % 2 == 0 { 4 } else { 0 }) & 0xf;
+                    if code == base_code(base) {
+                        run += 1;
+                    } else {
+                        md.push_str(&run.to_string());
+                        md.push(char::from(base));
+                        run = 0;
+                        nm += 1;
+                    }
+                }
+                if reference + len > contig.len() {
+                    break;
+                }
+                read += len;
+                reference += len;
+            }
+            2 => {
+                md.push_str(&run.to_string());
+                md.push('^');
+                run = 0;
+                let end = (reference + len).min(contig.len());
+                md.extend(
+                    contig[reference.min(end)..end]
+                        .iter()
+                        .map(|&b| char::from(b)),
+                );
+                if reference + len > contig.len() {
+                    break;
+                }
+                reference += len;
+                nm += len as i64;
+            }
+            1 => {
+                read += len;
+                nm += len as i64;
+            }
+            4 => read += len,
+            3 => reference += len,
+            _ => {}
+        }
+    }
+    md.push_str(&run.to_string());
+    (md, nm)
+}
+
+/// BAM's 4-bit code of a reference base (`=ACMGRSVTWYHKDBN`), which is also the set of bases it
+/// stands for (`SequenceUtil.bases`); 0 for anything else.
+fn base_code(base: u8) -> u8 {
+    b"=ACMGRSVTWYHKDBN"
+        .iter()
+        .position(|&b| b == base.to_ascii_uppercase())
+        .map_or(if base == b'.' { 15 } else { 0 }, |code| code as u8)
 }
 
 /// The checks of a placed record (see `prepare`).
@@ -360,7 +494,70 @@ mod tests {
     }
 
     fn prepared(mut b: Vec<u8>) -> Result<Vec<u8>, MarkDupError> {
-        prepare(&mut b, &header()).map(|()| b)
+        prepare(&mut b, &header(), Some(&[b'C'; 100])).map(|()| b)
+    }
+
+    /// The tags left of `tags` after preparing a read at chr1:10 on a contig of `reference` from
+    /// there on; its bases are all `A` (`block`).
+    fn stored(flags: u16, cigar: &[u32], l_seq: usize, reference: &[u8], tags: &[u8]) -> Vec<u8> {
+        let mut contig = vec![b'C'; 9];
+        contig.extend_from_slice(reference);
+        contig.resize(100, b'C');
+        let mut b = block(flags, cigar, l_seq, &vec![30; l_seq], tags);
+        prepare(&mut b, &header(), Some(&contig)).unwrap();
+        b.split_off(crate::input::data_offset(&b).unwrap())
+    }
+
+    #[test]
+    fn md_and_nm_that_readers_compute_are_not_stored() {
+        // 2M1D2M1I1M: AA, deleted G, AT, inserted A, A.
+        let cigar = [2 << 4, 1 << 4 | 2, 2 << 4, 1 << 4 | 1, 1 << 4];
+        let reference = b"AAGATA";
+        assert_eq!(
+            stored(0, &cigar, 6, reference, b"MDZ2^G1T1\0NMC\x03XAc\x01"),
+            b"XAc\x01"
+        );
+        // A value readers would not compute is stored, whatever the other one is.
+        assert_eq!(
+            stored(0, &cigar, 6, reference, b"MDZ2^G1T1\0NMC\x02"),
+            b"NMc\x02"
+        );
+        assert_eq!(
+            stored(0, &cigar, 6, reference, b"MDZ2^G2T0\0NMC\x03"),
+            b"MDZ2^G2T0\0"
+        );
+        // An unmapped read's are stored as they are.
+        assert_eq!(
+            stored(0x4, &[], 6, reference, b"MDZ6\0NMC\0"),
+            b"MDZ6\0NMc\0"
+        );
+    }
+
+    #[test]
+    fn md_and_nm_of_a_read_ending_with_an_insertion_are_stored() {
+        let tags = b"MDZ2\0NMc\x01";
+        let insertion_then_clip = [2 << 4, 1 << 4 | 1, 1 << 4 | 4];
+        assert_eq!(stored(0, &insertion_then_clip, 4, b"AAAA", tags), tags);
+        // One before the last aligned base is computed by every reader.
+        let insertion_inside = [1 << 4, 1 << 4 | 1, 1 << 4];
+        assert_eq!(stored(0, &insertion_inside, 3, b"AAAA", tags), b"");
+    }
+
+    #[test]
+    fn md_and_nm_calculation() {
+        let bases = [0x18, 0x4f]; // A T G N
+        let contig = b"ATGNRA";
+        let of = |ops: &[u32], at| calculate_md_and_nm(ops, &bases, contig, at);
+        // N against N is a match; an ambiguity code matches only itself.
+        assert_eq!(of(&[4 << 4], 0), ("4".to_string(), 0));
+        assert_eq!(of(&[4 << 4], 1), ("0T0G0N0R0".to_string(), 4));
+        // Past the contig's end nothing is compared.
+        assert_eq!(of(&[4 << 4], 5), ("1".to_string(), 0));
+        // 1S1M2N2M: clip and skip count nowhere.
+        assert_eq!(
+            of(&[1 << 4 | 4, 1 << 4, 2 << 4 | 3, 2 << 4], 1),
+            ("1R0A0".to_string(), 2)
+        );
     }
 
     const M2: u32 = 2 << 4;

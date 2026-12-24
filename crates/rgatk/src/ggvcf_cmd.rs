@@ -23,7 +23,7 @@ const NULL: &str = "null";
 
 const SUPPORTS_ONLY: &str = "rgatk GenotypeGVCFs supports only";
 
-/// Performs joint genotyping on a single-sample gVCF from HaplotypeCaller (GATK 4.6.2.0
+/// Performs joint genotyping on a single-sample gVCF from HaplotypeCaller (GATK 4.7.0.0
 /// GenotypeGVCFs: one sample, VCF output).
 ///
 /// Every GATK GenotypeGVCFs option is accepted with its GATK spelling (`--name value`, short
@@ -57,6 +57,9 @@ pub struct GenotypeGvcfsArgs {
     /// No effect (ERROR, WARNING, INFO or DEBUG).
     #[arg(long = "verbosity", value_parser = log_level)]
     verbosity: Option<String>,
+    /// No effect (the version of CRAM output, which this tool does not write).
+    #[arg(long = "output-cram-version")]
+    output_cram_version: Option<String>,
     /// No effect.
     #[arg(long = "QUIET", value_parser = parse_bool)]
     quiet: Option<bool>,

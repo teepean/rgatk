@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Run the Picard oracle (Picard 3.4.0 as bundled in GATK 4.6.2.0, through Picard's own command
+# Run the Picard oracle (Picard 3.5.0 as bundled in GATK 4.7.0.0, through Picard's own command
 # line, i.e. `java -jar picard.jar`): scripts/oracle/picard <Tool> <args...>
 # GATK_XMX sets the Java heap (default 8g).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+VER="${GATK_VERSION:-4.7.0.0}"
 JH="$("$ROOT/scripts/oracle/java-home")"
 exec "$JH/bin/java" -Duser.language=en -Duser.country=US -Xmx${GATK_XMX:-8g} \
-  -cp "$ROOT/oracle/gatk-4.6.2.0/gatk-package-4.6.2.0-local.jar" picard.cmdline.PicardCommandLine "$@"
+  -cp "$ROOT/oracle/gatk-$VER/gatk-package-$VER-local.jar" picard.cmdline.PicardCommandLine "$@"

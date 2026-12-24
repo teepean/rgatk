@@ -27,6 +27,19 @@ const KNOWN_FAILURES: &[(&str, &str)] = &[
     ("past_end.cram_both", "pe1"),
 ];
 
+/// Record differences from GATK that rgatk keeps on purpose, as (fixture.case, every record
+/// difference of the run). htsjdk 5 decodes a mapped read that htsjdk wrote without bases (read
+/// length 0) with the CIGAR `0M`, losing the stored one
+/// (`CRAMRecordReadFeatures.restoreBasesAndTags`, its first lines); htsjdk 4.2.0 and rgatk give
+/// the stored CIGAR ("CRAM edge cases" in docs/known-differences.md).
+const KNOWN_RECORD_DIFFS: &[(&str, &[&str])] = &[(
+    "cram_edges.cram_in_gatk",
+    &[
+        "record 6 (sec_noseq): CIGAR expected [Op { kind: Match, len: 0 }], \
+       actual [Op { kind: Match, len: 40 }]",
+    ],
+)];
+
 /// The time zone the goldens were made in (scripts/oracle/make-markdup-cases.sh).
 const GOLDEN_TZ: &str = "America/St_Johns";
 
@@ -319,7 +332,22 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
         ..BamDiffOptions::STRICT
     };
     let bd = diff_bams_with(&expected_out, &out, &compare).unwrap();
-    if !bd.is_empty() {
+    let known = KNOWN_RECORD_DIFFS
+        .iter()
+        .find(|(k, _)| *k == id)
+        .map(|(_, diffs)| *diffs);
+    let as_known = known.is_some_and(|diffs| {
+        bd.header_diffs.is_empty()
+            && bd
+                .record_diffs
+                .iter()
+                .map(String::as_str)
+                .eq(diffs.iter().copied())
+    });
+    if let (Some(diffs), false) = (known, as_known) {
+        problems.push(format!("output: not the documented differences {diffs:?}"));
+    }
+    if !bd.is_empty() && !as_known {
         problems.push(format!(
             "output: {} header diffs {:?}; {} record diffs, first: {:?}",
             bd.header_diffs.len(),
@@ -335,7 +363,7 @@ fn check(case: &Case, fixture: &str, extra: &[(&str, &str)]) -> Option<String> {
             md.iter().take(5).collect::<Vec<_>>()
         ));
     }
-    if case.output == "bam" {
+    if case.output == "bam" && !as_known {
         if let Some(d) = first_block_difference(&expected_out, &out) {
             problems.push(format!("raw record blocks: {d}"));
         }

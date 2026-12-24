@@ -311,18 +311,62 @@ fn prefixed_records(mut prefixed: &[u8]) -> impl Iterator<Item = Result<&[u8], M
     })
 }
 
+/// The contig of the last record asked for: a batch's records are mostly on one.
+struct Contig {
+    repository: fasta::Repository,
+    last: Option<(i32, Arc<fasta::record::Sequence>)>,
+}
+
+impl Contig {
+    fn new(repository: fasta::Repository) -> Self {
+        Contig {
+            repository,
+            last: None,
+        }
+    }
+
+    /// The bases of the contig a BAM record block is on: None when it is on none, or on one the
+    /// header or the FASTA lacks (which the encoding then reports).
+    fn of(&mut self, block: &[u8], header: &sam::Header) -> Result<Option<&[u8]>, MarkDupError> {
+        let Some(id) = block
+            .first_chunk::<4>()
+            .map(|b| i32::from_le_bytes(*b))
+            .filter(|&id| id >= 0)
+        else {
+            return Ok(None);
+        };
+        if self.last.as_ref().is_none_or(|(last, _)| *last != id) {
+            self.last = match header.reference_sequences().get_index(id as usize) {
+                Some((name, _)) => self
+                    .repository
+                    .get(name)
+                    .transpose()
+                    .map_err(cram_write_error)?
+                    .map(|sequence| (id, sequence)),
+                None => None,
+            };
+        }
+        Ok(self
+            .last
+            .as_ref()
+            .map(|(_, sequence)| (**sequence).as_ref()))
+    }
+}
+
 /// Encodes a batch as noodles' writer encodes those records as one container (after
 /// `cram_encode::prepare`), with the record counter starting at 0, without the EOF container.
 fn encode_batch(header: &sam::Header, eof: &[u8], batch: Batch) -> Result<Vec<u8>, MarkDupError> {
     batch.run.loaded.get_or_init(|| {
         crate::input::preload(&batch.run.repository, header, Some(batch.reference_id));
     });
+    let mut contig = Contig::new(batch.run.repository.clone());
     let mut writer = cram_writer(batch.run.repository, Vec::new());
     let mut scratch = Vec::new();
     for block in prefixed_records(&batch.records) {
         scratch.clear();
         scratch.extend_from_slice(block?);
-        crate::cram_encode::prepare(&mut scratch, header)?;
+        let bases = contig.of(&scratch, header)?;
+        crate::cram_encode::prepare(&mut scratch, header, bases)?;
         let record = CramRecord::new(&scratch)
             .ok_or_else(|| MarkDupError::Cram("malformed BAM record for CRAM output".into()))?;
         writer

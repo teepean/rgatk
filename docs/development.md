@@ -31,13 +31,17 @@ CI runs `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D
 ## Oracle (real GATK, for goldens and gates)
 
     scripts/oracle/install.sh            # JDK 17 (macOS: Homebrew openjdk@17; Linux: Temurin 17
-                                         # into oracle/jdk-17) and GATK 4.6.2.0 into oracle/
+                                         # into oracle/jdk-17) and GATK 4.7.0.0 into oracle/
     scripts/oracle/gatk --version
     scripts/fetch-reference-sources.sh   # shallow clones of Picard 3.4.0 and htsjdk 4.2.0 into reference/
 
 - `ORACLE_JAVA_HOME` points the oracle at another JDK 17; `scripts/oracle/java-home` prints the one
   in use (the `*.jsh` fixture generators run its `jshell`).
-- `oracle/` and `reference/` are git-ignored.
+- `GATK_VERSION=4.6.2.0` in the environment makes `install.sh`, `gatk` and `picard` use that version
+  instead. Results up to rgatk 0.2.1 were made with it
+  ([the move to 4.7](superpowers/results/2026-12-gatk-4.7.md)).
+- `oracle/` and `reference/` are git-ignored. File and line references in the code are to Picard 3.4.0
+  and htsjdk 4.2.0 unless a comment says otherwise.
 - The truth for exact HaplotypeCaller matching is GATK without Intel GKL (macOS arm64, or Linux
   GATK in Java mode). On Linux the flow-mode oracle runs with
   `-XX:+UnlockDiagnosticVMOptions -XX:-UseLibmIntrinsic`, and `scripts/oracle/jmath-math-check.sh`

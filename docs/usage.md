@@ -31,7 +31,7 @@ rgatk is one executable. It picks its command-line rules from the name it is run
 - **Version**: `rgatk --version` (also `gatk --version`, `picard --version`) prints
   `rgatk 0.2.1`.
 
-Every option that GATK 4.6.2.0 / Picard 3.4.0 lists in `--help` for the three tools is known to
+Every option that GATK 4.7.0.0 / Picard 3.5.0 lists in `--help` for the three tools is known to
 rgatk (options GATK hides, such as the pileup-calling details, are refused as unrecognized). Each
 option either has the same effect as in GATK, has no effect on the output and is accepted, or is refused
 by name unless it is at its default value. Nothing that would change the output is silently
@@ -65,7 +65,8 @@ The same in Picard syntax:
 
 **Input and output.** The input is one coordinate-sorted BAM, or CRAM 3.0 or 3.1 (detected by
 content). The output is CRAM 3.0 when `-O` ends in `.cram`, otherwise BAM; SAM output is
-refused. CRAM input or output needs the reference with `-R` / `--REFERENCE_SEQUENCE`, as in GATK:
+refused. With CRAM input, `MD` and `NM` tags that the file does not store are computed, as in GATK
+4.7.0.0. CRAM input or output needs the reference with `-R` / `--REFERENCE_SEQUENCE`, as in GATK:
 
     rgatk MarkDuplicates -I sample.cram -R hs37d5.fa -O out.cram -M metrics.txt \
       --VALIDATION_STRINGENCY SILENT --FLOW_MODE true ...
@@ -100,7 +101,7 @@ FASTA, or that has an `M5` but is not in the FASTA, stops rgatk before it writes
 read ends (one per primary mapped read) and duplicate indexes are held in memory before they are
 spilled to `--TMP_DIR` (the system temporary directory if not given). A read end takes about 56
 bytes in memory, so the default is about 0.9 GB; spill files take about 51 bytes per read end.
-The result does not depend on this value (unlike GATK's, see
+The result does not depend on this value (unlike GATK 4.6.2.0's, see
 [known differences](known-differences.md#markduplicates)).
 
 ## HaplotypeCaller
@@ -129,8 +130,8 @@ wgsextract-cli adds the flag for flow-aware input:
       -O raw.g.vcf.gz --tmp-dir tmpdir --flow-mode ADVANCED --sample-ploidy 2 -L regions.bed \
       -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
 
-**Input.** One coordinate-sorted, indexed BAM, or CRAM 2.1, 3.0 or 3.1 (GATK 4.6.2.0 reads 2.1
-and 3.0). A CRAM's index is a `.crai`, or the `.cram.bai` GATK writes. Give `--read-index` when
+**Input.** One coordinate-sorted, indexed BAM, or CRAM 2.1, 3.0 or 3.1 (as GATK
+4.7.0.0; 4.6.2.0 reads 2.1 and 3.0). A CRAM's index is a `.crai`, or the `.cram.bai` GATK writes. Give `--read-index` when
 the index is not beside the file. The reads must hold one
 sample; a header with several samples is refused (GATK calls them jointly).
 
@@ -170,7 +171,7 @@ band floor as its GQ (GATK's error without `-ERC GVCF`). GVCF mode supports ploi
 - Reads with the legacy `kr` or `ti` flow tags instead of `tp` are read as GATK reads them. Bad
   flow input (no flow tags, a non-Ultima read group, no or a short `FO`, a malformed `tp`/`t0`, a
   read group missing from the header) fails with GATK's message.
-- **Ploidy 1 with allele filtering.** GATK 4.6.2.0 stops with an exception at `--sample-ploidy 1`
+- **Ploidy 1 with allele filtering.** GATK stops with an exception at `--sample-ploidy 1`
   with allele filtering (the mode's default). rgatk runs allele filtering at ploidy 2 and
   everything else at ploidy 1, writes `##rgatkNote=<ID=FlowModePloidy1,...>` into the header and
   prints a warning. With `--flow-filter-alleles false` GATK completes the haploid run, and rgatk

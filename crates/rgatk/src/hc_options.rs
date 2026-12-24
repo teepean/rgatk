@@ -6,7 +6,7 @@
 // Rust by rgatk contributors, 2026.
 
 //! The HaplotypeCaller option table: every option `gatk HaplotypeCaller --help` lists
-//! (tests/fixtures/cli/hc-help.txt, GATK 4.6.2.0), with GATK's short names, plus rgatk's own
+//! (tests/fixtures/cli/hc-help.txt, GATK 4.7.0.0), with GATK's short names, plus rgatk's own
 //! `RGATK_` options.
 //!
 //! Classes (what rgatk does with each value is in `hc_cmd.rs`):
@@ -220,6 +220,8 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("native-pair-hmm-threads", &[], Value, NoEffect, Is("4")),
     opt("native-pair-hmm-use-double-precision", &[], Flag, NoEffect, Is("false")),
     opt("num-reference-samples-if-no-call", &[], Value, RejectedUnlessDefault, Is("0")),
+    // GATK reads it only when it writes a CRAM (`-bamout`), and checks the value only then.
+    opt("output-cram-version", &[], Value, NoEffect, Is("3.1")),
     opt("output-mode", &[], Value, RejectedUnlessDefault, Is("EMIT_VARIANTS_ONLY")),
     opt("pedigree", &["ped"], Value, RejectedUnlessDefault, Null),
     opt("ploidy-regions", &[], Value, RejectedUnlessDefault, Null),
@@ -249,6 +251,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("version", &[], Flag, Implemented, Is("false")),
     // Advanced arguments.
     opt("active-probability-threshold", &[], Value, RejectedUnlessDefault, Is("0.002")),
+    opt("activeregion-alt-multiplier", &[], Value, RejectedUnlessDefault, Is("1.0")),
     opt("adaptive-pruning", &[], Flag, Mode, Is("false")),
     opt("adaptive-pruning-initial-error-rate", &[], Value, RejectedUnlessDefault, Is("0.001")),
     opt("all-site-pls", &[], Flag, RejectedUnlessDefault, Is("false")),
@@ -272,6 +275,7 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("dont-increase-kmer-sizes-for-cycles", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("dont-use-dragstr-priors", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("dragen-378-concordance-mode", &[], Flag, RejectedUnlessDefault, Is("false")),
+    opt("dragen-pd-pair-hmm-implementation", &["pdPpairHMM"], Value, RejectedUnlessDefault, Is("FASTEST_AVAILABLE")),
     opt("emit-ref-confidence", &["ERC"], Value, Implemented, Is("NONE")),
     opt("enable-all-annotations", &[], Flag, RejectedUnlessDefault, Is("false")),
     opt("expected-mismatch-rate-for-read-disqualification", &[], Value, RejectedUnlessDefault, Is("0.02")),
@@ -309,6 +313,10 @@ pub const HC_OPTIONS: &[OptionSpec] = &[
     opt("max-mnp-distance", &["mnp-dist"], Value, RejectedUnlessDefault, Is("0")),
     opt("max-num-haplotypes-in-population", &[], Value, RejectedUnlessDefault, Is("128")),
     opt("max-prob-propagation-distance", &[], Value, RejectedUnlessDefault, Is("50")),
+    opt("native-dragen-pd-pair-avx-level", &[], Value, RejectedUnlessDefault, Is("FASTEST_AVAILABLE")),
+    opt("native-dragen-pd-pair-hmm-threads", &[], Value, RejectedUnlessDefault, Is("8")),
+    opt("native-dragen-pd-pair-memory-limit", &[], Value, RejectedUnlessDefault, Is("1024")),
+    opt("native-dragen-pd-pair-open-mp-settings", &[], Value, RejectedUnlessDefault, Is("FASTEST_AVAILABLE")),
     opt("max-unpruned-variants", &[], Value, RejectedUnlessDefault, Is("100")),
     opt("min-dangling-branch-length", &[], Value, RejectedUnlessDefault, Is("4")),
     opt("min-pruning", &[], Value, RejectedUnlessDefault, Is("2")),
@@ -523,7 +531,7 @@ mod tests {
             })
             .collect();
         from_table.sort();
-        assert_eq!(from_help.len(), 209);
+        assert_eq!(from_help.len(), 216);
         assert_eq!(from_help, from_table);
         let blocks = help_blocks();
         for o in HC_OPTIONS.iter().filter(|o| o.class != Rgatk) {
@@ -595,13 +603,14 @@ mod tests {
             "use-jdk-inflater",
             "read-validation-stringency",
             "seconds-between-progress-updates",
+            "output-cram-version",
             "showHidden",
         ] {
             assert_eq!(class(long), NoEffect, "{long}");
         }
         assert_eq!(
             HC_OPTIONS.iter().filter(|o| o.class == NoEffect).count(),
-            10
+            11
         );
         assert_eq!(class("RGATK_THREADS"), Rgatk);
         for long in [

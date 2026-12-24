@@ -1,9 +1,9 @@
-# Known differences from GATK 4.6.2.0
+# Known differences from GATK 4.7.0.0
 
-rgatk's goal is GATK 4.6.2.0's output records. This page lists every known place where rgatk
+rgatk's goal is GATK 4.7.0.0's output records (4.6.2.0's up to rgatk 0.2.1;
+[what changed](superpowers/results/2026-12-gatk-4.7.md)). This page lists every known place where rgatk
 behaves differently, and the inputs and options it refuses. None of the differences changes a
-record that both tools write from the same input, except GATK's read-end spilling in
-MarkDuplicates, where rgatk keeps GATK's non-spilling result on purpose.
+record that both tools write from the same input, except in the CRAM edge cases below.
 
 The differential test against the htslib, samtools and bcftools test files classifies every
 divergence it found (K1-K10):
@@ -43,12 +43,14 @@ either case.
 - **Exit codes and messages.** rgatk exits 1 on runtime errors and 2 on usage errors; GATK uses
   other codes (for example 3 for a bad value such as `--COMPRESSION_LEVEL 10`). Log and error
   messages differ.
-- **CRAM 3.1 input is read** (K4). GATK 4.6.2.0 (htsjdk 4.2.0) reads only CRAM 2.1 and 3.0.
+- **CRAM 3.1 input** (K4) is read by rgatk and GATK 4.7.0.0, not by GATK 4.6.2.0.
 - **CRAM edge cases** (both tools that read CRAM), from the vendored noodles-cram
   ([`vendor/noodles-cram/RGATK-PATCHES.md`](../vendor/noodles-cram/RGATK-PATCHES.md)):
   - A read stored with the name `*` comes out named with its record number; GATK keeps `*` (K7).
   - In a CRAM written by htsjdk (not samtools), a mapped read stored without a quality array gets
     Q0 where GATK gives 30 or `*`.
+  - In a CRAM written by htsjdk, a mapped read with SEQ `*` keeps its CIGAR. GATK 4.7.0.0 gives `0M`
+    (4.6.2.0 kept it too).
   - A multi-reference slice holding a read that starts past its contig's end is decoded with `N`
     bases; GATK fails (K9). No known writer produces it.
   - A slice whose stored MD5 is all zeros is not checked against the reference; GATK always checks
@@ -62,8 +64,9 @@ either case.
 Details: [2026-12-phase1-markdup.md](superpowers/results/2026-12-phase1-markdup.md) and
 [2026-12-markdup-cram.md](superpowers/results/2026-12-markdup-cram.md#known-differences-all-this-phase).
 
-- **GATK spilling.** When GATK's read-end sort spills to disk (whole genomes at the JVM's default
-  heap), Picard's spill codec drops every read's end coordinate. GATK then silently ignores
+- **GATK 4.6.2.0's spilling** (fixed in 4.7.0.0, whose result is rgatk's). When GATK 4.6.2.0's
+  read-end sort spills to disk (whole genomes at the JVM's default heap), Picard's spill codec
+  drops every read's end coordinate. GATK then silently ignores
   `--FLOW_USE_END_IN_UNPAIRED_READS true` and flags more duplicates, depending on its heap size.
   rgatk always uses the end coordinate: it is deterministic, equals non-spilling GATK, and is what
   wgsextract-cli intends. To make GATK match, give it enough heap not to spill: it keeps up to
@@ -72,6 +75,11 @@ Details: [2026-12-phase1-markdup.md](superpowers/results/2026-12-phase1-markdup.
   for a genome of about 31M reads). A genome of about 450M reads would need roughly 124 GB of heap
   at the default ratio, so on typical machines GATK still spills on deep whole genomes. Details:
   [2026-12-phase1-markdup.md, "Known difference: GATK spilling"](superpowers/results/2026-12-phase1-markdup.md#known-difference-gatk-spilling).
+- **CRAM output is version 3.0**; GATK 4.7.0.0 writes 3.1 and MarkDuplicates has no option for it. The
+  records are the same, and programs that cannot read 3.1 can read it.
+- **`MD` and `NM` in CRAM output.** As GATK 4.7.0.0, rgatk does not store values that readers compute
+  themselves. It does store them for a read that ends with an insertion, where GATK's reader can
+  compute a wrong `NM`.
 - **CRAM output** files are not byte-identical to GATK's (nor from run to run); their records are.
   BAM to CRAM output carries `M5` on every `@SQ` (GATK's has none).
 - **`CREATE_INDEX true` with CRAM output** writes a CRAM index `<out>.cram.crai`; GATK writes a BAI
@@ -99,7 +107,7 @@ Details: [2026-12-hc-vcf.md](superpowers/results/2026-12-hc-vcf.md#known-differe
 - **Plain `.vcf` output** has no index; GATK also writes a Tribble `.idx` beside it.
   (wgsextract-cli writes `.vcf.gz`, which gets a `.tbi` from both.)
 - **`##GATKCommandLine`** records rgatk's own command line.
-- **Flow mode at `--sample-ploidy 1` with allele filtering**: GATK 4.6.2.0 stops with an
+- **Flow mode at `--sample-ploidy 1` with allele filtering**: GATK stops with an
   exception; rgatk completes the run as described in [usage](usage.md#haplotypecaller) and marks
   the header with `##rgatkNote=<ID=FlowModePloidy1,...>`. There is no GATK output to compare
   with; an indirect check passed

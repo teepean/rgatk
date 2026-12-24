@@ -187,9 +187,9 @@ fn multiref_fixture_has_multi_ref_container() {
     }
 }
 
-/// Row "MD/NM": htslib drops MD/NM equal to what it would generate and keeps wrong ones; noodles
-/// neither regenerates nor drops them (it decodes only stored tags, io/reader/container/slice/
-/// reader.rs:371-390), like htsjdk.
+/// Row "MD/NM": htslib and htsjdk 5 drop MD/NM equal to what they compute when reading and keep
+/// others; noodles' `data` holds only stored tags (io/reader/container/slice/reader.rs:371-390),
+/// and rgatk adds the computed ones from `Record::md_and_nm` (`cram_decode.rs`).
 #[test]
 fn htslib_elided_md_nm() {
     let d = decode(&input("cram_edges.cram"));
@@ -408,9 +408,12 @@ fn gatk_cram_header_and_tags() {
         tag(r, b"XN"),
         Some(Value::Array(Array::Int8(vec![26, -29])))
     );
-    // htsjdk does not elide MD/NM
+    // htsjdk 5 stores no MD/NM equal to what it computes when reading, as htslib.
     let ok = by_name(&d.records, "md_ok");
-    assert_eq!(tag(ok, b"NM"), Some(Value::Int8(1)));
+    assert_eq!((tag(ok, b"MD"), tag(ok, b"NM")), (None, None));
+    let wrong = by_name(&d.records, "md_wrong");
+    assert_eq!(tag(wrong, b"MD"), Some(Value::String("20A19".into())));
+    assert_eq!(tag(wrong, b"NM"), Some(Value::Int8(3)));
     // RG naming no header read group: lost on write (CRAMCompressionRecord.java:198-210)
     assert_eq!(tag_names(by_name(&d.records, "rg_missing")), ["PG"]);
 }

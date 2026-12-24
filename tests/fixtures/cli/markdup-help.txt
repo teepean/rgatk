@@ -35,7 +35,7 @@ MarkDuplicates \<br />      I=input.bam \<br />      O=marked_duplicates.bam \<b
 M=marked_dup_metrics.txt</pre>Please see <a
 href='http://broadinstitute.github.io/picard/picard-metric-definitions.html#DuplicationMetrics'>MarkDuplicates</a> for
 detailed explanations of the output metrics.<hr />
-Version:4.6.2.0
+Version:4.7.0.0
 
 
 Required Arguments:

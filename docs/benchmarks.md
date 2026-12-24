@@ -1,6 +1,7 @@
 # Accuracy gates and benchmarks
 
-What has been checked against GATK 4.6.2.0, and how fast rgatk ran. Every figure comes from the
+What has been checked against GATK 4.6.2.0 (for 4.7.0.0 see
+[2026-12-gatk-4.7.md](superpowers/results/2026-12-gatk-4.7.md)), and how fast rgatk ran. Every figure comes from the
 result documents in [`superpowers/results/`](superpowers/results/), which hold the commands,
 the machines and the full tables. Results on the private whole-genome sample are aggregate
 numbers only.

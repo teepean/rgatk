@@ -201,6 +201,12 @@ impl<'c> Slice<'c> {
             records,
             header,
             reference_sequences,
+            slice_reference_end: match reference_sequence_context {
+                ReferenceSequenceContext::Some(context) => {
+                    Some(usize::from(context.alignment_start()) - 1 + context.alignment_span())
+                }
+                _ => None,
+            },
             substitution_matrix,
             data,
             features,
@@ -256,8 +262,17 @@ fn resolve_mate_pair(records: &mut [Record], i: usize, mate_index: usize) {
     }
 
     if let Some(span) = calculate_template_span([&*record, &*mate]) {
-        record.template_length = span.signed(record);
-        mate.template_length = span.signed(mate);
+        // rgatk: the sign is htsjdk 5's (CRAMCompressionRecord.java, `computeInsertSize`): positive
+        // for the leftmost start and, at equal starts, for the first segment (it was
+        // `span.signed`, which looks at the ends first).
+        let is_positive = match record.alignment_start.cmp(&mate.alignment_start) {
+            cmp::Ordering::Less => true,
+            cmp::Ordering::Greater => false,
+            cmp::Ordering::Equal => record.bam_flags.is_first_segment(),
+        };
+        let len = if is_positive { span.len } else { -span.len };
+        record.template_length = len;
+        mate.template_length = -len;
     } else {
         record.template_length = 0;
         mate.template_length = 0;
@@ -759,6 +774,36 @@ mod tests {
         assert_eq!(records[6].template_length, -12);
 
         Ok(())
+    }
+
+    // rgatk: new.
+    #[test]
+    fn test_resolve_mate_pair_with_equal_starts() {
+        use sam::alignment::record::Flags;
+
+        for (first_len, last_len) in [(50, 100), (100, 50), (100, 100)] {
+            for first_is_upstream in [true, false] {
+                let segment = |flag, read_length, mate_distance| Record {
+                    bam_flags: Flags::SEGMENTED | flag,
+                    reference_sequence_id: Some(0),
+                    alignment_start: Position::new(100),
+                    read_length,
+                    mate_distance,
+                    ..Default::default()
+                };
+                let (a, b) = (
+                    (Flags::FIRST_SEGMENT, first_len),
+                    (Flags::LAST_SEGMENT, last_len),
+                );
+                let (a, b) = if first_is_upstream { (a, b) } else { (b, a) };
+                let mut records = [segment(a.0, a.1, Some(0)), segment(b.0, b.1, None)];
+                resolve_mate_pair(&mut records, 0, 1);
+
+                let expected = if first_is_upstream { 100 } else { -100 };
+                assert_eq!(records[0].template_length, expected);
+                assert_eq!(records[1].template_length, -expected);
+            }
+        }
     }
 
     #[test]

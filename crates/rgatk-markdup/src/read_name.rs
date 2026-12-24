@@ -31,10 +31,11 @@ impl ReadNameParser {
             let mut t = [0i32; 3];
             match Self::get_last_three_fields(name, &mut t) {
                 Ok(f) if f == 5 || f == 7 => {
-                    // PhysicalLocationShort: tile (short) and x/y cast to short.
+                    // PhysicalLocationInt (Picard 3.5.0; its 3.4.0 cast x and y to short): tile is a
+                    // short, x and y are ints.
                     ends.tile = t[0] as i16;
-                    ends.x = (t[1] as i16) as i32;
-                    ends.y = (t[2] as i16) as i32;
+                    ends.x = t[1];
+                    ends.y = t[2];
                     self.read_name_stored = Some(name.to_vec());
                     self.tile_stored = ends.tile;
                     self.x_stored = ends.x;
@@ -156,11 +157,10 @@ mod tests {
     }
 
     #[test]
-    fn x_overflowing_short_is_truncated() {
-        let (ok, e) = parse("A:1:FC:1:1101:70000:5");
+    fn x_and_y_above_short_are_kept() {
+        let (ok, e) = parse("A:1:FC:1:1101:70000:100005");
         assert!(ok);
-        assert_eq!(e.x, 4464);
-        assert_eq!(e.y, 5);
+        assert_eq!((e.x, e.y), (70000, 100005));
     }
 
     #[test]

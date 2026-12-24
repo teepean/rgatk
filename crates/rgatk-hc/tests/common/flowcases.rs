@@ -211,7 +211,7 @@ pub fn flow_gvcf_run_config(case: &FlowCase, dir: &Path, ext: &str, threads: usi
 }
 
 /// rgatk's ploidy-1 note (the flow-mode design, "Ploidy 1").
-pub const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
+pub const PLOIDY1_NOTE: &str = "##rgatkNote=<ID=FlowModePloidy1,Description=\"--flow-mode ADVANCED at --sample-ploidy 1 has no GATK equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.\">";
 
 /// The gVCF rgatk writes for an exit-0 GVCF row (`ok`, `ok+note`) under
 /// [`flow_gvcf_run_config`]: GATK's `<case>.g.vcf`, and for an `ok+note` row with

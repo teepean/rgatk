@@ -17,6 +17,8 @@ pub struct Records<'c> {
     pub(super) records: Vec<Record<'c>>,
     pub(super) header: &'c sam::Header,
     pub(super) reference_sequences: ReferenceSequences<'c>,
+    // rgatk: the 0-based contig position after the last base of a single-reference slice.
+    pub(super) slice_reference_end: Option<usize>,
     pub(super) substitution_matrix: &'c SubstitutionMatrix,
     pub(super) data: Vec<(Tag, Value<'c>)>,
     pub(super) features: Vec<Feature<'c>>,
@@ -39,6 +41,7 @@ impl<'c> Records<'c> {
             records: self.records.iter(),
             header: self.header,
             reference_sequences: &self.reference_sequences,
+            slice_reference_end: self.slice_reference_end,
             substitution_matrix: self.substitution_matrix,
             data: &self.data,
             features: &self.features,

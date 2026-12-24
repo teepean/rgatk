@@ -105,7 +105,7 @@ fn parse_threads(s: &str) -> Result<Threads, String> {
         .ok_or_else(|| format!("expected a number of threads, 1 or more, got {s:?}"))
 }
 
-/// Flags duplicate reads in a coordinate-sorted BAM or CRAM (GATK 4.6.2.0 / Picard 3.4.0
+/// Flags duplicate reads in a coordinate-sorted BAM or CRAM (GATK 4.7.0.0 / Picard 3.5.0
 /// MarkDuplicates with --FLOW_MODE true).
 ///
 /// Every GATK/Picard MarkDuplicates option is accepted with its GATK spelling (`--NAME value`,

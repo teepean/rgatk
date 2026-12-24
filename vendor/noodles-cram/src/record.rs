@@ -5,6 +5,8 @@ pub(crate) mod data;
 pub(crate) mod feature;
 mod flags;
 mod mate_flags;
+// rgatk: new.
+mod md_nm;
 mod quality_scores;
 mod sequence;
 
@@ -42,6 +44,9 @@ pub(crate) enum ReferenceSequence<'c> {
 pub struct Record<'c> {
     pub(crate) header: Option<&'c sam::Header>,
     pub(crate) reference_sequence: Option<ReferenceSequence<'c>>,
+    // rgatk: the 0-based contig position after the last external reference base htsjdk decodes
+    // this record against (see `md_nm.rs`).
+    pub(crate) reference_region_end: Option<usize>,
     pub(crate) substitution_matrix: &'c SubstitutionMatrix,
     pub(crate) bam_flags: sam::alignment::record::Flags,
     pub(crate) cram_flags: Flags,
@@ -92,6 +97,7 @@ impl Default for Record<'_> {
         Self {
             header: None,
             reference_sequence: None,
+            reference_region_end: None,
             substitution_matrix: &SubstitutionMatrix::DEFAULT,
             bam_flags: sam::alignment::record::Flags::UNMAPPED,
             cram_flags: Flags::default(),

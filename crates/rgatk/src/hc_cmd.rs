@@ -83,7 +83,7 @@ fn quality(s: &str) -> Result<u8, String> {
     })
 }
 
-/// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.6.2.0
+/// Calls germline SNPs and indels via local re-assembly of haplotypes (GATK 4.7.0.0
 /// HaplotypeCaller in normal mode: one sample, VCF or GVCF output; with --flow-mode ADVANCED, for
 /// Ultima flow-based reads, VCF or GVCF output).
 ///
@@ -186,6 +186,9 @@ pub struct HaplotypeCallerArgs {
     /// No effect (ERROR, WARNING, INFO or DEBUG).
     #[arg(long = "verbosity", value_parser = log_level)]
     verbosity: Option<String>,
+    /// No effect (the version of CRAM output, which this tool does not write).
+    #[arg(long = "output-cram-version")]
+    output_cram_version: Option<String>,
     /// No effect.
     #[arg(long = "QUIET", value_parser = parse_bool)]
     quiet: Option<bool>,

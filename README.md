@@ -1,13 +1,14 @@
 # rgatk
 
-rgatk is a Rust port of the GATK 4.6.2.0 / Picard 3.4.0 tools that
+rgatk is a Rust port of the GATK 4.7.0.0 / Picard 3.5.0 tools that
 [wgsextract-cli](https://github.com/WGSExtract/wgsextract-cli) uses: MarkDuplicates,
 HaplotypeCaller (including GVCF and Ultima flow mode) and GenotypeGVCFs. It is one executable
-with no Java and no C libraries. It uses every core and writes the same records as GATK 4.6.2.0,
+with no Java and no C libraries. It uses every core and writes the same records as GATK 4.7.0.0,
 whatever the thread count. On a 10-core Mac a whole-genome HaplotypeCaller run took 1,426 s
 against GATK's 18,962 s.
 
-Status: version 0.2.1. The real-data checks against GATK are listed under
+Status: version 0.2.1, which matches GATK 4.6.2.0; the code here matches GATK 4.7.0.0
+([what changed](docs/superpowers/results/2026-12-gatk-4.7.md)). The real-data checks against GATK are listed under
 [Accuracy and performance](#accuracy-and-performance).
 
 - [Supported tools](#supported-tools)
@@ -228,7 +229,9 @@ December 2026), rgatk's final outputs have the same records as real GATK's:
 
 ## Accuracy and performance
 
-**Accuracy.** Each tool was compared with GATK 4.6.2.0 on synthetic test cases and on real data:
+**Accuracy.** The figures below are against GATK 4.6.2.0. GATK 4.7.0.0 gives the same variant
+records wherever it was compared, on smaller regions ([details](docs/superpowers/results/2026-12-gatk-4.7.md)).
+Each tool was compared on synthetic test cases and on real data:
 a private Ultima whole genome (CRAM, GRCh37, 32.7M records) and the public Ultima HG002 chr20
 (GRCh38, about 30-40x). Aggregate results:
 
@@ -314,20 +317,19 @@ in [docs/superpowers/results/](docs/superpowers/results/):
 The main ones; the full list is in [docs/known-differences.md](docs/known-differences.md).
 
 - **MarkDuplicates and GATK's read-end spilling.** When GATK's read-end sort spills to disk
-  (whole genomes at the JVM's default heap), GATK drops every read's end coordinate and flags more
-  duplicates. rgatk always gives the non-spilling result, which is what wgsextract-cli intends.
-  GATK matches it when given enough heap
+  (whole genomes at the JVM's default heap), GATK 4.6.2.0 drops every read's end coordinate and
+  flags more duplicates. GATK 4.7.0.0 fixed this; rgatk always gave the right result
   ([details](docs/superpowers/results/2026-12-phase1-markdup.md#known-difference-gatk-spilling)).
 - **GATK with Intel GKL on x86** differs in a few HaplotypeCaller records from GATK's Java code;
   rgatk equals the Java code on macOS and Linux alike.
-- **CRAM.** rgatk reads CRAM 3.1, which GATK 4.6.2.0 does not. CRAM output has the same records
+- **CRAM.** rgatk writes CRAM 3.0, GATK 4.7.0.0 writes 3.1. CRAM output has the same records
   as GATK's but not the same bytes. A few rare reads cannot be written as CRAM (rgatk stops and
   suggests BAM output), and a read stored with the name `*` gets its record number as its name
   ([details](docs/superpowers/results/2026-12-markdup-cram.md#known-differences-cram)).
 - **Output bytes.** Compressed files (BAM, `.vcf.gz`, `.tbi`) differ in bytes from GATK's; the
   records do not. A plain `.vcf` gets no Tribble `.idx`. `##GATKCommandLine` records rgatk's own
   command line.
-- **Flow mode at ploidy 1 with allele filtering** stops GATK 4.6.2.0 with an exception. rgatk
+- **Flow mode at ploidy 1 with allele filtering** stops GATK with an exception. rgatk
   completes the run and marks the header with `##rgatkNote=<ID=FlowModePloidy1,...>`.
 - **Exit codes and messages.** rgatk exits 1 on runtime errors and 2 on usage errors; GATK's codes
   and messages differ. A failed or interrupted run leaves no partial output.

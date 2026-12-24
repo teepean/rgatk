@@ -32,7 +32,7 @@
 ##INFO=<ID=XC,Number=1,Type=Integer,Description="Indicates longer hmer collapsing took place (this is a flow-based specific tag)">
 ##contig=<ID=flowA,length=3000>
 ##contig=<ID=flowB,length=1200>
-##rgatkNote=<ID=FlowModePloidy1,Description="--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.">
+##rgatkNote=<ID=FlowModePloidy1,Description="--flow-mode ADVANCED at --sample-ploidy 1 has no GATK equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele filtering at ploidy 2 and everything else at ploidy 1.">
 ##source=GenotypeGVCFs
 ##source=HaplotypeCaller
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	s1

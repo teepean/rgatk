@@ -1,5 +1,5 @@
 //! The MarkDuplicates option table: every option `gatk MarkDuplicates --help` lists
-//! (tests/fixtures/cli/markdup-help.txt, GATK 4.6.2.0 / Picard 3.4.0), with GATK's short names,
+//! (tests/fixtures/cli/markdup-help.txt, GATK 4.7.0.0 / Picard 3.5.0), with GATK's short names,
 //! plus rgatk's own `RGATK_` options.
 //!
 //! Classes (spec "Command-line compatibility"; what rgatk does with each value is in

@@ -64,6 +64,28 @@ context (`cram/structure/AlignmentContext.java:125-127`).
   touches the missing (`null`) stream (`cram/structure/SliceBlocksReadStreams.java:84`). Taking
   more than 0 bytes still fails. The upstream test `test_decode` gains both checks.
 
+## MD and NM (htsjdk 5.0.0)
+
+htsjdk 5 (GATK 4.7.0.0) gives a mapped read the `MD` and `NM` its CRAM does not store
+(`cram/structure/CRAMCompressionRecord.java`, `restoreBasesAndTags`, and
+`cram/structure/CRAMRecordReadFeatures.java`, `restoreBasesAndTags`; line references in these two
+files are to htsjdk 5.0.0). noodles gives only the stored tags, and still does in `data()`.
+
+- `src/record/md_nm.rs` (new): `Record::md_and_nm()` computes both from the record's features and its
+  reference sequence. Unit tests in the file.
+- `src/record.rs`, `src/io/reader/container/slice.rs`, `slice/records.rs`, `slice/records/iter.rs`,
+  `slice/records/record.rs`: a record knows where the reference bases htsjdk decodes it against end
+  (`reference_region_end`: the slice's end, or the record's own in a multi-reference slice), because
+  htsjdk stops counting there.
+
+## Template length of attached mates (htsjdk 5.0.0)
+
+- `src/io/reader/container/slice.rs`, `resolve_mate_pair`: the template length is positive for the
+  segment with the leftmost start and, at equal starts, for the first segment, as in htsjdk 5's
+  `computeInsertSize`; noodles compared the ends too. New unit test
+  `test_resolve_mate_pair_with_equal_starts`. Templates of three or more segments are left as noodles
+  computes them.
+
 ## Test access
 
 - `src/container.rs`: `ReferenceSequenceContext` is re-exported `pub` (was `pub(crate)`).

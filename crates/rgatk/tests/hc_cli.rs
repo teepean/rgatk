@@ -1445,7 +1445,7 @@ fn flow_gvcf_wgsextract_command_equals_golden() {
 /// (none on this fixture).
 #[test]
 fn flow_mode_ploidy1_note_and_warning() {
-    const TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK 4.6.2.0 \
+    const TEXT: &str = "--flow-mode ADVANCED at --sample-ploidy 1 has no GATK \
                         equivalent (GATK stops in AlleleFilteringHC). rgatk runs allele \
                         filtering at ploidy 2 and everything else at ploidy 1.";
     let bins = tempfile::tempdir().unwrap();
