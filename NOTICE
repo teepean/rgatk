@@ -20,6 +20,11 @@ converted to SAM, the reads moved from chr9 to the contig chr9_81140000 (positio
 -81,140,000, @SQ lines replaced, chr9 SA entries inside the window renamed and shifted); see
 scripts/oracle/make-hc-jukebox-fixture.sh. Its reference, tests/fixtures/hc/flow/ref_jukebox.fa,
 is GRCh38 chr9:81,140,001-81,190,000 (Genome Reference Consortium).
+tests/fixtures/gatk-suite and tests/golden/gatk-suite hold inputs and outputs of GATK's own
+integration tests (src/test/resources). Changes: the NA12878 BAMs are cropped to part of chr20 and
+keep only their RG tag, and the b37 chr20/21 reference is N outside the regions used; see
+scripts/gatk-suite/make-ci-inputs.sh.
+tests/golden/gatk-suite/markdup holds inputs made by Picard 3.4.0's MarkDuplicates tests (MIT).
 
 Apache Commons Math (https://commons.apache.org/proper/commons-math/), release 3.5
 Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0);

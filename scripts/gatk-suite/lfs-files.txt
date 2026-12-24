@@ -1,0 +1,28 @@
+# Git LFS files the HaplotypeCaller and GenotypeGVCFs integration tests read.
+# The two whole-genome FASTAs are not listed: see docs in run.sh.
+src/main/resources/large/*
+src/test/resources/large/human_g1k_v37.20.21.fasta
+src/test/resources/large/human_g1k_v37.20.21.fasta.fai
+src/test/resources/large/human_g1k_v37.20.21.dict
+src/test/resources/large/Homo_sapiens_assembly38.20.21.fasta
+src/test/resources/large/Homo_sapiens_assembly38.20.21.fasta.fai
+src/test/resources/large/Homo_sapiens_assembly38.20.21.dict
+src/test/resources/large/Homo_sapiens_assembly38.dict
+src/test/resources/large/Homo_sapiens_assembly38.fasta.gz.fai
+src/test/resources/large/Homo_sapiens_assembly38.fasta.gz.gzi
+src/test/resources/large/Homo_sapiens_assembly19.dict
+src/test/resources/large/Homo_sapiens_assembly19.fasta.gz.fai
+src/test/resources/large/Homo_sapiens_assembly19.fasta.gz.gzi
+src/test/resources/large/CEUTrio.HiSeq.WGS.b37.NA12878.20.21.ba*
+src/test/resources/large/CEUTrio.HiSeq.WGS.b37.NA12878.20.21.mmp2.*
+src/test/resources/large/CEUTrio.HiSeq.WGS.b37.NA12878.20.21.v3.0.samtools.cram*
+src/test/resources/large/contaminated_bams/*
+src/test/resources/large/DRAGENExampleBamSites.*
+src/test/resources/large/input_jukebox_for_test.*
+src/test/resources/large/expected.PDHMM.hmmresults.txt
+src/test/resources/large/1000G.phase3.broad.withGenotypes.chr20.10100000.vcf*
+src/test/resources/large/dbsnp_138.b37.20.21.vcf
+src/test/resources/large/dbsnp_138.b37.20.21.vcf.idx
+src/test/resources/large/gvcfs/CEUTrio.20.21.gatk3.4.g.vcf*
+src/test/resources/large/gvcfs/gatk3.7_30_ga4f720357.24_sample.21.*
+src/test/resources/large/gvcfs/combined.gatk3.7_30_ga4f720357.*

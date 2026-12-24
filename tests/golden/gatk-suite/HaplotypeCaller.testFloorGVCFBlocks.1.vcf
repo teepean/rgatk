@@ -1,0 +1,123 @@
+##fileformat=VCFv4.2
+##ALT=<ID=NON_REF,Description="Represents any possible alternative allele not already represented at this location by REF and ALT">
+##FILTER=<ID=LowQual,Description="Low quality">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">
+##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=MIN_DP,Number=1,Type=Integer,Description="Minimum DP observed within the GVCF block">
+##FORMAT=<ID=PGT,Number=1,Type=String,Description="Physical phasing haplotype information, describing how the alternate alleles are phased in relation to one another; will always be heterozygous and is not intended to describe called alleles">
+##FORMAT=<ID=PID,Number=1,Type=String,Description="Physical phasing ID information, where each unique ID within a given sample (but not across samples) connects records within a phasing group">
+##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">
+##FORMAT=<ID=PS,Number=1,Type=Integer,Description="Phasing set (typically the position of the first variant in the set)">
+##FORMAT=<ID=SB,Number=4,Type=Integer,Description="Per-sample component statistics which comprise the Fisher's Exact Test to detect strand bias.">
+##GVCFBlock0-10=minGQ=0(inclusive),maxGQ=10(exclusive)
+##GVCFBlock10-20=minGQ=10(inclusive),maxGQ=20(exclusive)
+##GVCFBlock20-30=minGQ=20(inclusive),maxGQ=30(exclusive)
+##GVCFBlock30-40=minGQ=30(inclusive),maxGQ=40(exclusive)
+##GVCFBlock40-50=minGQ=40(inclusive),maxGQ=50(exclusive)
+##GVCFBlock50-60=minGQ=50(inclusive),maxGQ=60(exclusive)
+##GVCFBlock60-100=minGQ=60(inclusive),maxGQ=100(exclusive)
+##INFO=<ID=BaseQRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt Vs. Ref base qualities">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">
+##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">
+##INFO=<ID=ExcessHet,Number=1,Type=Float,Description="Phred-scaled p-value for exact test of excess heterozygosity">
+##INFO=<ID=InbreedingCoeff,Number=1,Type=Float,Description="Inbreeding coefficient as estimated from the genotype likelihoods per-sample when compared against the Hardy-Weinberg expectation">
+##INFO=<ID=MLEAC,Number=A,Type=Integer,Description="Maximum likelihood expectation (MLE) for the allele counts (not necessarily the same as the AC), for each ALT allele, in the same order as listed">
+##INFO=<ID=MLEAF,Number=A,Type=Float,Description="Maximum likelihood expectation (MLE) for the allele frequency (not necessarily the same as the AF), for each ALT allele, in the same order as listed">
+##INFO=<ID=MQRankSum,Number=1,Type=Float,Description="Z-score From Wilcoxon rank sum test of Alt vs. Ref read mapping qualities">
+##INFO=<ID=RAW_MQandDP,Number=2,Type=Integer,Description="Raw data (sum of squared MQ and total depth) for improved RMS Mapping Quality calculation. Incompatible with deprecated RAW_MQ formulation.">
+##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">
+##contig=<ID=20,length=63025520>
+##contig=<ID=21,length=48129895>
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	NA12878
+20	10009880	.	G	<NON_REF>	.	.	END=10009882	GT:DP:GQ	0/0:51:60
+20	10009883	.	A	G,<NON_REF>	2145.06	.	DP=54;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=152856,54	GT:AD:DP:GQ:PL:SB	1/1:0,51,0:51:99:2159,152,0,2159,153,2160:0,0,18,33
+20	10009884	.	G	<NON_REF>	.	.	END=10009885	GT:DP:GQ	0/0:53:60
+20	10009886	.	A	<NON_REF>	.	.	END=10009886	GT:DP:GQ	0/0:53:0
+20	10009887	.	G	<NON_REF>	.	.	END=10009887	GT:DP:GQ	0/0:50:60
+20	10009888	.	A	<NON_REF>	.	.	END=10009888	GT:DP:GQ	0/0:51:0
+20	10009889	.	A	<NON_REF>	.	.	END=10009891	GT:DP:GQ	0/0:49:60
+20	10009892	.	A	<NON_REF>	.	.	END=10009892	GT:DP:GQ	0/0:50:40
+20	10009893	.	A	<NON_REF>	.	.	END=10009893	GT:DP:GQ	0/0:51:60
+20	10009894	.	G	<NON_REF>	.	.	END=10009894	GT:DP:GQ	0/0:53:40
+20	10009895	.	G	<NON_REF>	.	.	END=10010392	GT:DP:GQ	0/0:70:60
+20	10010393	.	T	G,<NON_REF>	1485.64	.	BaseQRankSum=-3.351;DP=79;ExcessHet=0.0000;MLEAC=1,0;MLEAF=0.500,0.00;MQRankSum=-1.284;RAW_MQandDP=278882,79;ReadPosRankSum=-1.738	GT:AD:DP:GQ:PL:SB	0/1:36,43,0:79:99:1493,0,1230,1601,1359,2961:24,12,19,24
+20	10010394	.	T	<NON_REF>	.	.	END=10010535	GT:DP:GQ	0/0:83:60
+20	10010536	.	G	GA,<NON_REF>	2455.03	.	DP=92;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=350700,92	GT:AD:DP:GQ:PL:SB	1/1:0,80,0:80:99:2469,240,0,2470,241,2470:0,0,37,43
+20	10010537	.	A	<NON_REF>	.	.	END=10010765	GT:DP:GQ	0/0:79:60
+20	10010766	.	T	G,<NON_REF>	2426.06	.	DP=70;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=252000,70	GT:AD:DP:GQ:PL:SB	1/1:0,66,0:66:99:2440,199,0,2440,199,2440:0,0,35,31
+20	10010767	.	G	<NON_REF>	.	.	END=10010831	GT:DP:GQ	0/0:74:60
+20	10010832	.	T	C,<NON_REF>	2966.06	.	DP=76;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=269138,76	GT:AD:DP:GQ:PL:SB	1/1:0,75,0:75:99:2980,226,0,2980,226,2980:0,0,31,44
+20	10010833	.	A	<NON_REF>	.	.	END=10011074	GT:DP:GQ	0/0:89:60
+20	10011075	.	C	T,<NON_REF>	1346.64	.	BaseQRankSum=5.364;DP=86;ExcessHet=0.0000;MLEAC=1,0;MLEAF=0.500,0.00;MQRankSum=0.000;RAW_MQandDP=309600,86;ReadPosRankSum=-1.036	GT:AD:DP:GQ:PL:SB	0/1:44,39,0:83:99:1354,0,1333,1485,1450,2935:22,22,22,17
+20	10011076	.	G	<NON_REF>	.	.	END=10011308	GT:DP:GQ	0/0:74:60
+20	10011309	.	T	C,<NON_REF>	2707.06	.	DP=80;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=288000,80	GT:AD:DP:GQ:PL:SB	1/1:0,77,0:77:99:2721,231,0,2721,231,2721:0,0,30,47
+20	10011310	.	G	<NON_REF>	.	.	END=10011516	GT:DP:GQ	0/0:80:60
+20	10011517	.	GAA	G,GA,GAAA,<NON_REF>	519.60	.	BaseQRankSum=0.690;DP=99;ExcessHet=0.0000;MLEAC=0,1,0,0;MLEAF=0.00,0.500,0.00,0.00;MQRankSum=1.797;RAW_MQandDP=355310,99;ReadPosRankSum=0.337	GT:AD:DP:GQ:PL:SB	0/2:37,2,28,6,0:73:99:527,611,2121,0,1042,876,604,1499,722,1647,667,1701,966,1470,1639:23,14,19,17
+20	10011520	.	A	<NON_REF>	.	.	END=10011665	GT:DP:GQ	0/0:68:60
+20	10011666	.	C	T,<NON_REF>	2976.06	.	DP=74;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=258123,74	GT:AD:DP:GQ:PL:SB	1/1:0,73,0:73:99:2990,220,0,2990,220,2990:0,0,43,30
+20	10011667	.	A	<NON_REF>	.	.	END=10011938	GT:DP:GQ	0/0:87:60
+20	10011939	.	C	T,<NON_REF>	2528.06	.	DP=66;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=211043,66	GT:AD:DP:GQ:PL:SB	1/1:0,62,0:62:99:2542,187,0,2542,187,2542:0,0,23,39
+20	10011940	.	G	<NON_REF>	.	.	END=10012020	GT:DP:GQ	0/0:56:60
+20	10012021	.	CA	C,<NON_REF>	2000.03	.	DP=71;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=231676,71	GT:AD:DP:GQ:PL:SB	1/1:0,66,0:66:99:2014,198,0,2014,198,2014:0,0,26,40
+20	10012023	.	A	<NON_REF>	.	.	END=10012241	GT:DP:GQ	0/0:54:60
+20	10012242	.	C	<NON_REF>	.	.	END=10012242	GT:DP:GQ	0/0:25:50
+20	10012243	.	T	<NON_REF>	.	.	END=10012252	GT:DP:GQ	0/0:25:60
+20	10012253	.	C	<NON_REF>	.	.	END=10012253	GT:DP:GQ	0/0:24:40
+20	10012254	.	A	<NON_REF>	.	.	END=10012254	GT:DP:GQ	0/0:24:50
+20	10012255	.	C	<NON_REF>	.	.	END=10012266	GT:DP:GQ	0/0:27:60
+20	10012267	.	A	<NON_REF>	.	.	END=10012267	GT:DP:GQ	0/0:27:50
+20	10012268	.	G	<NON_REF>	.	.	END=10012346	GT:DP:GQ	0/0:26:60
+20	10012347	.	A	<NON_REF>	.	.	END=10012347	GT:DP:GQ	0/0:24:50
+20	10012348	.	C	<NON_REF>	.	.	END=10012351	GT:DP:GQ	0/0:23:60
+20	10012352	.	G	<NON_REF>	.	.	END=10012360	GT:DP:GQ	0/0:24:50
+20	10012361	.	C	<NON_REF>	.	.	END=10012361	GT:DP:GQ	0/0:23:40
+20	10012362	.	G	T,<NON_REF>	850.06	.	DP=25;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=73727,25	GT:AD:DP:GQ:PL:SB	1/1:0,23,0:23:69:864,69,0,864,69,864:0,0,2,21
+20	10012363	.	G	<NON_REF>	.	.	END=10012376	GT:DP:GQ	0/0:20:50
+20	10012377	.	G	<NON_REF>	.	.	END=10012381	GT:DP:GQ	0/0:18:40
+20	10012382	.	A	<NON_REF>	.	.	END=10012383	GT:DP:GQ	0/0:18:30
+20	10012384	.	T	C,<NON_REF>	250.64	.	BaseQRankSum=-1.773;DP=18;ExcessHet=0.0000;MLEAC=1,0;MLEAF=0.500,0.00;MQRankSum=-0.811;RAW_MQandDP=51286,18;ReadPosRankSum=0.800	GT:AD:DP:GQ:PL:SB	0/1:10,8,0:18:99:258,0,355,288,379,667:0,10,2,6
+20	10012385	.	T	<NON_REF>	.	.	END=10012386	GT:DP:GQ	0/0:18:30
+20	10012387	.	T	C,<NON_REF>	548.06	.	DP=18;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=51286,18	GT:AD:DP:GQ:PL:SB	1/1:0,17,0:17:50:562,50,0,562,50,562:0,0,2,15
+20	10012388	.	G	<NON_REF>	.	.	END=10012395	GT:DP:GQ	0/0:15:30
+20	10012396	.	G	<NON_REF>	.	.	END=10012402	GT:DP:GQ	0/0:15:40
+20	10012403	.	T	<NON_REF>	.	.	END=10012403	GT:DP:GQ	0/0:15:10
+20	10012404	.	G	<NON_REF>	.	.	END=10012404	GT:DP:GQ	0/0:14:40
+20	10012405	.	G	<NON_REF>	.	.	END=10012426	GT:DP:GQ	0/0:15:30
+20	10012427	.	C	<NON_REF>	.	.	END=10012434	GT:DP:GQ	0/0:17:40
+20	10012435	.	C	<NON_REF>	.	.	END=10012437	GT:DP:GQ	0/0:19:50
+20	10012438	.	T	<NON_REF>	.	.	END=10012440	GT:DP:GQ	0/0:21:60
+20	10012441	.	C	<NON_REF>	.	.	END=10012441	GT:DP:GQ	0/0:21:50
+20	10012442	.	A	<NON_REF>	.	.	END=10012454	GT:DP:GQ	0/0:22:60
+20	10012455	.	G	<NON_REF>	.	.	END=10012456	GT:DP:GQ	0/0:21:50
+20	10012457	.	G	<NON_REF>	.	.	END=10012458	GT:DP:GQ	0/0:22:60
+20	10012459	.	G	<NON_REF>	.	.	END=10012461	GT:DP:GQ	0/0:22:50
+20	10012462	.	T	<NON_REF>	.	.	END=10012463	GT:DP:GQ	0/0:23:40
+20	10012464	.	A	<NON_REF>	.	.	END=10012472	GT:DP:GQ	0/0:21:50
+20	10012473	.	G	<NON_REF>	.	.	END=10012478	GT:DP:GQ	0/0:19:30
+20	10012479	.	A	G,<NON_REF>	589.06	.	DP=18;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=47359,18	GT:AD:DP:GQ:PGT:PID:PL:PS:SB	1|1:0,17,0:17:50:0|1:10012479_A_G:603,50,0,603,50,603:10012479:0,0,9,8
+20	10012480	.	G	<NON_REF>	.	.	END=10012489	GT:DP:GQ	0/0:13:20
+20	10012490	.	G	<NON_REF>	.	.	END=10012490	GT:DP:GQ	0/0:10:10
+20	10012491	.	T	<NON_REF>	.	.	END=10012497	GT:DP:GQ	0/0:8:20
+20	10012498	.	C	G,<NON_REF>	436.06	.	DP=10;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=18702,10	GT:AD:DP:GQ:PGT:PID:PL:PS:SB	1|1:0,10,0:10:30:0|1:10012479_A_G:450,30,0,450,30,450:10012479:0,0,3,7
+20	10012499	.	G	<NON_REF>	.	.	END=10012517	GT:DP:GQ	0/0:10:20
+20	10012518	.	T	C,<NON_REF>	466.06	.	DP=12;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=22792,12	GT:AD:DP:GQ:PGT:PID:PL:PS:SB	1|1:0,11,0:11:33:0|1:10012479_A_G:480,33,0,480,33,480:10012479:0,0,4,7
+20	10012519	.	C	<NON_REF>	.	.	END=10012520	GT:DP:GQ	0/0:11:20
+20	10012521	.	C	T,<NON_REF>	92.64	.	BaseQRankSum=1.517;DP=12;ExcessHet=0.0000;MLEAC=1,0;MLEAF=0.500,0.00;MQRankSum=-0.376;RAW_MQandDP=20033,12;ReadPosRankSum=2.405	GT:AD:DP:GQ:PL:SB	0/1:8,4,0:12:99:100,0,221,124,233,357:4,4,2,2
+20	10012522	.	A	<NON_REF>	.	.	END=10012544	GT:DP:GQ	0/0:9:20
+20	10012545	.	C	<NON_REF>	.	.	END=10012548	GT:DP:GQ	0/0:7:10
+20	10012549	.	C	<NON_REF>	.	.	END=10012549	GT:DP:GQ	0/0:7:0
+20	10012550	.	C	<NON_REF>	.	.	END=10012569	GT:DP:GQ	0/0:8:20
+20	10012570	.	G	GCA,<NON_REF>	481.02	.	DP=11;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=17177,11	GT:AD:DP:GQ:PGT:PID:PL:PS:SB	1|1:0,11,0:11:33:0|1:10012570_G_GCA:495,33,0,495,33,495:10012570:0,0,10,1
+20	10012571	.	G	<NON_REF>	.	.	END=10012571	GT:DP:GQ	0/0:11:20
+20	10012572	.	GT	G,<NON_REF>	481.02	.	DP=12;ExcessHet=0.0000;MLEAC=2,0;MLEAF=1.00,0.00;RAW_MQandDP=19778,12	GT:AD:DP:GQ:PGT:PID:PL:PS:SB	1|1:0,11,0:11:33:0|1:10012570_G_GCA:495,33,0,495,33,495:10012570:0,0,10,1
+20	10012574	.	G	<NON_REF>	.	.	END=10012591	GT:DP:GQ	0/0:13:30
+20	10012592	.	G	<NON_REF>	.	.	END=10012592	GT:DP:GQ	0/0:14:10
+20	10012593	.	C	<NON_REF>	.	.	END=10012600	GT:DP:GQ	0/0:14:30
+20	10012601	.	G	<NON_REF>	.	.	END=10012606	GT:DP:GQ	0/0:15:40
+20	10012607	.	C	<NON_REF>	.	.	END=10012607	GT:DP:GQ	0/0:15:30
+20	10012608	.	C	<NON_REF>	.	.	END=10012618	GT:DP:GQ	0/0:17:40
+20	10012619	.	T	<NON_REF>	.	.	END=10012625	GT:DP:GQ	0/0:19:50
+20	10012626	.	C	<NON_REF>	.	.	END=10012630	GT:DP:GQ	0/0:21:60
+20	10012631	.	C	CG,<NON_REF>	514.60	.	BaseQRankSum=-1.030;DP=21;ExcessHet=0.0000;MLEAC=1,0;MLEAF=0.500,0.00;MQRankSum=-1.670;RAW_MQandDP=49065,21;ReadPosRankSum=-1.777	GT:AD:DP:GQ:PL:SB	0/1:8,13,0:21:99:522,0,297,546,336,882:8,0,9,4
