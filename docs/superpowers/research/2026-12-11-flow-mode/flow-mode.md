@@ -3,7 +3,7 @@
 Scope:
 - the command wgsextract-cli runs for flow-aware Ultima input: `gatk HaplotypeCaller -R ref.fa -I in.{bam,cram} -O out[.g].vcf.gz --flow-mode ADVANCED --sample-ploidy {1,2} [-L file] [-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60]`;
 - one sample, with everything else at its default;
-- compared with what rgatk implements today: normal mode, VCF and GVCF, at `main` = aa72fa3.
+- compared with what rgatk implements today: normal mode, VCF and GVCF, at `main` = f2009c2.
 
 This recon gives leads, not truth. Every claim cites the GATK line it was read at. Before any claim becomes a test expectation, it should be confirmed against the oracle, either with a jsh fixture or a real run.
 
@@ -19,7 +19,7 @@ The report is split into five files:
 
 Abbreviations, used in every file:
 - `H/` = `reference/gatk/src/main/java/org/broadinstitute/hellbender/` (tag 4.6.2.0).
-- `R/` = `crates/rgatk-hc/src/` at aa72fa3.
+- `R/` = `crates/rgatk-hc/src/` at f2009c2.
 - `W/` = wgsextract-cli at commit `709de610dc847be885190320aaa1c9f5f8c673e2` (HEAD of `WGSExtract/wgsextract-cli`, 2026-12-11).
 
 Only GATK, htsjdk and barclay sources were read; no OpenJDK or jgrapht source.

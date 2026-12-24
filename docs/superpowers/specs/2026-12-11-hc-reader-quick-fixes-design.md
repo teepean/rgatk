@@ -2,7 +2,7 @@
 
 Date: 2026-12-11. This is step 1 of the reader work. The user chose option 2: these quick fixes
 first, as their own small change, then pileups and the activity check on the worker threads, which
-get their own design. Main is at 6b4393d. Approved 2026-12-11, with the user's ruling: "use the dict
+get their own design. Main is at 46c523b. Approved 2026-12-11, with the user's ruling: "use the dict
 functionality same as GATK", meaning exactly GATK (no checksum comparison).
 
 ## Why

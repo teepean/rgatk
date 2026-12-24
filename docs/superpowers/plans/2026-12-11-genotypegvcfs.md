@@ -18,7 +18,7 @@
 - The GATK 4.6.2.0 jar through `scripts/oracle/gatk` as the oracle.
 - htslib `bgzip`/`tabix` (Homebrew) to build the committed gVCF inputs.
 
-**Spec:** `docs/superpowers/specs/2026-12-11-genotypegvcfs-design.md` (main 4b453f1; §2 as revised for the `.dict` ruling). GATK's behaviour, with file:line citations, is in `docs/superpowers/research/2026-12-11-genotypegvcfs/genotypegvcfs.md` ("recon §n"). The recon's `R/…` citations predate plan 6. The current names are the ones used below. Every implementer reads the recon sections named in their task before coding.
+**Spec:** `docs/superpowers/specs/2026-12-11-genotypegvcfs-design.md` (main 06efdd9; §2 as revised for the `.dict` ruling). GATK's behaviour, with file:line citations, is in `docs/superpowers/research/2026-12-11-genotypegvcfs/genotypegvcfs.md` ("recon §n"). The recon's `R/…` citations predate plan 6. The current names are the ones used below. Every implementer reads the recon sections named in their task before coding.
 
 **Prerequisite interface, from the quick fixes (names as merged; adapt if they differ, the behaviour is binding):**
 - `rgatk_common::reference::open(path)` refuses a missing `.fai` or `.dict` with GATK's `MissingReferenceFaiFile` / `MissingReferenceDictFile` messages. `Reference::dictionary() -> Vec<(String, u64)>` comes from the `.dict`. Nothing is hashed.

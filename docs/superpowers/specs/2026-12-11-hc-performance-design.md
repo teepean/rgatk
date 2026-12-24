@@ -1,7 +1,7 @@
 # HaplotypeCaller performance: heavy regions, the region window, the output writer — design
 
 Date: 2026-12-11. It follows plans 5 and 6 (`rgatk HaplotypeCaller` in VCF and GVCF mode, merged to
-`main` at 87a369e). This is the Mac session's half of the performance work. The Linux session's
+`main` at 5239243). This is the Mac session's half of the performance work. The Linux session's
 half is a vectorised PairHMM and Smith-Waterman (`pairhmm.rs`, `sw.rs`), designed separately.
 
 ## Intent and why

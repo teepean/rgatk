@@ -1,8 +1,8 @@
 # HaplotypeCaller reader, step 2: pileups and the activity check on the workers — design
 
 Date: 2026-12-11. This is step 2 of the reader work. The user chose option 2: the quick fixes first
-(merged as #15, 912698b), then the per-position work moves to the worker threads. Main is
-912698b.
+(merged as #15, c8866f9), then the per-position work moves to the worker threads. Main is
+c8866f9.
 
 ## Why
 
@@ -162,7 +162,7 @@ work can move:
 - **Real data (Linux).** ug.chr20 VCF and X non-PAR GVCF at 32 threads, and the whole genome at
   32. Records must equal the Mac's or GATK's md5s.
 - **Timing.** Mac: ug10mb and myh.chr20 at 1 and 10 threads. Linux: ug10mb, ug.chr20, X non-PAR
-  GVCF and whole-genome GVCF at 32 threads, against main 912698b, with the front end's share
+  GVCF and whole-genome GVCF at 32 threads, against main c8866f9, with the front end's share
   from `RGATK_HC_STATS`.
 
 ## Calls I made

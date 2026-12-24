@@ -6,8 +6,8 @@ Path abbreviations:
 
 - `H/` = `reference/gatk/src/main/java/org/broadinstitute/hellbender/` (tag 4.6.2.0, checked with `git describe`)
 - `HJ/` = `reference/htsjdk/src/main/java/htsjdk/`
-- `R/` = `crates/rgatk-hc/src/` at `main` = `aa72fa3`, read through `git show aa72fa3:...`. The working tree was a detached `0d9b1d0` that differs in 36 files under `R/`.
-- `RJ/` = `crates/rgatk-java/src/` at `aa72fa3`
+- `R/` = `crates/rgatk-hc/src/` at `main` = `f2009c2`, read through `git show f2009c2:...`. The working tree was a detached `0d9b1d0` that differs in 36 files under `R/`.
+- `RJ/` = `crates/rgatk-java/src/` at `f2009c2`
 
 Every claim cites the line it was checked at. Section 10 lists what changed from the 2026-12-05 recon (`likelihood-genotyping.md`).
 
@@ -520,7 +520,7 @@ No `StrictMath`, no `FastMath` and no `float` are reached in the flow-specific c
 
 "Java lines" are the GATK lines that must be read and ported, comments excluded, rounded.
 
-| # | Change in flow ADVANCED | GATK location | rgatk today (`R/` at aa72fa3) | Work | Java lines |
+| # | Change in flow ADVANCED | GATK location | rgatk today (`R/` at f2009c2) | Work | Java lines |
 |---|---|---|---|---|---|
 | 1 | Likelihood engine = FlowBasedAlignmentLikelihoodEngine (driver, trimToHaplotype, all-vs-all fill, normalise, disqualify) | FBALE `:57-121, 152-220` | PairHMM engine only: `read_likelihood_engine.rs:322-391`; `pairhmm.rs` | medium | ~120 |
 | 2 | Read ↔ haplotype score (`haplotypeReadMatching` + optimized score) | FBALE `:243-310, 403-460`; `ReadUtils.java:683-706` (rgatk has `read_order.rs:172-206`) | none | medium | ~130 |

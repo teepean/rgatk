@@ -38,13 +38,13 @@ Each plan is its own PR. Between them, `rgatk HaplotypeCaller --flow-mode ADVANC
 - `3-likelihood-genotyping.md` (R3);
 - `4-gvcf-flow.md` (R4).
 
-Every implementer reads the recon sections named in their task. The recon's `R/` line numbers were taken at aa72fa3; the map below gives the current ones.
+Every implementer reads the recon sections named in their task. The recon's `R/` line numbers were taken at f2009c2; the map below gives the current ones.
 
-**Starts from** `main` at 90ec3f1. The reader-step-2 design (7fcc63c) is not implemented. If it merges first, mbq rides in its chunk job instead of `find_regions_in` (Task 4).
+**Starts from** `main` at 4d46fd0. The reader-step-2 design (77d8b71) is not implemented. If it merges first, mbq rides in its chunk job instead of `find_regions_in` (Task 4).
 
-### Recon references at 90ec3f1 (checked for this plan)
+### Recon references at 4d46fd0 (checked for this plan)
 
-| Recon (aa72fa3) | Now |
+| Recon (f2009c2) | Now |
 |---|---|
 | `RC/cli_compat.rs:329-364` `reject_non_defaults`; `RC/hc_cmd.rs:214,313` `ListsGiven` | `crates/rgatk/src/cli_compat.rs:329-364`; `ListsGiven` at `cli_compat.rs:463`, used at `hc_cmd.rs:156,247` and `main.rs:149`. `parse_bool`, `java_double` and `check_tmp_dir` moved to `crates/rgatk/src/gatk_args.rs` |
 | `RC/hc_options.rs` rows of R1 §1.1 | the same rows: `:178, 202, 237, 243, 267, 269, 273, 288, 290, 307, 347` |

@@ -247,7 +247,7 @@ Date: 2026-12-12. Linux, Ryzen 9 9950X (32 threads), otherwise idle; rgatk on co
 - `scripts/oracle/jmath-math-check.sh` printed `JMATH MATH == STRICTMATH`.
 - `ug.chr20.spot.gvcf` on that JVM has the Mac pin's md5 (`60868e58...`; 40,182 records; 62.24 s,
   1,457 MiB), so the JVM is truth. Both ug.chr20 md5s are now pinned in `scripts/gate/hc-flow.sh`.
-- **Part 2 (main `ffa03e6`):** `THREADS=32 hc-flow.sh` and `FLOW_CHR20_THREADS=32 ggvcf.sh` on both
+- **Part 2 (main `91829d1`):** `THREADS=32 hc-flow.sh` and `FLOW_CHR20_THREADS=32 ggvcf.sh` on both
   ug.chr20 cases: `ALL GATES PASS`. In every case the 32-thread header and records are `cmp`-identical
   to the 1-thread output and to GATK's. 1 tree-bin region (emulated) and 168 (BAM) / 170 (CRAM) tie
   cut-off regions, as at 1 thread; 0 tree-bin errors.

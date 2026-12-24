@@ -1,10 +1,10 @@
 # 4. `--flow-mode ADVANCED` combined with `-ERC GVCF`
 
-Scope: what changes in the reference-confidence model, the GVCF records and blocks, the GVCF annotations and the header when `--flow-mode ADVANCED` is added to `-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 --sample-ploidy {1,2}`. The baseline is normal-mode GVCF as rgatk implements it today (main `aa72fa3`; the GVCF recon is `docs/superpowers/research/2026-12-10-haplotypecaller-gvcf/gvcf-mode.md`, called "the GVCF recon" below).
+Scope: what changes in the reference-confidence model, the GVCF records and blocks, the GVCF annotations and the header when `--flow-mode ADVANCED` is added to `-ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60 --sample-ploidy {1,2}`. The baseline is normal-mode GVCF as rgatk implements it today (main `f2009c2`; the GVCF recon is `docs/superpowers/research/2026-12-10-haplotypecaller-gvcf/gvcf-mode.md`, called "the GVCF recon" below).
 
 Path prefixes:
 * `H/` = `reference/gatk/src/main/java/org/broadinstitute/hellbender/`.
-* `R/` = `crates/rgatk-hc/src/` at `aa72fa3`.
+* `R/` = `crates/rgatk-hc/src/` at `f2009c2`.
 
 Short names used in citations:
 

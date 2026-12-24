@@ -1,7 +1,7 @@
 # HaplotypeCaller reader step 2: pileups and activity on the workers (results)
 
 Mac gates and timings of branch `hc-reader-chunks` (Tasks 1-6, head 8548dab) against GATK 4.6.2.0's
-existing outputs, and against main 7a6ebf1 (main 90ec3f1 plus docs only, so the same code). The
+existing outputs, and against main 50c94b2 (main 4d46fd0 plus docs only, so the same code). The
 CRAM is `MyHeritage_full_sequencing.cram`; numbers below are aggregates only.
 
 All timings were measured on a shared Mac (M5, 10 cores, 32 GB) with nothing else heavy running
@@ -45,9 +45,9 @@ an interleaved bench.
 (2.939 s) for chunk results; 38 draw catch-ups; at most 40 chunks in flight and 11,390 reads cached;
 the reader waited 113.223 s at downsampler draws and 245.033 s for room (1,489 times, pool).
 
-## Timings, before (main 7a6ebf1) against after
+## Timings, before (main 50c94b2) against after
 
-`scripts/gate/hc-reader-bench.sh @7a6ebf1 target/release ...`, two runs each, interleaved. Mean
+`scripts/gate/hc-reader-bench.sh @50c94b2 target/release ...`, two runs each, interleaved. Mean
 real seconds (peak footprint); ratio is after/before, the bar is at most 1.03.
 
 | Case | Threads | Before | After | Ratio | Verdict |
@@ -135,8 +135,8 @@ not show the reader or ordered stage as the bound on the Mac.
 
 ## Linux
 
-Run by the "Linux version port" session after the merge. Before is main 90ec3f1, after is main
-9ad2a3d (#17). The machine is the 32-thread x86 Ryzen box, `THREADS=32`, `RUNS=2`, interleaved. A
+Run by the "Linux version port" session after the merge. Before is main 4d46fd0, after is main
+e65dc5b (#17). The machine is the 32-thread x86 Ryzen box, `THREADS=32`, `RUNS=2`, interleaved. A
 15 s CPU sampler saw no competing load above 50% for the whole run (one brief desktop blip).
 
 **Every record md5 matched the expected value in every run, before and after**, and the bench ended

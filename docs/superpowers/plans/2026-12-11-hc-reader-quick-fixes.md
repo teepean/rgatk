@@ -17,7 +17,7 @@ values that come from the same `jmath` calls.
 
 ## Global Constraints
 
-- **No output change:** records, header and BGZF/`.tbi` bytes stay identical to main 4b453f1 at
+- **No output change:** records, header and BGZF/`.tbi` bytes stay identical to main 06efdd9 at
   every thread count.
 - **Accept and refuse exactly as GATK 4.6.2.0 does**, for every reads/reference pair. Exit codes and
   messages come from Mac oracle runs (`scripts/oracle/gatk`), never by intuition.
@@ -183,7 +183,7 @@ values that come from the same `jmath` calls.
   - `scripts/gate/hc-gvcf-gate-all.sh` for its `myh.chr20` and `ug10mb` cases.
 
   Expected: every gate PASS (records identical to GATK).
-- [ ] **Step 5: Timing.** Front end only, before (main 4b453f1) and after, two runs each:
+- [ ] **Step 5: Timing.** Front end only, before (main 06efdd9) and after, two runs each:
   - ug10mb: `target/release/rgatk-hc-regions -R data/hc/regions/ref38/ref.fasta -I data/ug_chr20_10mb.sorted.bam --sample-ploidy 2 -L data/hc/regions/ug10mb/regions.bed`;
   - myh.chr20: `-R data/hc/ref37/hs37d5.fa -I ~/Downloads/MyHeritage_full_sequencing.cram --sample-ploidy 2 -L 20`.
 

@@ -25,9 +25,9 @@ At ploidy 1 it follows the user's rule and its checks. Legacy `kr`/`ti` reads wo
 
 **Spec:** `docs/superpowers/specs/2026-12-11-hc-flow-mode-design.md`, with the recon in `docs/superpowers/research/2026-12-11-flow-mode/` (R2 §2.3–2.4, R3 §3–7, R1 §1.4). Every implementer reads the sections named in their task.
 
-### Recon references at 90ec3f1
+### Recon references at 4d46fd0
 
-| Recon (aa72fa3) | Now |
+| Recon (f2009c2) | Now |
 |---|---|
 | `R/likelihoods.rs:233, 396-418, 495-530, 6-13` | `normalize_likelihoods` `:233`; `filter_poorly_modeled_evidence` `:396-418`; `marginalize` `:508-571`; shared filtered list `:88-99` |
 | `R/read_likelihood_engine.rs:226-238, 322-391` | `log10_min_true_likelihood` `:226-238`; `compute_read_likelihoods_with` `:339-391`; `LikelihoodSplit` `:247-302` |

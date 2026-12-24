@@ -2,7 +2,7 @@
 
 Date: 2026-12-12 (first run); rerun 2026-12-13 after the B1–B8 fixes. Harness:
 `scripts/oracle/hts-corpus.sh`. GATK 4.6.2.0 (Picard 3.4.0, htsjdk 4.2.0, Java 17, `GATK_XMX=4g`)
-against rgatk built with `cargo build --release`, macOS arm64: at `3a04d99` for the first run, at
+against rgatk built with `cargo build --release`, macOS arm64: at `525c298` for the first run, at
 `d3de238` (all eight fixes) for the rerun. `TZ=America/St_Johns` for both tools. Scratch output in
 `data/hc/corpus/` (git-ignored).
 
@@ -97,7 +97,7 @@ After the B1–B8 fixes (rgatk `d3de238`):
 | ggvcf | 257 | 0 | 0 | 0 | 1075 | 1332 |
 | **all** | **806** | **2** | **241** | **2530** | **2547** | 6126 |
 
-First run (rgatk `3a04d99`, before the fixes):
+First run (rgatk `525c298`, before the fixes):
 
 | Case | SAME | DIFF_OUTPUT | DIFF_EXIT | BOTH_FAIL | SKIP | rows |
 |---|---:|---:|---:|---:|---:|---:|

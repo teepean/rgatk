@@ -3,8 +3,8 @@
 #   scripts/gate/hc-reader-bench.sh BEFORE AFTER [CASE]...
 # BEFORE and AFTER are each a directory holding `rgatk` and `rgatk-hc-regions` (a cargo
 # target/release), or `@REV`: a git revision, built here in a temporary git worktree of its own
-# (never in this checkout) and removed afterwards. E.g. before = main 7a6ebf1:
-#   scripts/gate/hc-reader-bench.sh @7a6ebf1 target/release
+# (never in this checkout) and removed afterwards. E.g. before = main 50c94b2:
+#   scripts/gate/hc-reader-bench.sh @50c94b2 target/release
 # Cases (default: all, in this order; inputs, references, ploidy and -L as in hc-gate-all.sh and
 # hc-gvcf-gate-all.sh):
 #   fe.ug10mb  fe.myh.chr20                       rgatk-hc-regions without -O: the front end alone

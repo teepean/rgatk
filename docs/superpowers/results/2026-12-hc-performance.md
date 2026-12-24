@@ -95,7 +95,7 @@ one thread.
 ## Final fix wave (Mac A/B)
 
 Fewer worker wake-ups and earlier freeing, no change to the records. Apple M5, mostly idle, runs
-alternating; main = f835e7f, fix = 9db3d74. The X non-PAR GVCF and Ultima 10 Mb VCF records were
+alternating; main = 480ca51, fix = 9db3d74. The X non-PAR GVCF and Ultima 10 Mb VCF records were
 identical in every run.
 
 | Run | main | fix |
@@ -120,7 +120,7 @@ GVCF 1aa06b48cf031b2925424260901e60ff (9,463,757 records).
 
 | Build | Wall | CPU | Peak memory |
 |---|---:|---:|---:|
-| main f835e7f | 245.7 s | 1,845 s user+sys | 783 MiB |
+| main 480ca51 | 245.7 s | 1,845 s user+sys | 783 MiB |
 | e116bb0 | 174.8 s | 2,359 s | 661 MiB |
 | fix 9db3d74 | 179.2 s | 2,356 s user, 35.0 s sys | 671 MiB |
 

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** With `--RGATK_THREADS` above 1, HaplotypeCaller's per-position work (pileups and `is_active`) runs on the worker threads in chunks of positions. The output (records, header, BGZF and `.tbi` bytes) stays identical to main 90ec3f1 at every thread count, in VCF and GVCF mode, and the reader stops being the bound at high thread counts.
+**Goal:** With `--RGATK_THREADS` above 1, HaplotypeCaller's per-position work (pileups and `is_active`) runs on the worker threads in chunks of positions. The output (records, header, BGZF and `.tbi` bytes) stays identical to main 4d46fd0 at every thread count, in VCF and GVCF mode, and the reader stops being the bound at high thread counts.
 
 **Architecture:**
 - **Reader** (one thread, as today). It decodes, filters, applies the IUPAC transform and downsamples, in BAM order. Each read is stored once as an `Arc<HcRead>`. The reader cuts the shard's interval positions into chunks and pushes each chunk to the workers as a *side job*. It consumes the chunk results in position order to drive the existing profile, cutter and region loader (the `Cutter`, shared with the one-thread path).
@@ -14,7 +14,7 @@
 
 **Tech Stack:** Rust; rgatk-hc's `regions.rs`, `pileup.rs`, `activity.rs`, `profile.rs`, `downsample.rs`, `par.rs`, `help.rs` and `run.rs`; the `rgatk-hc-regions` developer binary; the gate scripts under `scripts/gate/`.
 
-**Spec:** `docs/superpowers/specs/2026-12-11-hc-reader-chunks-design.md` (approved, binding). Its recon is `/private/tmp/claude-501/s/591292232259/scratchpad/reader-recon.md` ("recon §n"). The recon's line numbers are from 6b4393d, before #15 and #16. This plan cites the tree at 90ec3f1:
+**Spec:** `docs/superpowers/specs/2026-12-11-hc-reader-chunks-design.md` (approved, binding). Its recon is `/private/tmp/claude-501/s/591292232259/scratchpad/reader-recon.md` ("recon §n"). The recon's line numbers are from 46c523b, before #15 and #16. This plan cites the tree at 4d46fd0:
 - `regions.rs`: `ReadPipeline` 202-272, `RegionLoader` 284-342, `run_shard` 393-527;
 - `par.rs`: module documentation 1-82, `Jobs` 457, `run_ordered` 747-956;
 - `help.rs`: `WorkQueue` 285-476;
@@ -25,7 +25,7 @@ Every implementer reads the design and the recon sections named in their task be
 
 ## Global Constraints
 
-- **Output identity.** Records, header and BGZF/`.tbi` bytes are identical to main 90ec3f1 at every thread count, in VCF and GVCF mode.
+- **Output identity.** Records, header and BGZF/`.tbi` bytes are identical to main 4d46fd0 at every thread count, in VCF and GVCF mode.
   - Which error is reported for bad input is unchanged too, including where it falls in region order (design anti-goal).
   - Any difference is debugged to its cause. None is accepted without the user.
 - **One thread is the oracle.** `--RGATK_THREADS 1` runs today's sequential `find_regions` (LIBS, `ReadPipeline`, one pull at a time). It changes only where sharing code requires: `Arc` reads, the generic `LocusIterator`/`is_active`, the extracted `Cutter`, and the test-only trace hook. Every threaded behaviour is tested against it.
@@ -62,7 +62,7 @@ Every implementer reads the design and the recon sections named in their task be
   - The Mac has 10 cores and 32 GB.
   - The Linux 9950X (32 threads) belongs to the "Linux version port" session. Its runs are a handoff (Task 7), and GATK truth stays the Mac's.
 - **Speed bar.**
-  - Mac: no run slower than main 90ec3f1. The mean of two runs is at most 1.03× main's, with runs interleaved before/after.
+  - Mac: no run slower than main 4d46fd0. The mean of two runs is at most 1.03× main's, with runs interleaved before/after.
   - Linux: the gain is reported, not gated.
   - If a Mac run regresses, tune `Chunking` first.
 
@@ -404,7 +404,7 @@ Read the design's "The reader loop with threads", "Run-ahead and memory" and "Ca
 - [ ] **Step 1: Build main's binaries.**
   ```bash
   B=$(mktemp -d)
-  git worktree add --detach "$B/main" 90ec3f1
+  git worktree add --detach "$B/main" 4d46fd0
   (cd "$B/main" && cargo build --release -p rgatk -p rgatk-hc)
   cargo build --release -p rgatk -p rgatk-hc
   echo "$B"
@@ -440,9 +440,9 @@ Read the design's "The reader loop with threads", "Run-ahead and memory" and "Ca
   ```bash
   git fetch && git checkout <branch>
   cargo build --release -p rgatk -p rgatk-hc
-  B=$(mktemp -d); git worktree add --detach "$B/main" 90ec3f1
+  B=$(mktemp -d); git worktree add --detach "$B/main" 4d46fd0
   (cd "$B/main" && cargo build --release -p rgatk -p rgatk-hc)
-  # md5 and timing, before (main 90ec3f1) against after, 2 runs each, at 32 threads
+  # md5 and timing, before (main 4d46fd0) against after, 2 runs each, at 32 threads
   # (front-end before: 1 thread)
   THREADS=32 MYH_CRAM=<the CRAM> scripts/gate/hc-reader-bench.sh "$B/main/target/release" target/release \
     fe.ug10mb vcf.ug10mb vcf.ug.chr20 gvcf.myh.xnonpar gvcf.myh.wg

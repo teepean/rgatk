@@ -1,7 +1,7 @@
 # HaplotypeCaller, normal mode, VCF output — design
 
 Date: 2026-12-05. Phase 3a of `2026-12-04-rust-gatk-port-design.md` (Phases 1 and 1b,
-MarkDuplicates with BAM/CRAM, are merged to `main` at f147f0f).
+MarkDuplicates with BAM/CRAM, are merged to `main` at 2635061).
 
 ## Intent and why
 

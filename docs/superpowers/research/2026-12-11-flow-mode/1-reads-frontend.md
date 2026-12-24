@@ -3,7 +3,7 @@
 Scope: everything between the input file and the finalised reads of an assembly region. That covers the mode switch itself, the read filters and transformers, the flow tags and read-group fields, `isActive`, the activity profile, region cutting and the downsampler, for one sample with VCF or `-ERC GVCF` output. Assembly, likelihoods, genotyping, annotations and reference confidence are left to the other three sections. Where this area hands data or a decision to one of them, the hand-off is noted.
 
 Paths: `H/` = `reference/gatk/src/main/java/org/broadinstitute/hellbender/` (GATK 4.6.2.0), `htsjdk:` = `reference/htsjdk/src/main/java/htsjdk/`, `B/` = `reference/barclay/src/main/java/org/broadinstitute/barclay/argparser/`, `R/` = `crates/rgatk-hc/src/`, and `RC/` = `crates/rgatk/src/`.
-All `R/` and `RC/` line numbers are from **`main` = aa72fa3**, read with `git show main:<path>`. The checkout used for this recon was a detached HEAD at 0d9b1d0, which is a different branch: it has no GVCF code, and `activity.rs`, `hc_options.rs` and `main.rs` differ. Line numbers taken from that working tree would be wrong for `main`.
+All `R/` and `RC/` line numbers are from **`main` = f2009c2**, read with `git show main:<path>`. The checkout used for this recon was a detached HEAD at 0d9b1d0, which is a different branch: it has no GVCF code, and `activity.rs`, `hc_options.rs` and `main.rs` differ. Line numbers taken from that working tree would be wrong for `main`.
 
 Every claim below was checked at the cited line. The earlier recon (`2026-12-05-haplotypecaller/walker-and-determinism.md` §0-§2, `normal-mode-pairhmm.md` §0/§4, `2026-12-10-haplotypecaller-gvcf/gvcf-mode.md` §1.1/§1.4.6) holds up apart from the corrections in §1.4.
 

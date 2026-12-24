@@ -2,7 +2,7 @@
 
 Date: 2026-12-11. Plan 7 of the GATK/Picard port. It follows plan 6 (`2026-12-10-hc-gvcf-design.md`,
 HaplotypeCaller `-ERC GVCF`) and the performance work (`2026-12-11-hc-performance-design.md`). Main
-is at aa72fa3.
+is at f2009c2.
 
 ## Intent and why
 

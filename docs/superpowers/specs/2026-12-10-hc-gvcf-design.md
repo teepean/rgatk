@@ -2,7 +2,7 @@
 
 Date: 2026-12-10. Phase 3b of `2026-12-04-rust-gatk-port-design.md`. It builds on Phase 3a
 (`2026-12-05-haplotypecaller-design.md`, HaplotypeCaller in normal mode, merged to `main` at
-b2d31e8 with threads and the exact GATK random order).
+7bff732 with threads and the exact GATK random order).
 
 ## Intent and why
 

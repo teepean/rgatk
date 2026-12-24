@@ -9,7 +9,7 @@ Path abbreviations:
 - `H/` = `reference/gatk/src/main/java/org/broadinstitute/hellbender/` (tag 4.6.2.0)
 - `HJ/` = `reference/htsjdk/src/main/java/htsjdk/` (4.2.0)
 - `B/` = `reference/barclay/src/main/java/org/broadinstitute/barclay/` (5.0.0)
-- `R/` = `crates/rgatk-hc/src/`, `C/` = `crates/rgatk/src/`, `J/` = `crates/rgatk-java/src/` (main at 500b46d)
+- `R/` = `crates/rgatk-hc/src/`, `C/` = `crates/rgatk/src/`, `J/` = `crates/rgatk-java/src/` (main at 2758a59)
 
 No OpenJDK or jgrapht source was read. JDK behaviour is stated at spec level and marked "to verify"; rgatk's Java-exact ports in `J/` already cover `Random`, `String.format` and `Double.toString`.
 

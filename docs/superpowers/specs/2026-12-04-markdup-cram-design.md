@@ -1,6 +1,6 @@
 # MarkDuplicates: CRAM input and output — design
 
-Date: 2026-12-04. Extends Phase 1 (`2026-12-04-rust-gatk-port-design.md`, merged to `main` at 2ebb6c6).
+Date: 2026-12-04. Extends Phase 1 (`2026-12-04-rust-gatk-port-design.md`, merged to `main` at db24c63).
 
 ## Why
 

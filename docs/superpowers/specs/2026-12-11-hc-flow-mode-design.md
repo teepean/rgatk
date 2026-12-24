@@ -2,7 +2,7 @@
 
 Date: 2026-12-11. Phase 3c of `2026-12-04-rust-gatk-port-design.md`. It builds on normal-mode
 HaplotypeCaller (Phase 3a), `-ERC GVCF` (plan 6, `2026-12-10-hc-gvcf-design.md`) and the
-performance work. Main is at 7fcc63c. This is a draft for the project lead's review.
+performance work. Main is at 77d8b71. This is a draft for the project lead's review.
 
 ## Intent and why
 

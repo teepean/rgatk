@@ -9,7 +9,7 @@
 
 `GenotypeGVCFs` on those gVCFs equals GATK's. At ploidy 1 the design's rule and its note hold, and the note survives into `GenotypeGVCFs`.
 
-**Starts from** `main` at 3cdcec1, with plans 3c-1a (#18) and 3c-1b (#19) merged. It consumes their interfaces by name: `FlowConfig`, `EngineMode`, `finalize_region_in`, `revert_soft_clipped_bases_with_tags`, `ORIGINAL_SOFTCLIP_START_TAG`/`ORIGINAL_SOFTCLIP_END_TAG`, `trim_region_reads_in`, `filter_non_passing_reads_in`, `assemble_region_keeping_reads_in`, `RegionAssembly::flow`, `genotype_trimmed_region_in`, `genotype_region_events_in`, `dragen_log10_genotype_likelihoods`, `filter_alleles`, `flow_filter_digest`, `VcfHeader::with_flow_lines`, `flow_ploidy1_note_applies`, `FLOW_PLOIDY1_NOTE_TEXT`, `flowcases.rs`, `flow_cases.tsv`, `make-hc-flow-cases.sh`, `make-hc-flow-fixtures.py`, `hc-flow-fixtures.jsh`, `hc-flow.sh` and `hc-flow-ploidy1.sh`. It is one PR.
+**Starts from** `main` at 40aa171, with plans 3c-1a (#18) and 3c-1b (#19) merged. It consumes their interfaces by name: `FlowConfig`, `EngineMode`, `finalize_region_in`, `revert_soft_clipped_bases_with_tags`, `ORIGINAL_SOFTCLIP_START_TAG`/`ORIGINAL_SOFTCLIP_END_TAG`, `trim_region_reads_in`, `filter_non_passing_reads_in`, `assemble_region_keeping_reads_in`, `RegionAssembly::flow`, `genotype_trimmed_region_in`, `genotype_region_events_in`, `dragen_log10_genotype_likelihoods`, `filter_alleles`, `flow_filter_digest`, `VcfHeader::with_flow_lines`, `flow_ploidy1_note_applies`, `FLOW_PLOIDY1_NOTE_TEXT`, `flowcases.rs`, `flow_cases.tsv`, `make-hc-flow-cases.sh`, `make-hc-flow-fixtures.py`, `hc-flow-fixtures.jsh`, `hc-flow.sh` and `hc-flow-ploidy1.sh`. It is one PR.
 
 **Architecture:**
 - **Reference model.** `refmodel::RefModelFlags { flow_based_model, use_soft_clipped_bases }` is GATK's two constructor flags (HCE:310-317). Flow mode is `{ true, false }`, which gives three changes in every reference-model section (`readsWereRealigned` is hard-coded true at RCM:280):
@@ -41,9 +41,9 @@
 
 GATK's behaviour is in `docs/superpowers/research/2026-12-11-flow-mode/4-gvcf-flow.md` (R4), with §4.8 T1–T16. The normal-mode GVCF design is `docs/superpowers/specs/2026-12-10-hc-gvcf-design.md` (plan `2026-12-10-hc-plan6-gvcf.md`). Every implementer reads R4 §4.1–4.6 and the sections named in their task.
 
-### Recon references at 3cdcec1
+### Recon references at 40aa171
 
-| R4 (aa72fa3) | Now |
+| R4 (f2009c2) | Now |
 |---|---|
 | `R/activity.rs:31-33, 153-158` | `REF_MODEL_DELETION_QUALITY` `:33`; the quality and skip in `calc_genotype_likelihoods_of_ref_vs_any` `:153-160` |
 | `R/refmodel/mod.rs:4-9, 30-32, 200-208` | module doc `:4-9`; `BASE_QUAL_THRESHOLD` `:32`; the call in `ref_confidence_items_of` `:200-208` |
