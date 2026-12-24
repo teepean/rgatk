@@ -43,8 +43,9 @@ impl InfoType {
 pub struct InputHeader {
     /// The gVCF's path (named in decoding errors).
     pub path: PathBuf,
-    /// Every `##` line that has an `=`, except `##fileformat`, verbatim and in input order
-    /// (`VCFHeader.getMetaDataInInputOrder` without the version line).
+    /// Every `##` line that has an `=`, except `##fileformat`, in input order
+    /// (`VCFHeader.getMetaDataInInputOrder` without the version line): verbatim, but for the
+    /// standard FORMAT and INFO lines htsjdk repairs ([`repaired`]).
     pub meta: Vec<String>,
     /// The `##contig` lines' IDs and lengths in input order (0: no `length`); the first line of a
     /// duplicated ID wins, as in htsjdk's `contigMetaData`. Record contigs index this list.
@@ -80,6 +81,58 @@ pub const GGVCF_ADDED_LINES: &[&str] = &[
     r#"##INFO=<ID=ReadPosRankSum,Number=1,Type=Float,Description="Z-score from Wilcoxon rank sum test of Alt vs. Ref read position bias">"#,
     r#"##INFO=<ID=SOR,Number=1,Type=Float,Description="Symmetric Odds Ratio of 2x2 contingency table to detect strand bias">"#,
 ];
+
+/// htsjdk's `VCFStandardHeaderLines`: the FORMAT and INFO lines a codec puts in place of the input's
+/// line for the same ID.
+const STANDARD_LINES: &[&str] = &[
+    r#"##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">"#,
+    r#"##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">"#,
+    r#"##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth (reads with MQ=255 or with bad mates are filtered)">"#,
+    r#"##FORMAT=<ID=PL,Number=G,Type=Integer,Description="Normalized, Phred-scaled likelihoods for genotypes as defined in the VCF specification">"#,
+    r#"##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles in the order listed">"#,
+    r#"##FORMAT=<ID=FT,Number=.,Type=String,Description="Genotype-level filter">"#,
+    r#"##FORMAT=<ID=PS,Number=1,Type=Integer,Description="Phasing set (typically the position of the first variant in the set)">"#,
+    r#"##FORMAT=<ID=PQ,Number=1,Type=Float,Description="Read-backed phasing quality">"#,
+    r#"##INFO=<ID=END,Number=1,Type=Integer,Description="Stop position of the interval">"#,
+    r#"##INFO=<ID=DB,Number=0,Type=Flag,Description="dbSNP Membership">"#,
+    r#"##INFO=<ID=DP,Number=1,Type=Integer,Description="Approximate read depth; some reads may have been filtered">"#,
+    r#"##INFO=<ID=SB,Number=1,Type=Float,Description="Strand Bias">"#,
+    r#"##INFO=<ID=AF,Number=A,Type=Float,Description="Allele Frequency, for each ALT allele, in the same order as listed">"#,
+    r#"##INFO=<ID=AC,Number=A,Type=Integer,Description="Allele count in genotypes, for each ALT allele, in the same order as listed">"#,
+    r#"##INFO=<ID=AN,Number=1,Type=Integer,Description="Total number of alleles in called genotypes">"#,
+    r#"##INFO=<ID=MQ0,Number=1,Type=Integer,Description="Total Mapping Quality Zero Reads">"#,
+    r#"##INFO=<ID=MQ,Number=1,Type=Float,Description="RMS Mapping Quality">"#,
+    r#"##INFO=<ID=SOMATIC,Number=0,Type=Flag,Description="Somatic event">"#,
+];
+
+/// `VCFStandardHeaderLines.Standards.repair`: the standard line for this line's ID when the
+/// `Number` or the `Type` differs; a different description alone is kept.
+fn repaired(line: &str) -> &str {
+    let parts = |l| -> Option<(String, String, String, String)> {
+        let (key, value) = str::strip_prefix(l, "##")?.split_once('=')?;
+        if key != "FORMAT" && key != "INFO" {
+            return None;
+        }
+        let fields = structured_fields(value)?;
+        let get = |k| field(&fields, k).map(str::to_owned);
+        Some((key.to_owned(), get("ID")?, get("Number")?, get("Type")?))
+    };
+    let Some((key, id, number, ty)) = parts(line) else {
+        return line;
+    };
+    for standard in STANDARD_LINES {
+        if let Some((k, i, n, t)) = parts(standard) {
+            if k == key && i == id {
+                return if n == number && t == ty {
+                    line
+                } else {
+                    standard
+                };
+            }
+        }
+    }
+    line
+}
 
 /// The `#CHROM` line's fixed columns.
 const CHROM_COLUMNS: [&str; 8] = [
@@ -142,6 +195,7 @@ impl InputHeader {
         let mut contigs: Vec<(String, u64)> = Vec::new();
         let mut info_types = HashMap::new();
         for (i, line) in meta_lines.iter().enumerate() {
+            let line = repaired(line);
             let Some(text) = line.strip_prefix("##") else {
                 return Err(err(i, format!("a header line that is not ##: {line}")));
             };
@@ -151,7 +205,7 @@ impl InputHeader {
             if key == "fileformat" {
                 continue;
             }
-            meta.push(line.clone());
+            meta.push(line.to_owned());
             if key != "INFO" && key != "contig" {
                 continue;
             }
@@ -269,4 +323,37 @@ pub fn output_header(input: &InputHeader, tool_lines: bool, command_line_line: &
         lines,
         input.contigs.iter().map(|(n, _)| n.clone()).collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GATK 4.6.2.0 on its own `gvcf.basepairResolution.gvcf` (`Number=.` for AD) writes one AD
+    /// line, `Number=R`; a line that differs from the standard only in its description is kept.
+    #[test]
+    fn standard_lines_are_repaired_on_reading() {
+        let ad = "Allelic depths for the ref and alt alleles in the order listed";
+        let lines = [
+            "##fileformat=VCFv4.1".to_owned(),
+            format!("##FORMAT=<ID=AD,Number=.,Type=Integer,Description=\"{ad}\">"),
+            "##FORMAT=<ID=GQ,Number=1,Type=Float,Description=\"old\">".to_owned(),
+            "##FORMAT=<ID=XX,Number=.,Type=Integer,Description=\"not standard\">".to_owned(),
+            "##INFO=<ID=DP,Number=1,Type=Integer,Description=\"another text\">".to_owned(),
+            "##INFO=<ID=MQ,Number=1,Type=Integer,Description=\"x\">".to_owned(),
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS".to_owned(),
+        ];
+        let header = InputHeader::parse(Path::new("x.g.vcf"), &lines).unwrap();
+        assert_eq!(
+            header.meta,
+            [
+                format!("##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"{ad}\">").as_str(),
+                "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype Quality\">",
+                "##FORMAT=<ID=XX,Number=.,Type=Integer,Description=\"not standard\">",
+                "##INFO=<ID=DP,Number=1,Type=Integer,Description=\"another text\">",
+                "##INFO=<ID=MQ,Number=1,Type=Float,Description=\"RMS Mapping Quality\">",
+            ]
+        );
+        assert_eq!(header.info_types["MQ"], InfoType::Float);
+    }
 }
