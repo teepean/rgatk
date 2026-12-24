@@ -259,15 +259,16 @@ a private Ultima whole genome (CRAM, GRCh37, 32.7M records) and the public Ultim
   runs and limits:
   [company files](docs/superpowers/results/2026-12-company-files.md).
 - GenotypeGVCFs, whole genome: 1,777,249 identical records.
-- Against known answers: rgatk 0.2.1 on the public HG002 sample, chr20, unfiltered calls scored
-  with RTG vcfeval against Genome in a Bottle v4.2.1. "Found" is the share of known variants found
-  (recall), "right" the share of calls that are right (precision).
+- Against known answers: the public HG002 sample, chr20 (GRCh38), unfiltered calls scored with RTG
+  Tools 3.13 vcfeval in the Genome in a Bottle v4.2.1 benchmark regions; the genotype must match.
+  "Found" is the share of known variants found (recall), "right" the share of calls that are right
+  (precision). Calls are from rgatk 0.2.1, except flow mode, which is from an older build.
 
   | Reads and mode | SNPs found | SNPs right | Indels found | Indels right |
   |---|---:|---:|---:|---:|
   | Illumina NovaSeq, 35x | 99.38% | 99.08% | 98.77% | 99.15% |
-  | Ultima, `--flow-mode ADVANCED` | 99.36% | 99.06% | 84.56% | 70.58% |
-  | Ultima, normal mode | 98.74% | 98.78% | 75.91% | 16.56% |
+  | Ultima, 41x, `--flow-mode ADVANCED` | 99.36% | 99.06% | 84.56% | 70.58% |
+  | Ultima, 41x, normal mode | 98.74% | 98.78% | 75.91% | 16.56% |
 
   Indels from Ultima reads are much less reliable, above all in normal mode, so use flow mode when
   the file has the flow tags it needs. GATK's flow-mode calls get the same scores. On the Illumina
