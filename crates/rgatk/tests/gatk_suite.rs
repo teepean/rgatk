@@ -56,6 +56,15 @@ fn args_in(case: &Case, dir: &Path) -> Option<Vec<String>> {
 }
 
 fn run(args: &[String], out: &Path, threads: &str) -> (Option<i32>, String) {
+    // Windows takes command lines of at most 32,767 characters, and two of GATK's have 1,000
+    // `--intervals` options: those get the short name.
+    let long = args.iter().map(|a| a.len() + 1).sum::<usize>() > 20_000;
+    let args = args.iter().map(|a| match a.as_str() {
+        "--intervals" if long => "-L",
+        a => a,
+    });
+    let args: Vec<&str> = args.collect();
+    assert!(args.iter().map(|a| a.len() + 1).sum::<usize>() < 30_000);
     let o = Command::new(env!("CARGO_BIN_EXE_rgatk"))
         .args(args)
         .arg("-O")
