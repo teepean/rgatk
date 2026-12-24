@@ -30,6 +30,13 @@ pub enum HcError {
         path.display()
     )]
     MissingIndex { path: PathBuf },
+    /// Flow mode on reads that name no sample and whose header has no flow order.
+    #[error(
+        "--flow-mode ADVANCED needs a read group with a flow order (@RG with SM, PL and FO), and \
+         the reads header has none; if these are not flow-based (Ultima) reads, run without \
+         --flow-mode"
+    )]
+    NoFlowOrder,
     /// A read could not be decoded from the reads file.
     #[error("{}: {message}", path.display())]
     Reads { path: PathBuf, message: String },

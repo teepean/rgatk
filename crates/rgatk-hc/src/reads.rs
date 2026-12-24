@@ -20,8 +20,10 @@ use std::path::{Path, PathBuf};
 
 use noodles::core::Position;
 use noodles::csi::BinningIndex;
+use noodles::sam::alignment::record::data::field::Tag;
 use noodles::sam::alignment::record_buf::data::field::Value as ValueBuf;
 use noodles::sam::alignment::record_buf::Data;
+use noodles::sam::header::record::value::map::read_group::tag as rg_tag;
 use noodles::{bam, bgzf, cram, csi, fasta, sam};
 use rgatk_common::cram21::CramInput;
 use rgatk_common::reference::Reference;
@@ -149,7 +151,14 @@ pub struct ReadSource {
     /// Reference dictionary names (`Reference::dictionary`), indexed by `Interval::contig`.
     reference_names: Vec<String>,
     source: Source,
+    /// Set by [`ReadSource::name_missing_sample`]: reads that name no read group of `header`
+    /// get this one's ID.
+    default_read_group: Option<&'static str>,
 }
+
+/// The sample, and the ID of the read group added for it, of reads whose header names none
+/// ([`ReadSource::name_missing_sample`]).
+pub const DEFAULT_SAMPLE: &str = "sample";
 
 impl fmt::Debug for ReadSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -291,7 +300,29 @@ impl ReadSource {
             header,
             reference_names: reference.dictionary().into_iter().map(|(n, _)| n).collect(),
             source,
+            default_read_group: None,
         })
+    }
+
+    /// Not in GATK, which refuses such reads: when the header names no sample (no `@RG` line, or
+    /// none with `SM`), makes all reads one sample, [`DEFAULT_SAMPLE`], and returns true. Every
+    /// `@RG` line gets that `SM` and keeps its other fields, a read group of that ID is added,
+    /// and from here on a read without `RG`, or whose `RG` is not in the header, gets it. So the
+    /// rest of the run sees the reads as if they had been given a read group (`samtools
+    /// addreplacerg`). A header that names a sample is left alone, and false is returned.
+    pub fn name_missing_sample(&mut self) -> bool {
+        if !crate::regions::samples_from_header(&self.header).is_empty() {
+            return false;
+        }
+        let groups = self.header.read_groups_mut();
+        groups.entry(DEFAULT_SAMPLE.into()).or_default();
+        for group in groups.values_mut() {
+            group
+                .other_fields_mut()
+                .insert(rg_tag::SAMPLE, DEFAULT_SAMPLE.into());
+        }
+        self.default_read_group = Some(DEFAULT_SAMPLE);
+        true
     }
 
     /// The reads header (`HcRead::contig` and `mate_contig` index its reference sequences).
@@ -349,6 +380,7 @@ impl ReadSource {
         );
         let path = &self.path;
         let header = &self.header;
+        let default_read_group = self.default_read_group;
         let reads_err = |e: io::Error| HcError::Reads {
             path: path.clone(),
             message: e.to_string(),
@@ -415,6 +447,7 @@ impl ReadSource {
             inner,
             block: Vec::new(),
             done: false,
+            default_read_group,
         })
     }
 }
@@ -753,9 +786,25 @@ struct Query<'a> {
     /// The current record: a BAM record block without its `block_size`.
     block: Vec<u8>,
     done: bool,
+    /// [`ReadSource::default_read_group`].
+    default_read_group: Option<&'static str>,
 }
 
 impl Query<'_> {
+    /// Gives `read` the default read group, if there is one and the read names none of the
+    /// header's ([`ReadSource::name_missing_sample`]).
+    fn with_read_group(&self, mut read: HcRead) -> HcRead {
+        if let Some(default) = self.default_read_group {
+            let known = matches!(read.data.get(b"RG"), Some(ValueBuf::String(id))
+                if self.header.read_groups().contains_key(id.as_slice()));
+            if !known {
+                read.data
+                    .insert(Tag::READ_GROUP, ValueBuf::String(default.into()));
+            }
+        }
+        read
+    }
+
     fn reads_err(&self, message: String) -> HcError {
         HcError::Reads {
             path: self.path.to_path_buf(),
@@ -1080,6 +1129,7 @@ impl Iterator for Query<'_> {
                 FilterState::Matches => {
                     break Some(
                         hc_read(&self.block, &place, self.is_cram())
+                            .map(|read| self.with_read_group(read))
                             .map_err(|e| self.reads_err(e.to_string())),
                     )
                 }

@@ -215,6 +215,11 @@ impl FlowOrderReadGroups {
         }
     }
 
+    /// Whether any read group has a flow order.
+    pub fn has_any(&self) -> bool {
+        !self.ids.is_empty()
+    }
+
     /// Whether `read`'s `RG` (a String; `SAMRecord.getReadGroup`) names one of them.
     pub fn has_flow_order(&self, read: &HcRead) -> bool {
         match read.data.get(b"RG") {

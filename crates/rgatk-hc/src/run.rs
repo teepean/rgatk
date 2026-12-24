@@ -67,8 +67,8 @@ use crate::read_likelihood_engine::LikelihoodSplit;
 use crate::regions::{AssemblyRegion, CellRandom, ReaderHooks, RegionRunStats, RunRandom};
 use crate::vcf_out::{flow_ploidy1_note_applies, FLOW_PLOIDY1_NOTE_TEXT};
 use crate::{
-    check_reads_only_contigs, find_regions_in, par, parse_intervals, reads_order_contigs,
-    DownsampleEvent, HcError, ReadSource,
+    check_reads_only_contigs, find_regions_in, par, parse_intervals, reads::DEFAULT_SAMPLE,
+    reads_order_contigs, DownsampleEvent, HcError, ReadSource,
 };
 
 /// What a HaplotypeCaller run reads, writes and how.
@@ -425,6 +425,19 @@ fn open_inputs(config: &HcRunConfig) -> Result<RunInputs, HcError> {
     crate::vcf_out::output_kind(&config.output)?;
     let reference = reference::open_gatk(&config.reference)?;
     let mut source = ReadSource::open(&config.input, config.read_index.as_deref(), &reference)?;
+    if source.name_missing_sample() {
+        // Flow mode reads the flow order from the read groups, and there is none to guess from.
+        if config.flow.is_some() && !FlowOrderReadGroups::from_header(source.header()).has_any() {
+            return Err(HcError::NoFlowOrder);
+        }
+        eprintln!(
+            "rgatk HaplotypeCaller: warning: the reads header names no sample (no @RG line with \
+             SM), so all reads are taken as one sample called \"{DEFAULT_SAMPLE}\". To name it, \
+             add a read group first, then index the new file: samtools addreplacerg -r ID:1 -r \
+             SM:NAME -o named.bam {}",
+            config.input.display()
+        );
+    }
     let intervals = if config.intervals.is_empty() {
         if config.gvcf.is_none() {
             check_reads_only_contigs(&mut source, &reference, &EngineMode::of(config.flow), false)?;

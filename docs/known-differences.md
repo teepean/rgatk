@@ -9,6 +9,16 @@ The differential test against the htslib, samtools and bcftools test files class
 divergence it found (K1-K10):
 [2026-12-hts-corpus.md](superpowers/results/2026-12-hts-corpus.md#known-or-accepted-divergences-10-kinds-243-rows-k9-and-k10-have-no-row).
 
+## Accepted by rgatk, refused by GATK
+
+- **HaplotypeCaller: reads that name no sample.** Some companies deliver BAM files without a read
+  group. GATK stops on a header without any `@RG` `SM`. rgatk prints a warning and takes all reads
+  as one sample called `sample`; the records are the ones GATK writes after a read group is added
+  (`samtools addreplacerg`). Every such file gets the same sample name, so add a read group with a
+  name of your own before combining results from several files. `--flow-mode ADVANCED` still needs an
+  `@RG` line with a flow order (`FO`); only its `SM` may be missing. A header that names a sample
+  is treated as in GATK: reads without `RG` are filtered out.
+
 ## Scope: what rgatk refuses
 
 | Tool | Refused | GATK |
