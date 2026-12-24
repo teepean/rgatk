@@ -7,7 +7,7 @@ with no Java and no C libraries. It uses every core and writes the same records 
 whatever the thread count. On a 10-core Mac a whole-genome HaplotypeCaller run took 1,426 s
 against GATK's 18,962 s.
 
-Status: version 0.2.0. The real-data checks against GATK are listed under
+Status: version 0.2.1. The real-data checks against GATK are listed under
 [Accuracy and performance](#accuracy-and-performance).
 
 - [Supported tools](#supported-tools)
@@ -31,6 +31,10 @@ Command lines are GATK's and Picard's: rgatk run under the name `gatk` takes the
 launcher's command line, and under the name `picard` takes Picard's (`I=in.bam O=out.bam ...`).
 Every option of the three tools is either implemented, accepted where it has no effect on the
 output, or refused by name. rgatk never ignores an option that would change the output.
+
+HaplotypeCaller also accepts files without a read group, as some companies deliver them (GATK
+refuses these). It prints a warning and calls the sample `sample`
+([details](docs/known-differences.md#accepted-by-rgatk-refused-by-gatk)).
 
 **Not supported (refused with an error):**
 
@@ -73,7 +77,7 @@ macOS and Linux.
 macOS and Linux:
 
 ```sh
-VERSION=0.2.0
+VERSION=0.2.1
 TARGET=aarch64-apple-darwin      # or one of the other targets above
 NAME=rgatk-v$VERSION-$TARGET
 BASE=https://github.com/teepean/rgatk/releases/download/v$VERSION
@@ -89,7 +93,7 @@ rgatk --version
 Windows (PowerShell):
 
 ```powershell
-$Version = "0.2.0"
+$Version = "0.2.1"
 $Target  = "x86_64-pc-windows-msvc"     # or aarch64-pc-windows-msvc
 $Name    = "rgatk-v$Version-$Target"
 $Base    = "https://github.com/teepean/rgatk/releases/download/v$Version"
@@ -188,8 +192,8 @@ on `PATH` before it uses its own pixi GATK environment, so putting rgatk's direc
 `PATH` is enough:
 
 ```sh
-export PATH="$HOME/opt/rgatk-v0.2.0-aarch64-apple-darwin:$PATH"
-gatk --version                  # rgatk 0.2.0
+export PATH="$HOME/opt/rgatk-v0.2.1-aarch64-apple-darwin:$PATH"
+gatk --version                  # rgatk 0.2.1
 wgsextract call small --caller gatk -r 20 ...
 ```
 
@@ -199,7 +203,7 @@ bands, and its scatter mode (one HaplotypeCaller per interval shard). wgsextract
 `--pair-hmm-neon` and `--gpu` options do not go through the `gatk` command (they start GATK's jar
 with Java, or run Parabricks), so they do not use rgatk.
 
-**The version check.** wgsextract-cli recognises rgatk by the `rgatk 0.2.0` that `gatk --version`
+**The version check.** wgsextract-cli recognises rgatk by the `rgatk 0.2.1` that `gatk --version`
 prints. It then lets rgatk read an indexed CRAM directly, CRAM 3.1 included.
 
 **End-to-end results.** Run through wgsextract-cli (last checked at its commit 48d715a,
