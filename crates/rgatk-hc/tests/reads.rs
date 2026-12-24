@@ -396,6 +396,41 @@ fn cram_query_matches_bam_with_htsjdk_cram_decoding() {
     }
 }
 
+/// GATK's PrintReads writes `x.cram` with a BAI over it, `x.cram.bai` (htsjdk `CRAMBAIIndexer`),
+/// and HaplotypeCaller reads it. `gatk_bai.cram` is PrintReads' output; its `.crai` is samtools'.
+#[test]
+fn cram_with_htsjdk_bai_matches_crai() {
+    let inputs = fixture("../../golden/hc/inputs");
+    let dir = tempfile::tempdir().unwrap();
+    let only_bai = dir.path().join("x.cram");
+    std::fs::copy(inputs.join("gatk_bai.cram"), &only_bai).unwrap();
+    std::fs::copy(
+        inputs.join("gatk_bai.cram.bai"),
+        dir.path().join("x.cram.bai"),
+    )
+    .unwrap();
+    let reference = reference();
+    let mut bai = ReadSource::open(&only_bai, None, &reference).unwrap();
+    let mut crai = ReadSource::open(&inputs.join("gatk_bai.cram"), None, &reference).unwrap();
+    let mut total = 0;
+    for contig in 0..2 {
+        for padded in [
+            vec![iv(contig, 1, 100_000)],
+            vec![iv(contig, 900, 1000)],
+            vec![iv(contig, 1, 1), iv(contig, 2500, 2600)],
+        ] {
+            let a = names(&query_all(&mut bai, contig, &padded));
+            assert_eq!(
+                a,
+                names(&query_all(&mut crai, contig, &padded)),
+                "{padded:?}"
+            );
+            total += a.len();
+        }
+    }
+    assert!(total > 0);
+}
+
 /// Confirmed with the GATK 4.6.2.0 oracle (`HaplotypeCaller -R ref.fa -I reads.bam -L chr1`,
 /// BAM made by samtools): "1 read(s) filtered by" each of MappingQuality, MappingQualityAvailable,
 /// Mapped, NotSecondaryAlignment, NotDuplicate, PassesVendorQualityCheck and

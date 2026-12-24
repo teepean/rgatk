@@ -31,8 +31,9 @@ rgatk is one executable. It picks its command-line rules from the name it is run
 - **Version**: `rgatk --version` (also `gatk --version`, `picard --version`) prints
   `rgatk 0.1.0`.
 
-Every option of GATK 4.6.2.0 / Picard 3.4.0 for the three tools is known to rgatk. Each option
-either has the same effect as in GATK, has no effect on the output and is accepted, or is refused
+Every option that GATK 4.6.2.0 / Picard 3.4.0 lists in `--help` for the three tools is known to
+rgatk (options GATK hides, such as the pileup-calling details, are refused as unrecognized). Each
+option either has the same effect as in GATK, has no effect on the output and is accepted, or is refused
 by name unless it is at its default value. Nothing that would change the output is silently
 ignored.
 
@@ -129,7 +130,8 @@ wgsextract-cli adds the flag for flow-aware input:
       -ERC GVCF -GQB 10 -GQB 20 -GQB 30 -GQB 60
 
 **Input.** One coordinate-sorted, indexed BAM, or CRAM 2.1, 3.0 or 3.1 (GATK 4.6.2.0 reads 2.1
-and 3.0). Give `--read-index` when the index is not beside the file. The reads must hold one
+and 3.0). A CRAM's index is a `.crai`, or the `.cram.bai` GATK writes. Give `--read-index` when
+the index is not beside the file. The reads must hold one
 sample; a header with several samples is refused (GATK calls them jointly).
 
 **Output.** `-O` ending in `.gz`, `.gzip`, `.bgz` or `.bgzf` gives BGZF-compressed VCF with a
