@@ -2,7 +2,7 @@
 // `ContinuedFraction`, `Precision`, `Erf`, `CombinatoricsUtils`, `ArithmeticUtils`,
 // `HypergeometricDistribution`, `SaddlePointExpansion` and `NormalDistribution`, all `.java`),
 // Copyright 2001-2015 The Apache Software Foundation, licensed under the Apache License 2.0
-// (see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// (see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Bit-exact ports of the Apache Commons Math 3.5 routines GATK 4.6.2.0's HaplotypeCaller path
 //! reaches (3.5 is the version bundled in the GATK jar): `FastMath` (with its tables), `Gamma`,
 //! `Erf`, `CombinatoricsUtils`, `HypergeometricDistribution.logProbability` and

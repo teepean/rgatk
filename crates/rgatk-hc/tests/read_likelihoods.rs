@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 PairHMMLikelihoodCalculationEngineUnitTest.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 PairHMMLikelihoodCalculationEngineUnitTest.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Read likelihoods against GATK 4.6.2.0 (`scripts/oracle/hc-likelihood-fixtures.jsh`):
 //!
 //! - 3,000 generated assembly regions (`tests/common/asmgen.rs`, with the jsh's read changes,

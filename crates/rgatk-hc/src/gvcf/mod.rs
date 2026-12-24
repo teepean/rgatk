@@ -1,6 +1,6 @@
 // Ported from GATK 4.6.2.0 ReferenceConfidenceModel.java (makeReferenceConfidenceVariantContext:
 // the shape of a reference-confidence site) (Copyright Broad Institute, Inc.; Apache License 2.0,
-// see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `-ERC GVCF` output: the GQ bands, the items the reference-confidence model and the caller
 //! hand to the block writer, GATK's block combiner (`GVCFWriter` / `GVCFBlockCombiner` /
 //! `HomRefBlock`), the GVCF region stage ([`region`]) and the ordered output stage ([`output`]).

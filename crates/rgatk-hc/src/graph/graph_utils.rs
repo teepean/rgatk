@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GraphUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GraphUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `GraphUtils`: shared prefix / suffix lengths of vertex sequences.
 
 use super::base_graph::GraphVertex;

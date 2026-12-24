@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, HaplotypeCaller.java and HaplotypeCallerGenotypingEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, HaplotypeCaller.java and HaplotypeCallerGenotypingEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! One assembly region through `HaplotypeCallerEngine.callRegion` (HaplotypeCallerEngine.java:
 //! 754-1035) in normal VCF mode, split into the two stages of the design:
 //!

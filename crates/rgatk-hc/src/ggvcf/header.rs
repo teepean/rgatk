@@ -1,6 +1,6 @@
 // Ported from GATK 4.6.2.0 GenotypeGVCFsEngine.java (setupVCFWriter), GATKTool.java
 // (getDefaultToolVCFHeaderLines) and GATKVCFHeaderLines.java (Copyright Broad Institute, Inc.;
-// Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE), and from htsjdk 4.2.0 VCFHeader.java,
+// Apache License 2.0, see LICENSE and NOTICE), and from htsjdk 4.2.0 VCFHeader.java,
 // VCFHeaderLine.java, VCFContigHeaderLine.java, VCFCompoundHeaderLine.java and
 // AbstractVCFCodec.java (parseHeaderFromLines), VCFHeaderLineTranslator.java (VCF4Parser),
 // VCFSimpleHeaderLine.java and VCFStandardHeaderLines.java (MIT licence, Copyright (c) The Broad Institute).

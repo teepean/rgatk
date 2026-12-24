@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ReadThreadingAssemblerUnitTest.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ReadThreadingAssemblerUnitTest.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::assembler` against GATK 4.6.2.0:
 //!
 //! - 3,000 generated assembly regions run through GATK's `AssemblyBasedCallerUtils.assembleReads`

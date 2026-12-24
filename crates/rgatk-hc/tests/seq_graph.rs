@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 SeqGraphUnitTest.java, CommonSuffixSplitterUnitTest.java, CommonSuffixMergerUnitTest.java, SharedVertexSequenceSplitterUnitTest.java, SharedSequenceMergerUnitTest.java, GraphUtilsUnitTest.java and TestGraph.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 SeqGraphUnitTest.java, CommonSuffixSplitterUnitTest.java, CommonSuffixMergerUnitTest.java, SharedVertexSequenceSplitterUnitTest.java, SharedSequenceMergerUnitTest.java, GraphUtilsUnitTest.java and TestGraph.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::graph::{seq_graph, merge, split, graph_utils}` against GATK 4.6.2.0: the ported
 //! GATK unit tests, and the `random`, `kmer`, `bubble` and `steps` sections of
 //! `tests/data/seqgraph_values.tsv` / `seqgraph_digests.tsv` (written by

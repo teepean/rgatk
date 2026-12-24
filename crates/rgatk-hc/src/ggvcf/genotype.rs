@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypeGVCFsEngine.java (regenotypeVC, addGenotypingAnnotations), GenotypingEngine.java (calculateGenotypes, recordDeletions) and GATKVariantContextUtils.java (isProperlyPolymorphic) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE), and from htsjdk 4.2.0 VariantContext.java (isPolymorphicInSamples) (MIT licence, Copyright (c) The Broad Institute). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypeGVCFsEngine.java (regenotypeVC, addGenotypingAnnotations), GenotypingEngine.java (calculateGenotypes, recordDeletions) and GATKVariantContextUtils.java (isProperlyPolymorphic) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE), and from htsjdk 4.2.0 VariantContext.java (isPolymorphicInSamples) (MIT licence, Copyright (c) The Broad Institute). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! GenotypeGVCFs' re-genotyping of one merged record (`GenotypeGVCFsEngine.regenotypeVC`, recon §4
 //! steps 2–8, §5.3–5.4), up to the annotations:

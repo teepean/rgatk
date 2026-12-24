@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java (isActive) and LocusIteratorByState.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java (isActive) and LocusIteratorByState.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Activity chunks: the per-position work of HaplotypeCaller's traversal (the locus pileups and
 //! `HaplotypeCallerEngine.isActive`) over a run of interval positions, as a side job on the
 //! workers ([`crate::par::SideJobs`]).

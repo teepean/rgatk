@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 BaseGraphUnitTest.java, BaseEdgeUnitTest.java, MultiSampleEdgeUnitTest.java, PathUnitTest.java, SeqVertexUnitTest.java and BaseVertexUnitTest.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 BaseGraphUnitTest.java, BaseEdgeUnitTest.java, MultiSampleEdgeUnitTest.java, PathUnitTest.java, SeqVertexUnitTest.java and BaseVertexUnitTest.java (test cases; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::graph::{base_graph, edge, vertex, path, seq_graph}` against GATK 4.6.2.0: the
 //! ported GATK unit tests, and the `basegraph` section of `tests/data/jgrapht_values.tsv` /
 //! `jgrapht_digests.tsv` (written by `scripts/oracle/hc-jgrapht-fixtures.jsh`, whose

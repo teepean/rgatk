@@ -1,6 +1,6 @@
 # Behaviour specification: `java.util.HashMap` / `HashSet` iteration order with tree bins (JDK 17)
 
-Status: clean-room behaviour specification for rgatk (GPL-3.0-or-later). It extends
+Status: clean-room behaviour specification for rgatk (Apache-2.0). It extends
 [hashmap-order.md](hashmap-order.md), whose section 6 stops where a bin becomes a **tree bin**. It
 states, as rules and arithmetic, the iteration order of a JDK 17 `HashMap` (and of a `HashSet`, which
 is a `HashMap` of its elements) once tree bins exist: how a bin turns into a tree bin, where later

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, MappingQualityReadFilter.java, ReadFilterLibrary.java, WellformedReadFilter.java, AlignmentAgreesWithHeaderReadFilter.java, ReadUtils.java, CigarUtils.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 HaplotypeCallerEngine.java, MappingQualityReadFilter.java, ReadFilterLibrary.java, WellformedReadFilter.java, AlignmentAgreesWithHeaderReadFilter.java, ReadUtils.java, CigarUtils.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `cigar_is_valid` ports htsjdk 4.2.0 Cigar.java and CigarOperator.java (MIT).
 //! HaplotypeCaller's default read filters (`HaplotypeCallerEngine.makeStandardHCReadFilters`,
 //! HaplotypeCallerEngine.java:463-476), in GATK's order. `--flow-mode ADVANCED` changes only the

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ExcessHet.java, PedigreeAnnotation.java, GenotypeUtils.java, GenotypeCounts.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ExcessHet.java, PedigreeAnnotation.java, GenotypeUtils.java, GenotypeCounts.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // Also ported: Picard (MIT) MathUtil.indexOfMax; htsjdk 4.2.0 (MIT) GenotypeLikelihoods
 // (PLsToGLs, calculatePLindex, getAllelePair, getPLIndicesOfAlleles) and
 // VariantContext.getGLIndicesOfAlternateAllele; Apache Commons Math 3.5 (Apache License 2.0)

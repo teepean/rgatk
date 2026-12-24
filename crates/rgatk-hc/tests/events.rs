@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 EventMapUnitTest.java and HaplotypeUnitTest.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 EventMapUnitTest.java and HaplotypeUnitTest.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::events` and `Haplotype::trim`: GATK's `EventMapUnitTest` (MNPs, overlapping events,
 //! compound events) and `HaplotypeUnitTest`'s trimming cases, plus hand cases whose GATK results
 //! were checked in jshell against the 4.6.2.0 jar (compound events, unsupported combinations,

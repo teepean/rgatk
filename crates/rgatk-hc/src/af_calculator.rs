@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AlleleFrequencyCalculator.java, AFCalculationResult.java, Dirichlet.java, MathUtils.java, QualityUtils.java and GenotypeCalculationArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AlleleFrequencyCalculator.java, AFCalculationResult.java, Dirichlet.java, MathUtils.java, QualityUtils.java and GenotypeCalculationArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's allele-frequency calculator (`AlleleFrequencyCalculator.calculate`) for the one sample
 //! of HaplotypeCaller (normal and GVCF mode), with the default `GenotypeCalculationArgumentCollection`
 //! pseudocounts, and the parts of `AFCalculationResult` `calculateGenotypes` reads.

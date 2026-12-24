@@ -2,7 +2,7 @@
 // AssemblyBasedCallerArgumentCollection.java, FlowBasedAlignmentArgumentCollection.java,
 // HaplotypeCallerEngine.java, IntervalArgumentCollection.java, OptionalIntervalArgumentCollection.java,
 // GATKReadFilterPluginDescriptor.java and GATKAnnotationPluginDescriptor.java (Copyright Broad
-// Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to
+// Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to
 // Rust by rgatk contributors, 2026.
 
 //! The HaplotypeCaller option table: every option `gatk HaplotypeCaller --help` lists

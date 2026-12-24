@@ -1,6 +1,6 @@
 // Ported from GATK 4.6.2.0 FeatureDataSource.java (the index requirement), GATKTool.java
 // (validateSequenceDictionaries) and ReferenceContext.java (setWindow's contig check) (Copyright
-// Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE), and from htsjdk
+// Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE), and from htsjdk
 // 4.2.0 AbstractVCFCodec.java (decodeLine, parseInfo, parseAlleles, createGenotypeMap,
 // oneAllele, parseGenotypeAlleles, decodeInts), ParsingUtils.java (split) and VCFHeader.java
 // (getSequenceDictionary) (MIT licence, Copyright (c) The Broad Institute). Changes: translated

@@ -1,7 +1,7 @@
 // Ported from GATK 4.6.2.0 GVCFBlockCombiner.java (parsePartitions, rangeToVCFHeaderLine),
 // HaplotypeCallerArgumentCollection.java (the GVCFGQBands default) and HaplotypeCallerEngine.java
 // (makeVCFWriter: the GQBands error) (Copyright Broad Institute, Inc.; Apache License 2.0, see
-// LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The GVCF GQ bands: `-GQB`/`--gvcf-gq-bands` and the `[lo, hi)` partitions GATK builds from
 //! them.
 

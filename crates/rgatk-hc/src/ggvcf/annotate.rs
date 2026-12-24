@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypeGVCFsEngine.java, VariantAnnotatorEngine.java and RMSMappingQuality.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypeGVCFsEngine.java, VariantAnnotatorEngine.java and RMSMappingQuality.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GenotypeGVCFs' annotations of a re-genotyped record and its genotype cleanup (recon §6.6, §7):
 //!
 //! - `finalizeAnnotations`: `RAW_MQandDP` becomes `MQ`, and the raw key goes;

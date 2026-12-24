@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 RMSMappingQuality.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 RMSMappingQuality.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `RMSMappingQuality`: INFO MQ (VCF mode, `annotate`), INFO RAW_MQandDP (`-ERC GVCF`,
 //! `annotateRawData`), and the parsing of a RAW_MQandDP value (`parseRawDataString`, GenotypeGVCFs).
 

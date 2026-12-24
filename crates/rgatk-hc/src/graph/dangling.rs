@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AbstractReadThreadingGraph.java (dangling-end recovery) and AlignmentUtils.java (removeTrailingDeletions) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AbstractReadThreadingGraph.java (dangling-end recovery) and AlignmentUtils.java (removeTrailingDeletions) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Dangling-end recovery on the [`ReadThreadingGraph`]: a non-reference chain that ends (tail)
 //! or starts (head) without rejoining the reference is aligned against the reference path with
 //! Smith-Waterman (`STANDARD_NGS`, leading-indel overhang) and, if the alignment is simple

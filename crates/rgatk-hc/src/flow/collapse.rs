@@ -2,7 +2,7 @@
 // AssemblyBasedCallerUtils.java (assembleReads' collapse threshold), HaplotypeCallerEngine.java
 // (possiblyUncollapseHaplotypesInReadLikelihoods), AlleleFiltering.java (findReferenceHaplotype)
 // and AlleleLikelihoods.java (changeAlleles) (Copyright Broad Institute, Inc.; Apache License 2.0,
-// see LICENSE-APACHE-2.0 and NOTICE). The reverse complement ports htsjdk 4.2.0 SequenceUtil.java
+// see LICENSE and NOTICE). The reverse complement ports htsjdk 4.2.0 SequenceUtil.java
 // (MIT). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! Flow mode's long-homopolymer collapsing engine: whether it exists for a region, and what it

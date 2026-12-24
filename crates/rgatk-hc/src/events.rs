@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 EventMap.java, Event.java, AssemblyResultSet.java and BaseUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 EventMap.java, Event.java, AssemblyResultSet.java and BaseUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // The allele rules port htsjdk 4.2.0 Allele.java and SimpleAllele.java (MIT).
 //! Variation events of assembled haplotypes: GATK's `Event` (a biallelic variant in minimal
 //! representation), `EventMap.fromHaplotype` (the events a haplotype's CIGAR spells against the

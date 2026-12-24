@@ -1,6 +1,6 @@
 # Behaviour specification: `java.util.HashMap` / `HashSet` iteration order (JDK 17)
 
-Status: clean-room behaviour specification for rgatk (GPL-3.0-or-later). It states what the
+Status: clean-room behaviour specification for rgatk (Apache-2.0). It states what the
 iteration order of a JDK 17 `HashMap` (and of a `HashSet`, which is a `HashMap` of its elements)
 is after a sequence of insertions and removals, as rules and arithmetic. It contains no source code
 and is written so that the order can be reproduced without reading any JDK implementation.

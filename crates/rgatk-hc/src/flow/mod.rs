@@ -1,7 +1,7 @@
 // Ported from GATK 4.6.2.0 HaplotypeCallerArgumentCollection.java (FlowMode),
 // HaplotypeCallerEngine.java (minTailQuality), AssemblyBasedCallerArgumentCollection.java,
 // AssemblyBasedCallerUtils.java and LikelihoodEngineArgumentCollection.java (Copyright Broad
-// Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to
+// Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to
 // Rust by rgatk contributors, 2026.
 
 //! HaplotypeCaller's `--flow-mode ADVANCED` (Ultima reads): the values the mode resolves to.

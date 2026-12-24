@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 //! `java.util.PriorityQueue` poll order (including among comparator-equal elements) and the tie
 //! choice of `Stream.max` / `Stream.min` / `Collections.max` / `Collections.min`.
 //!

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 GenotypeGVCFs.java (apply), GenotypeGVCFsEngine.java (callRegion, regenotypeVC), GenotypingEngine.java (recordDeletions), QualByDepth.java (fixTooHighQD) and GATKVariantContextUtils.java (isSpanningDeletionOnly) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 GenotypeGVCFs.java (apply), GenotypeGVCFsEngine.java (callRegion, regenotypeVC), GenotypingEngine.java (recordDeletions), QualByDepth.java (fixTooHighQD) and GATKVariantContextUtils.java (isSpanningDeletionOnly) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 
 //! GenotypeGVCFs' work on one gVCF record, split as the run's threads share it (recon §4, §6.2,
 //! §8):

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 IntervalUtils.java, GenomeLocParser.java and IntervalArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 IntervalUtils.java, GenomeLocParser.java and IntervalArgumentCollection.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // BED parsing follows htsjdk 4.2.0 BEDCodec.java (MIT).
 //! `-L` interval parsing and merging as GATK resolves it for a tool (`GATKTool.initializeIntervals`):
 //! set rule UNION, merging rule ALL, padding 0, validated against the reference dictionary.

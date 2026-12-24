@@ -1,6 +1,6 @@
 # Behaviour specification: `String.format(Locale.US, "%.Nf" / "%.Ne", double)` in JDK 17, and htsjdk's VCF number formatting
 
-Status: clean-room behaviour specification for rgatk (GPL-3.0-or-later). It describes, as rules,
+Status: clean-room behaviour specification for rgatk (Apache-2.0). It describes, as rules,
 the strings JDK 17's `java.util.Formatter` produces for a `double` argument with the conversions
 `%.Nf` (decimal) and `%.Ne` (scientific), with `Locale.US`, no width and no flags; and the two htsjdk
 4.2.0 helpers built on them. No JDK source code is reproduced. The htsjdk helpers are MIT-licensed

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ReadsPathDataSource.java, SamReaderQueryingIterator.java, IUPACReadTransformer.java, BaseUtils.java, SAMRecordToGATKReadAdapter.java and IntervalUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ReadsPathDataSource.java, SamReaderQueryingIterator.java, IUPACReadTransformer.java, BaseUtils.java, SAMRecordToGATKReadAdapter.java and IntervalUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // Query semantics and record decoding follow htsjdk 4.2.0 (MIT) QueryInterval.java,
 // BAMQueryMultipleIntervalsIteratorFilter.java, SamFiles.java, BAMRecord.java,
 // CRAMCompressionRecord.java and CramRecordReader.java, as cited per item.

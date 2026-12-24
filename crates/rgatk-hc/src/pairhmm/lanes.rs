@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 LoglessPairHMM.java, N2MemoryPairHMM.java, PairHMM.java, PairHMMModel.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 LoglessPairHMM.java, N2MemoryPairHMM.java, PairHMM.java, PairHMMModel.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The PairHMM with several haplotypes of one read side by side, one per vector lane.
 //!
 //! Every lane is its own matrix and runs exactly the scalar loop's arithmetic for its cells (the

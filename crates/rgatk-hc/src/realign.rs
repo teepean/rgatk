@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyBasedCallerUtils.java, AlignmentUtils.java, Haplotype.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyBasedCallerUtils.java, AlignmentUtils.java, Haplotype.java and SAMRecordToGATKReadAdapter.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Realigning reads to their best haplotype (`AssemblyBasedCallerUtils.
 //! realignReadsToTheirBestHaplotype`), as `HaplotypeCallerEngine.callRegion` does after the read
 //! likelihoods: each read's best haplotype by `bestAllelesBreakingTies(

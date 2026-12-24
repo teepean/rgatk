@@ -1,6 +1,6 @@
 # Behaviour specification: `java.util.PriorityQueue` order and `max`/`min` tie choice (JDK 17)
 
-Status: clean-room behaviour specification for rgatk (GPL-3.0-or-later). It states exactly which
+Status: clean-room behaviour specification for rgatk (Apache-2.0). It states exactly which
 element a JDK 17 `PriorityQueue` returns from `poll`/`peek`, including among elements that compare
 equal, and the order its iterator, `stream()` and `toString()` visit elements. It also states which
 of several equal extremes `Stream.max`/`min` and `Collections.max`/`min` return. It contains no JDK

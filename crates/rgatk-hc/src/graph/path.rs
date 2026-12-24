@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 Path.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 Path.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `Path<V, E>`: a walk through a [`BaseGraph`] as its edges in order plus its last
 //! vertex. GATK's `Path` keeps a reference to its graph; this one is graph-free and the methods
 //! that need the graph take it, so k-best search can store paths while borrowing the graph

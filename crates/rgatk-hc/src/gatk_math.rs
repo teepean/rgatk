@@ -1,6 +1,6 @@
-// Ported from GATK 4.6.2.0 QualityUtils.java, MathUtils.java, NaturalLogUtils.java, Mutect2Engine.java, DigammaCache.java, IntToDoubleFunctionCache.java, AlleleFrequencyCalculator.java, GenotypeCalculationArgumentCollection.java and HomoSapiensConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 QualityUtils.java, MathUtils.java, NaturalLogUtils.java, Mutect2Engine.java, DigammaCache.java, IntToDoubleFunctionCache.java, AlleleFrequencyCalculator.java, GenotypeCalculationArgumentCollection.java and HomoSapiensConstants.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // `pls_from_log10` and `gls_from_pls` port htsjdk 4.2.0 GenotypeLikelihoods.java (MIT).
-// `commons_median` ports Apache Commons Math 3.5 Percentile.java (EstimationType.LEGACY, quantile 50) (Copyright The Apache Software Foundation; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE).
+// `commons_median` ports Apache Commons Math 3.5 Percentile.java (EstimationType.LEGACY, quantile 50) (Copyright The Apache Software Foundation; Apache License 2.0, see LICENSE and NOTICE).
 //! The GATK numeric helpers HaplotypeCaller's activity step uses, bit-identical to GATK 4.6.2.0
 //! on Java 17 (checked against the JVM by `tests/gatk_math.rs`).
 //!

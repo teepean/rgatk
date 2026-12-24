@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AbstractReadThreadingGraph.java and ReadThreadingGraph.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AbstractReadThreadingGraph.java and ReadThreadingGraph.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! GATK's `ReadThreadingGraph` (with `AbstractReadThreadingGraph`): the de Bruijn graph the
 //! local assembler threads the reference and the reads into, before pruning, dangling-end
 //! recovery ([`dangling`](super::dangling)) and conversion to a [`SeqGraph`].

@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 RankSumTest.java, BaseQualityRankSumTest.java, MappingQualityRankSumTest.java, ReadPosRankSumTest.java, MannWhitneyU.java and ReadUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 RankSumTest.java, BaseQualityRankSumTest.java, MappingQualityRankSumTest.java, ReadPosRankSumTest.java, MannWhitneyU.java and ReadUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // MannWhitneyU's permutation histogram is htsjdk 4.2.0 (MIT) Histogram.java; its rounding is
 // Apache Commons Math 3.5 FastMath.round.
 //! Rank sum tests: INFO BaseQRankSum, MQRankSum and ReadPosRankSum (`RankSumTest` over

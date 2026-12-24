@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 ActivityProfile.java, BandPassActivityProfile.java, ActivityProfileState.java and MathUtils.java and AssemblyRegionIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 ActivityProfile.java, BandPassActivityProfile.java, ActivityProfileState.java and MathUtils.java and AssemblyRegionIterator.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! The band-pass activity profile of one shard (one contig), as `AssemblyRegionIterator` builds
 //! it (AssemblyRegionIterator.java:90): `BandPassActivityProfile(maxProbPropagationDistance = 50,
 //! activeProbThreshold = 0.002, MAX_FILTER_SIZE = 50, DEFAULT_SIGMA = 17.0, adaptive filter size)`.

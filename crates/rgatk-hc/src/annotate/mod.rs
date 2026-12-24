@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 VariantAnnotatorEngine.java, StandardAnnotation.java, StandardHCAnnotation.java, InbreedingCoeff.java and HaplotypeCallerEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 VariantAnnotatorEngine.java, StandardAnnotation.java, StandardHCAnnotation.java, InbreedingCoeff.java and HaplotypeCallerEngine.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // Genotype types follow htsjdk 4.2.0 (MIT) Genotype.java (`determineType`).
 //! The annotations HaplotypeCaller writes in normal VCF mode: `VariantAnnotatorEngine.annotateContext`
 //! with the default groups `StandardAnnotation` + `StandardHCAnnotation`

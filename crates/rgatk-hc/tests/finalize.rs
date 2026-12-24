@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyBasedCallerUtilsUnitTest.java (hand cases follow its finalizeRegion expectations; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyBasedCallerUtilsUnitTest.java (hand cases follow its finalizeRegion expectations; Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! `rgatk_hc::finalize::finalize_region` against GATK 4.6.2.0: 200 generated regions with their
 //! output order and contents (`tests/data/finalize_values.tsv`, 1-40 reads each incl. overlapping
 //! mate pairs), a digest over 5,000 more, and hand cases. The fixtures come from

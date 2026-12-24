@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 AssemblyBasedCallerUtils.java, FragmentUtils.java, FragmentCollection.java and ReferenceConfidenceModel.java (ORIGINAL_SOFTCLIP_START_TAG, ORIGINAL_SOFTCLIP_END_TAG) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 AssemblyBasedCallerUtils.java, FragmentUtils.java, FragmentCollection.java and ReferenceConfidenceModel.java (ORIGINAL_SOFTCLIP_START_TAG, ORIGINAL_SOFTCLIP_END_TAG) (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 // QualityUtil.getPhredScoreFromErrorProbability follows htsjdk 4.2.0 (MIT).
 //! `AssemblyBasedCallerUtils.finalizeRegion` with the arguments HaplotypeCaller's normal mode
 //! passes (`errorCorrectReads` false, `dontUseSoftClippedBases` false, `minTailQuality` 9

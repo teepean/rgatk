@@ -1,4 +1,4 @@
-// Ported from GATK 4.6.2.0 StrandBiasBySample.java, StrandBiasTest.java, FisherStrand.java, StrandOddsRatio.java, FisherExactTest.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
+// Ported from GATK 4.6.2.0 StrandBiasBySample.java, StrandBiasTest.java, FisherStrand.java, StrandOddsRatio.java, FisherExactTest.java, QualityUtils.java and MathUtils.java (Copyright Broad Institute, Inc.; Apache License 2.0, see LICENSE and NOTICE). Changes: translated to Rust by rgatk contributors, 2026.
 //! Strand bias: FORMAT SB (`StrandBiasBySample`, `-ERC GVCF`), INFO FS (`FisherStrand`) and SOR (`StrandOddsRatio`) from the 2x2 table of
 //! reference/alternate reads by strand (`StrandBiasTest.getContingencyTable`), and the
 //! whole-coverage table of flow mode's allele filtering (`getContingencyTableWrtAll`).
