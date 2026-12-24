@@ -3,7 +3,7 @@
 //!
 //! - `refused`: rgatk refuses the options (exit 2) before it looks at any file.
 //! - `same:FILE`: rgatk's VCF equals GATK's but for `##GATKCommandLine`, at 1 and 4 threads.
-//! - `refused-input`: rgatk refuses the input, e.g. several samples (exit 1 or 2).
+//! - `refused-input`: rgatk refuses the input, a gVCF of several samples (exit 1).
 //!
 //! The last two need GATK's test files. tests/fixtures/gatk-suite has the small ones, cropped
 //! where they are large; the other cases run only when the prepared GATK checkout is at
@@ -101,7 +101,12 @@ fn check_case(case: &Case, args: &[String], tmp: &Path) -> bool {
         let out = tmp.join(format!("{}.{threads}.vcf", case.name));
         let (code, err) = run(args, &out, threads);
         let Some(golden) = case.expect.strip_prefix("same:") else {
-            assert!(matches!(code, Some(1 | 2)), "{}: {code:?} {err}", case.name);
+            assert_eq!(code, Some(1), "{}: {err}", case.name);
+            assert!(
+                err.contains("supports single-sample gVCFs"),
+                "{}: {err}",
+                case.name
+            );
             assert!(!out.exists(), "{}", case.name);
             continue;
         };
@@ -119,14 +124,15 @@ fn check_case(case: &Case, args: &[String], tmp: &Path) -> bool {
 }
 
 /// Runs the cases whose files are in `dir`, four at a time; returns how many had GATK's output
-/// to match.
-fn check_cases(dir: &Path) -> usize {
+/// to match, and how many were refused.
+fn check_cases(dir: &Path) -> (usize, usize) {
     let tmp = tempfile::tempdir().unwrap();
     let work: Vec<(Case, Vec<String>)> = cases()
         .into_iter()
         .filter(|c| c.expect != "refused")
         .filter_map(|c| args_in(&c, dir).map(|a| (c, a)))
         .collect();
+    let ran = work.len();
     let (next, same) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|scope| {
         for _ in 0..4 {
@@ -139,13 +145,17 @@ fn check_cases(dir: &Path) -> usize {
             });
         }
     });
-    same.into_inner()
+    let same = same.into_inner();
+    (same, ran - same)
 }
 
 #[test]
 fn cases_with_committed_inputs_match_gatk() {
-    let same = check_cases(&root().join("tests/fixtures/gatk-suite"));
-    assert!(same >= 15, "only {same} cases ran");
+    // Exact, so that a missing input cannot drop a case unnoticed.
+    assert_eq!(
+        check_cases(&root().join("tests/fixtures/gatk-suite")),
+        (17, 1)
+    );
 }
 
 #[test]
@@ -162,14 +172,8 @@ fn cases_with_the_full_test_data_match_gatk() {
         );
         return;
     }
-    let same = check_cases(&dir);
-    assert_eq!(
-        same,
-        cases()
-            .iter()
-            .filter(|c| c.expect.starts_with("same:"))
-            .count()
-    );
+    let count = |e: &str| cases().iter().filter(|c| c.expect.starts_with(e)).count();
+    assert_eq!(check_cases(&dir), (count("same:"), count("refused-input")));
 }
 
 /// Picard 3.4.0's MarkDuplicatesForFlowHelperTest: the reads each of its cases expects to be

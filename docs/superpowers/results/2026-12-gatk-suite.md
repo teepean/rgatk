@@ -33,7 +33,14 @@ exercised here: 6 commands on 5 small gVCFs.
    written by GATK's PrintReads: 691 records, equal to the BAM run.
 2. **Outdated standard header lines in a gVCF** (`testIndexIsCreated`). htsjdk replaces a standard
    FORMAT or INFO line whose Number or Type is not the standard one (`AD` with `Number=.` in old
-   files). rgatk kept the old line and wrote a second one. Records were not affected.
+   files). rgatk kept the old line and wrote a second one. Records were not affected. A review of
+   the fix showed that rgatk copied header lines where htsjdk parses and rewrites them, so
+   GenotypeGVCFs now does the same for every structured line: spaces after commas, needless quotes,
+   extra tags, `Number=1` on a Flag, `GL` without `PL`. Malformed lines GATK refuses are refused.
+   The golden `header_rewrite` is GATK's output for such a header.
+
+The review also found that the type of a CRAM index must be told by content, not by name
+(`samtools index x.cram x.cram.bai` writes a CRAI); fixed before the merge.
 
 GATK also accepts options it hides from `--help` (pileup-calling details,
 `--enable-legacy-graph-cycle-detection`, ...). rgatk refuses them as unrecognized; usage.md now says

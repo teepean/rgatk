@@ -248,10 +248,12 @@ impl ReadSource {
                     .map_err(io_err)?;
                 let mut reader = cram::io::Reader::new(BufReader::with_capacity(1 << 16, input));
                 let header = reader.read_header().map_err(io_err)?;
-                let is_bai = index_path
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(".bai"));
-                let index = if is_bai {
+                // Told apart by content, as htsjdk does (SamIndexes.asBaiSeekableStreamOrNull).
+                let mut magic = Vec::new();
+                File::open(&index_path)
+                    .and_then(|f| f.take(4).read_to_end(&mut magic))
+                    .map_err(index_err)?;
+                let index = if magic == b"BAI\x01" {
                     CramIndex::Bai(bam::bai::fs::read(&index_path).map_err(index_err)?)
                 } else {
                     CramIndex::Crai(cram::crai::fs::read(&index_path).map_err(index_err)?)
@@ -692,7 +694,9 @@ fn cram_container_offsets(
                 return true;
             };
             let start = usize::from(start) as i64;
-            let end = start + (r.alignment_span().max(1) as i64) - 1;
+            // One base more than the span: htsjdk records a multi-reference slice's span one base
+            // short (Slice.java), and the record filter decides anyway.
+            let end = start + r.alignment_span().max(1) as i64;
             intervals
                 .iter()
                 .any(|iv| start <= i64::from(iv.end) && end >= i64::from(iv.start))

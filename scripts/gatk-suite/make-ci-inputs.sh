@@ -36,7 +36,8 @@ for f in $T/mnp.bam $T/mutect/na12878-chr20-consumes-zero-reference-bases.bam \
   Homo_sapiens_assembly38_chrM_only.fasta Homo_sapiens_assembly38_chrM_only.fasta.fai Homo_sapiens_assembly38_chrM_only.dict \
   $T/GenomicsDBImport/expected.testGVCFMode.gatk4.g.vcf \
   $T/walkers/GenotypeGVCFs/gvcf.basepairResolution.gvcf $T/walkers/GenotypeGVCFs/testUpdatePGT.gvcf \
-  $T/walkers/GenotypeGVCFs/gvcfExample1.vcf $T/walkers/GenotypeGVCFs/ad-bug-input.vcf; do
+  $T/walkers/GenotypeGVCFs/gvcfExample1.vcf $T/walkers/GenotypeGVCFs/ad-bug-input.vcf \
+  $T/walkers/GenotypeGVCFs/twoReblocked.g.vcf; do
   mkdir -p "$O/$(dirname "$f")"
   cp "$X/$f" "$O/$f"
 done

@@ -1,0 +1,24 @@
+##fileformat=VCFv4.2
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##ALT=<ID=NON_REF, Description=no_quotes>
+##FILTER=<ID=q10,Description="Quality below 10",Extra=a b>
+##FORMAT=<ID=AD, Number=., Type=Integer, Description="spaces after commas">
+##FORMAT=<ID=GL,Number=G,Type=Float,Description="old likelihoods">
+##FORMAT=<ID=GT,Number=1,Type=String,Description=Genotype>
+##FORMAT=<ID=XE,Number=2,Type=Integer,Description="quoted \"word\" and back\\slash and \n",Extra=1>
+##INFO=<ID=DB,Number=1,Type=Flag,Description="dbSNP build 138 membership">
+##INFO=<ID=DS,Number=1,Type=Flag,Description="Were any of the samples downsampled?">
+##INFO=<ID=DF,Number=.,Type=Flag,Description="flag with a dot">
+##INFO=<ID=H2,Number=0,Type=Flag,Description="plain flag",IDX=7>
+##INFO=<ID=MQ0, Number=1, Type=Integer, Description="spaces, and a comma">
+##INFO=<ID=SV,Number=1,Type=String,Description="with source",Source="dbsnp",Version="138">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="first DP">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="second DP">
+##INFO=<ID=EQ,Number=1,Type=Integer,Description="a=b <c> d">
+##META=<ID=Assay,Type=String,Number=.,Values=[WholeGenome, Exome]>
+##SAMPLE=<ID=S,Genomes="Germline",Mixture=1.>
+##PEDIGREE=<Child=A, Father=B>
+##custom=<ID=c, x="y">
+##commandline="a  b"
+##contig=<ID=chrA,length=4000,assembly="b37">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	sample1

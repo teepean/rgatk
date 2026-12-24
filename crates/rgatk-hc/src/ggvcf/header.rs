@@ -2,7 +2,8 @@
 // (getDefaultToolVCFHeaderLines) and GATKVCFHeaderLines.java (Copyright Broad Institute, Inc.;
 // Apache License 2.0, see LICENSE-APACHE-2.0 and NOTICE), and from htsjdk 4.2.0 VCFHeader.java,
 // VCFHeaderLine.java, VCFContigHeaderLine.java, VCFCompoundHeaderLine.java and
-// AbstractVCFCodec.java (parseHeaderFromLines) (MIT licence, Copyright (c) The Broad Institute).
+// AbstractVCFCodec.java (parseHeaderFromLines), VCFHeaderLineTranslator.java (VCF4Parser),
+// VCFSimpleHeaderLine.java and VCFStandardHeaderLines.java (MIT licence, Copyright (c) The Broad Institute).
 // Changes: translated to Rust by rgatk contributors, 2026.
 
 //! The gVCF's header as GenotypeGVCFs reads it ([`InputHeader`]) and the header GATK writes from
@@ -44,8 +45,8 @@ pub struct InputHeader {
     /// The gVCF's path (named in decoding errors).
     pub path: PathBuf,
     /// Every `##` line that has an `=`, except `##fileformat`, in input order
-    /// (`VCFHeader.getMetaDataInInputOrder` without the version line): verbatim, but for the
-    /// standard FORMAT and INFO lines htsjdk repairs ([`repaired`]).
+    /// (`VCFHeader.getMetaDataInInputOrder` without the version line), as htsjdk writes them
+    /// ([`read_line`]).
     pub meta: Vec<String>,
     /// The `##contig` lines' IDs and lengths in input order (0: no `length`); the first line of a
     /// duplicated ID wins, as in htsjdk's `contigMetaData`. Record contigs index this list.
@@ -105,33 +106,206 @@ const STANDARD_LINES: &[&str] = &[
     r#"##INFO=<ID=SOMATIC,Number=0,Type=Flag,Description="Somatic event">"#,
 ];
 
-/// `VCFStandardHeaderLines.Standards.repair`: the standard line for this line's ID when the
-/// `Number` or the `Type` differs; a different description alone is kept.
-fn repaired(line: &str) -> &str {
-    let parts = |l| -> Option<(String, String, String, String)> {
-        let (key, value) = str::strip_prefix(l, "##")?.split_once('=')?;
-        if key != "FORMAT" && key != "INFO" {
-            return None;
+/// The `key=value` pairs of a structured header line, quotes and escapes resolved.
+type Fields = Vec<(String, String)>;
+
+/// htsjdk's `VCF4Parser.parseLine` on a structured line's value (`<...>`): a character machine
+/// with its quirks kept (outside quotes `<` and `>` are dropped; a comma inside unquoted brackets
+/// ends the value, and a later value for the same key replaces the earlier one).
+fn parse_fields(value: &str) -> Result<Fields, String> {
+    fn put(out: &mut Fields, key: &str, text: &str) {
+        let text = java_trim(text).to_owned();
+        match out.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = text,
+            None => out.push((key.to_owned(), text)),
         }
-        let fields = structured_fields(value)?;
-        let get = |k| field(&fields, k).map(str::to_owned);
-        Some((key.to_owned(), get("ID")?, get("Number")?, get("Type")?))
-    };
-    let Some((key, id, number, ty)) = parts(line) else {
-        return line;
-    };
-    for standard in STANDARD_LINES {
-        if let Some((k, i, n, t)) = parts(standard) {
-            if k == key && i == id {
-                return if n == number && t == ty {
-                    line
-                } else {
-                    standard
-                };
+    }
+    let mut out = Fields::new();
+    let (mut key, mut text) = (String::new(), String::new());
+    let (mut quoted, mut escaped) = (false, false);
+    let last = value.chars().count().saturating_sub(1);
+    for (i, c) in value.chars().enumerate() {
+        if c == '"' {
+            if escaped {
+                text.push(c);
+                escaped = false;
+            } else {
+                quoted = !quoted;
+            }
+        } else if quoted {
+            if escaped {
+                if c != '\\' {
+                    text.push('\\');
+                }
+                text.push(c);
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else {
+                text.push(c);
+            }
+        } else {
+            escaped = false;
+            match c {
+                '<' if i == 0 => {}
+                '<' | '>' => {
+                    if i == last {
+                        put(&mut out, &key, &text);
+                    }
+                }
+                '=' => {
+                    key = java_trim(&text).to_owned();
+                    text.clear();
+                }
+                ',' => {
+                    put(&mut out, &key, &text);
+                    text.clear();
+                }
+                _ => text.push(c),
             }
         }
     }
-    line
+    if quoted {
+        return Err("an unclosed quote".into());
+    }
+    Ok(out)
+}
+
+/// Java's `String.trim`.
+fn java_trim(s: &str) -> &str {
+    s.trim_matches(|c| c <= ' ')
+}
+
+/// `VCF4Parser`'s check of the tags against the order a line type expects.
+fn check_tag_order(fields: &Fields, expected: &[&str]) -> Result<(), String> {
+    if fields.is_empty() {
+        return Err("no tags".into());
+    }
+    match fields.iter().zip(expected).find(|((k, _), e)| k != *e) {
+        Some(((k, _), e)) => Err(format!("the tag {k} where {e} belongs")),
+        None => Ok(()),
+    }
+}
+
+/// `VCFHeaderLine.toStringEncoding`: the text htsjdk writes for the fields.
+fn encode_fields(key: &str, fields: &Fields) -> String {
+    let fields: Vec<String> = fields
+        .iter()
+        .map(|(k, v)| {
+            let quote = v.contains([',', ' '])
+                || matches!(k.as_str(), "Description" | "Source" | "Version");
+            if quote {
+                format!("{k}=\"{}\"", escape_quotes(v))
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect();
+    format!("##{key}=<{}>", fields.join(","))
+}
+
+/// `VCFHeaderLine.escapeQuotes`, Java's `replaceAll("([^\\\\])\"", "$1\\\\\"")`: a quote is
+/// escaped unless a backslash, the start or a quote just escaped comes before it.
+fn escape_quotes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c != '\\' && chars.next_if_eq(&'"').is_some() {
+            out.push_str("\\\"");
+        }
+    }
+    out
+}
+
+/// A FORMAT or INFO line as `VCFCompoundHeaderLine` reads it: ID, Number, Type, Description and,
+/// from VCF 4.2 on, Source and Version; other tags are dropped. A Flag's fixed Number becomes 0.
+fn compound_fields(key: &str, fields: &Fields, keep_source: bool) -> Result<Fields, String> {
+    check_tag_order(fields, &["ID", "Number", "Type", "Description"])?;
+    let get = |k: &str| field(fields, k).ok_or_else(|| format!("no {k}"));
+    let (id, number, ty) = (get("ID")?, get("Number")?, get("Type")?);
+    let flag = match InfoType::parse(ty) {
+        None => return Err(format!("no valid Type: {ty}")),
+        Some(InfoType::Flag) if key == "FORMAT" => return Err("the Type Flag in FORMAT".into()),
+        Some(t) => t == InfoType::Flag,
+    };
+    let number = match number {
+        "A" | "R" | "G" | "." => number.to_owned(),
+        n => match n.parse::<i32>() {
+            Ok(n) if n > 0 || (n == 0 && flag) => if flag { 0 } else { n }.to_string(),
+            _ => return Err(format!("a bad Number: {n}")),
+        },
+    };
+    check_id(id)?;
+    let mut out: Fields = vec![
+        ("ID".into(), id.into()),
+        ("Number".into(), number),
+        ("Type".into(), ty.into()),
+        ("Description".into(), get("Description")?.into()),
+    ];
+    for k in ["Source", "Version"] {
+        if let (true, Some(v)) = (keep_source, field(fields, k)) {
+            out.push((k.into(), v.into()));
+        }
+    }
+    Ok(out)
+}
+
+fn check_id(id: &str) -> Result<(), String> {
+    if id.contains(['<', '>', '=']) {
+        return Err(format!("a bad ID: {id}"));
+    }
+    Ok(())
+}
+
+/// The `##key=value` line as htsjdk's codec holds and writes it, with its fields when it is a
+/// structured line (`AbstractVCFCodec.parseHeaderFromLines`, then
+/// `VCFStandardHeaderLines.repairStandardHeaderLines`: a standard FORMAT or INFO line whose
+/// Number or Type is not the standard one is replaced; a different description alone is kept).
+/// `minor` is the file's VCF 4 minor version.
+fn read_line(key: &str, value: &str, minor: u32) -> Result<(String, Fields), String> {
+    // PEDIGREE is structured from VCF 4.3 on. Any other key is kept as it is.
+    let structured = matches!(
+        key,
+        "INFO" | "FORMAT" | "FILTER" | "contig" | "ALT" | "META" | "SAMPLE"
+    ) || (key == "PEDIGREE" && minor >= 3);
+    // The codec tells these by their start, `##INFO=<` and so on.
+    if !structured || !value.starts_with('<') {
+        return Ok((format!("##{key}={value}"), Fields::new()));
+    }
+    let mut fields = parse_fields(value)?;
+    match key {
+        "INFO" | "FORMAT" => {
+            fields = compound_fields(key, &fields, minor >= 2)?;
+            let get = |fields: &Fields, k| field(fields, k).map(str::to_owned);
+            for standard in STANDARD_LINES {
+                let Some(value) = standard
+                    .strip_prefix("##")
+                    .and_then(|l| l.strip_prefix(key))
+                    .and_then(|l| l.strip_prefix('='))
+                else {
+                    continue;
+                };
+                let standard_fields = parse_fields(value)?;
+                if get(&standard_fields, "ID") == get(&fields, "ID")
+                    && ["Number", "Type"]
+                        .iter()
+                        .any(|k| get(&standard_fields, k) != get(&fields, k))
+                {
+                    return Ok(((*standard).to_owned(), standard_fields));
+                }
+            }
+        }
+        _ => {
+            if key == "FILTER" || key == "ALT" {
+                check_tag_order(&fields, &["ID", "Description"])?;
+            }
+            check_id(field(&fields, "ID").ok_or("no ID")?)?;
+            // VCFSimpleHeaderLine writes the ID first.
+            fields.sort_by_key(|(k, _)| k != "ID");
+        }
+    }
+    Ok((encode_fields(key, &fields), fields))
 }
 
 /// The `#CHROM` line's fixed columns.
@@ -139,36 +313,11 @@ const CHROM_COLUMNS: [&str; 8] = [
     "#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO",
 ];
 
-/// The `key=value` pairs inside the `<…>` of a structured header line's value, split on commas
-/// outside double quotes (a `\"` inside quotes does not end them), quotes kept.
-fn structured_fields(value: &str) -> Option<Vec<(&str, &str)>> {
-    let body = value.strip_prefix('<')?.strip_suffix('>')?;
-    let mut out = Vec::new();
-    let (mut start, mut quoted, mut escaped) = (0, false, false);
-    let bytes = body.as_bytes();
-    for i in 0..=bytes.len() {
-        let b = bytes.get(i).copied();
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match b {
-            Some(b'\\') if quoted => escaped = true,
-            Some(b'"') => quoted = !quoted,
-            Some(b',') | None if !quoted => {
-                let field = &body[start..i];
-                let (k, v) = field.split_once('=').unwrap_or((field, ""));
-                out.push((k, v));
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    Some(out)
-}
-
-fn field<'a>(fields: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
-    fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+fn field<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 impl InputHeader {
@@ -194,8 +343,12 @@ impl InputHeader {
         let mut meta = Vec::new();
         let mut contigs: Vec<(String, u64)> = Vec::new();
         let mut info_types = HashMap::new();
+        let minor = meta_lines
+            .iter()
+            .find_map(|l| l.strip_prefix("##fileformat=VCFv4."))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
         for (i, line) in meta_lines.iter().enumerate() {
-            let line = repaired(line);
             let Some(text) = line.strip_prefix("##") else {
                 return Err(err(i, format!("a header line that is not ##: {line}")));
             };
@@ -205,25 +358,17 @@ impl InputHeader {
             if key == "fileformat" {
                 continue;
             }
-            meta.push(line.to_owned());
-            if key != "INFO" && key != "contig" {
+            let (text, fields) = read_line(key, value, minor)
+                .map_err(|m| err(i, format!("a malformed {key} header line ({m}): {line}")))?;
+            meta.push(text);
+            let Some(id) = field(&fields, "ID") else {
                 continue;
-            }
-            let fields = structured_fields(value)
-                .ok_or_else(|| err(i, format!("a malformed {key} header line: {line}")))?;
-            let id = field(&fields, "ID")
-                .ok_or_else(|| err(i, format!("a {key} header line without an ID: {line}")))?;
+            };
             if key == "INFO" {
-                let ty = field(&fields, "Type")
-                    .and_then(InfoType::parse)
-                    .ok_or_else(|| {
-                        err(
-                            i,
-                            format!("an INFO header line without a valid Type: {line}"),
-                        )
-                    })?;
-                info_types.entry(id.to_owned()).or_insert(ty);
-            } else if !contigs.iter().any(|(c, _)| c == id) {
+                if let Some(ty) = field(&fields, "Type").and_then(InfoType::parse) {
+                    info_types.entry(id.to_owned()).or_insert(ty);
+                }
+            } else if key == "contig" && !contigs.iter().any(|(c, _)| c == id) {
                 let length = match field(&fields, "length") {
                     None => 0,
                     Some(l) => l.parse::<u64>().map_err(|_| {
@@ -232,6 +377,17 @@ impl InputHeader {
                 };
                 contigs.push((id.to_owned(), length));
             }
+        }
+        // VCFHeader.checkForDeprecatedGenotypeLikelihoodsKey: a FORMAT GL without a PL adds one.
+        let has_format = |id: &str| {
+            let start = format!("##FORMAT=<ID={id},");
+            meta.iter().any(|l| l.starts_with(&start))
+        };
+        if has_format("GL") && !has_format("PL") {
+            let pl = STANDARD_LINES
+                .iter()
+                .find(|l| l.starts_with("##FORMAT=<ID=PL,"));
+            meta.extend(pl.map(|l| (*l).to_owned()));
         }
         let columns: Vec<&str> = chrom.split('\t').collect();
         if columns.len() < CHROM_COLUMNS.len() || columns[..CHROM_COLUMNS.len()] != CHROM_COLUMNS {
@@ -355,5 +511,44 @@ mod tests {
             ]
         );
         assert_eq!(header.info_types["MQ"], InfoType::Float);
+    }
+
+    fn read(line: &str, minor: u32) -> Result<String, String> {
+        let (key, value) = line.strip_prefix("##").unwrap().split_once('=').unwrap();
+        read_line(key, value, minor).map(|(text, _)| text)
+    }
+
+    /// Lines GATK 4.6.2.0 refuses ("Error initializing feature reader", exit 3; the first three
+    /// checked with GATK), also when the line has a standard ID.
+    #[test]
+    fn malformed_lines_are_errors() {
+        for line in [
+            "##INFO=<ID=DP,Number=1,Type=integer,Description=\"d\">",
+            "##FORMAT=<ID=AD,Number=-1,Type=Integer,Description=\"d\">",
+            "##INFO=<ID=XX,Type=Integer,Number=1,Description=\"d\">",
+            "##INFO=<ID=XX,Number=0,Type=Integer,Description=\"d\">",
+            "##INFO=<ID=XX,Number=1,Type=Integer>",
+            "##FORMAT=<ID=XX,Number=0,Type=Flag,Description=\"d\">",
+            "##INFO=<ID=XX,Number=1,Type=Integer,Description=\"d>",
+            "##FILTER=<Description=\"d\",ID=x>",
+            "##contig=<length=5>",
+        ] {
+            assert!(read(line, 2).is_err(), "{line}");
+        }
+    }
+
+    /// Source and Version are read from VCF 4.2 on, PEDIGREE as a structured line from 4.3 on
+    /// (htsjdk; the golden `header_rewrite` has GATK's output for 4.2).
+    #[test]
+    fn header_lines_depend_on_the_version() {
+        let sv = "##INFO=<ID=SV,Number=1,Type=String,Description=\"d\",Source=\"a\",Version=\"1\">";
+        assert_eq!(read(sv, 2).unwrap(), sv);
+        assert_eq!(
+            read(sv, 1).unwrap(),
+            "##INFO=<ID=SV,Number=1,Type=String,Description=\"d\">"
+        );
+        let pedigree = "##PEDIGREE=<Father=B, ID=A>";
+        assert_eq!(read(pedigree, 2).unwrap(), pedigree);
+        assert_eq!(read(pedigree, 3).unwrap(), "##PEDIGREE=<ID=A,Father=B>");
     }
 }
