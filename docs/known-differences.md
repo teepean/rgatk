@@ -2,8 +2,9 @@
 
 rgatk's goal is GATK 4.6.2.0's output records. This page lists every known place where rgatk
 behaves differently, and the inputs and options it refuses. None of the differences changes a
-record that both tools write from the same input, except GATK's read-end spilling in
-MarkDuplicates, where rgatk keeps GATK's non-spilling result on purpose.
+record that both tools write from the same input, with two exceptions where GATK 4.6.2.0 has a
+defect: read-end spilling in MarkDuplicates, and the template length of some read pairs in CRAM
+(HaplotypeCaller). GATK 4.7.0.0 fixed both and gives rgatk's result.
 
 The differential test against the htslib, samtools and bcftools test files classifies every
 divergence it found (K1-K10):
@@ -117,6 +118,14 @@ Details: [2026-12-hc-vcf.md](superpowers/results/2026-12-hc-vcf.md#known-differe
 - **Read-pull lookahead** (internal): GATK's `IntervalAlignmentContextIterator` lookahead is not
   emulated, and a malformed read lying only past the last interval locus is not reported (GATK
   throws). No record difference was seen on any gate.
+
+- **Template length of some read pairs in CRAM.** A CRAM can leave out the template length (TLEN) of
+  a read pair; the reader then computes it, and HaplotypeCaller uses it to cut off adapter bases. For
+  pairs whose reads run past each other's start, GATK 4.6.2.0 takes the distance between the reads'
+  5' ends; rgatk and GATK 4.7.0.0 count from the leftmost to the rightmost aligned base. GATK 4.6.2.0
+  can therefore call differently from CRAM than from BAM. On a test file made of such pairs it wrote
+  409 gVCF records from CRAM, where rgatk 0.2.1 and GATK 4.7.0.0 wrote the same 541 from CRAM and from
+  BAM. No CRAM from a company or public source that was compared showed the difference.
 
 ## GenotypeGVCFs
 
